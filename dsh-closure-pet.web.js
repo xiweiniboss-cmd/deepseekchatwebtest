@@ -3259,8 +3259,50 @@
     var rangeHandler = null;
     var rangeEnd = null;
     var raf = 0;
+    var cache = /* @__PURE__ */ Object.create(null);
+    var inflight = /* @__PURE__ */ Object.create(null);
     function mp4Name(src) {
       return String(src || "").replace(/\.webm$/i, "");
+    }
+    function liveSrcs() {
+      var out = [];
+      for (var i2 = 0; i2 < 2; i2++) {
+        if (layers[i2].color && layers[i2].color.src) out.push(layers[i2].color.src);
+        if (layers[i2].alpha && layers[i2].alpha.src) out.push(layers[i2].alpha.src);
+      }
+      return out;
+    }
+    function loadClip(src) {
+      var url = baseUrl + src;
+      if (cache[url]) return Promise.resolve(cache[url]);
+      if (inflight[url]) return inflight[url];
+      var task = fetch(url, { cache: "no-store" }).then(function(r) {
+        if (!r.ok) throw new Error("video HTTP " + r.status + " " + url);
+        return r.blob();
+      }).then(function(blob) {
+        var objectUrl = URL.createObjectURL(blob);
+        cache[url] = objectUrl;
+        return objectUrl;
+      }).finally(function() {
+        delete inflight[url];
+      });
+      inflight[url] = task;
+      return task;
+    }
+    function armLoad(el, url) {
+      return new Promise(function(res) {
+        var on = function() {
+          el.removeEventListener("loadeddata", on);
+          res();
+        };
+        el.addEventListener("loadeddata", on);
+        el.src = url;
+        el.load();
+        if (el.readyState >= 2) {
+          el.removeEventListener("loadeddata", on);
+          res();
+        }
+      });
     }
     function paint(layer) {
       var cv = layer.color, av = layer.alpha, ctx = layer.ctx;
@@ -3374,11 +3416,11 @@
       back.alpha.loop = false;
       back.color.onended = null;
       stage.style.setProperty("--dsh-fade", (opts.fade === void 0 ? CLIP_FADE_MS : opts.fade) + "ms");
-      back.color.src = baseUrl + stem + ".mp4";
-      back.alpha.src = baseUrl + stem + ".a.mp4";
-      back.color.load();
-      back.alpha.load();
-      Promise.all([waitReady(back.color), waitReady(back.alpha)]).then(function() {
+      // 和 Chrome 那条一样走 blob。线上 Range 会被回成 200 整文件，直塞 .mp4 地址 Safari 多半播不了。
+      Promise.all([loadClip(stem + ".mp4"), loadClip(stem + ".a.mp4")]).then(function(urls) {
+        if (token !== gen) return;
+        return Promise.all([armLoad(back.color, urls[0]), armLoad(back.alpha, urls[1])]);
+      }).then(function() {
         if (token !== gen) return;
         var old = layers[front];
         back.canvas.classList.add("is-front");
