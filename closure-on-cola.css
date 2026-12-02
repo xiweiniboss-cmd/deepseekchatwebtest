@@ -322,36 +322,27 @@ html.cl-on-cola #inputBar {
 }
 html.cl-on-cola #inputWrap {
   position: relative;
+  align-items: flex-end;
   border: 2px solid var(--cl-px-line);
   border-radius: 8px;
   corner-shape: bevel;
-  background: linear-gradient(180deg, #1b1c2c, #14151f);
+  background:
+    repeating-linear-gradient(180deg, rgba(255, 255, 255, 0.018) 0 2px, transparent 2px 4px),
+    linear-gradient(180deg, #1b1c2c, #14151f);
   box-shadow:
     0 0 0 1px var(--cl-px-outer),
-    3px 3px 0 var(--cl-px-shadow);
-  padding: 8px;
-  gap: 8px;
+    3px 3px 0 var(--cl-px-shadow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  padding: 6px;
+  gap: 6px;
 }
 html.cl-on-cola #inputWrap::before,
 html.cl-on-cola #inputWrap::after {
-  content: '';
-  position: absolute;
-  pointer-events: none;
-  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  content: none;
+  display: none;
 }
-html.cl-on-cola #inputWrap::before {
-  right: -15px;
-  bottom: 14px;
-  width: 15px;
-  height: 22px;
-  background: var(--cl-px-line);
-}
-html.cl-on-cola #inputWrap::after {
-  right: -11px;
-  bottom: 17px;
-  width: 11px;
-  height: 16px;
-  background: #14151f;
+html.cl-on-cola #inputWrap:focus-within {
+  border-color: rgba(126, 14, 228, 0.65);
 }
 html.cl-on-cola #input {
   background: transparent !important;
@@ -360,24 +351,55 @@ html.cl-on-cola #input {
   color: #ece7f7 !important;
   caret-color: #23b3a6;
   font-family: var(--cl-font) !important;
+  min-height: 44px !important;
+  padding: 11px 8px !important;
+  line-height: 1.4;
 }
+html.cl-on-cola #imgBtn,
 html.cl-on-cola #sendBtn {
-  border: 1px solid rgba(255, 255, 255, 0.35) !important;
-  border-radius: 4px !important;
+  flex: 0 0 44px !important;
+  width: 44px;
+  height: 44px !important;
+  margin: 0;
+  border-radius: 5px !important;
   corner-shape: bevel;
-  background: linear-gradient(180deg, #ff5fb0 0 34%, #e83a86 34% 68%, #b01d5c 68%) !important;
-  color: #fff !important;
-  box-shadow: 0 0 12px rgba(255, 62, 165, 0.3) !important;
-}
-html.cl-on-cola #sendBtn.stop {
-  background: linear-gradient(180deg, #ff5f7a 0 34%, #e83a4d 34% 68%, #b01d30 68%) !important;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  line-height: 0;
 }
 html.cl-on-cola #imgBtn {
-  border: 1px solid rgba(190, 160, 255, 0.7) !important;
-  border-radius: 50% !important;
-  background: #4b3a8f !important;
+  border: 1px solid var(--cl-px-line) !important;
+  background: rgba(22, 24, 52, 0.9) !important;
+  color: #cbbbe8 !important;
+  box-shadow: 2px 2px 0 var(--cl-px-shadow) !important;
+}
+html.cl-on-cola #imgBtn:not(.off):hover {
+  color: #ece7f7 !important;
+  border-color: rgba(190, 160, 255, 0.7) !important;
+}
+html.cl-on-cola #imgBtn:not(.off):active,
+html.cl-on-cola #imgBtn.has {
+  background: rgba(53, 224, 208, 0.14) !important;
+  border-color: var(--cl-cyan) !important;
+  color: var(--cl-cyan) !important;
+  box-shadow: 1px 1px 0 var(--cl-px-shadow) !important;
+}
+html.cl-on-cola #imgBtn.off {
+  opacity: 0.35 !important;
+}
+html.cl-on-cola #sendBtn {
+  border: 1px solid rgba(255, 190, 230, 0.45) !important;
+  background: linear-gradient(180deg, #ff4eab, #c42172) !important;
   color: #fff !important;
-  box-shadow: 0 0 10px rgba(126, 14, 228, 0.4) !important;
+  box-shadow:
+    2px 2px 0 rgba(0, 0, 0, 0.45),
+    0 0 10px rgba(255, 62, 165, 0.22) !important;
+}
+html.cl-on-cola #sendBtn.stop {
+  background: linear-gradient(180deg, #e85a68, #a32b36) !important;
+  border-color: rgba(255, 200, 200, 0.4) !important;
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.45) !important;
 }
 
 html.cl-on-cola .ds-chip,

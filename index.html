@@ -130,6 +130,7 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 .hist-item .del{ color:#ff8ba0; font-size:12px; padding:2px 6px; }
 #newConvBtn{ margin:10px; background:var(--acc); color:#fff; border:none; border-radius:12px; padding:12px; font-size:15px; cursor:pointer; font-weight:600; }
 #chatTsWrap{ display:flex; justify-content:center; padding:6px 0 2px; min-height:70px; }
+#chatTsWrap.ts-hide{ display:none; }
 #chatTsWrap .ts-tip{ font-size:12px; color:var(--muted); text-align:center; padding:8px; }
 
 /* ===== 界面排版优化 V1.1（背景不变） ===== */
@@ -221,6 +222,11 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 #imgBtn{ display:grid; place-items:center; color:var(--muted); padding:0; transition:color .15s, background .15s, opacity .15s; }
 #imgBtn:not(.off):active, #imgBtn.has{ color:#fff; background:var(--acc); border-color:transparent; }
 #imgBtn.off{ opacity:.35; }
+#imgBtn:focus-visible, #sendBtn:focus-visible{ outline:2px solid var(--acc); outline-offset:2px; }
+#sendBtn{ display:grid; place-items:center; padding:0; line-height:0; }
+#sendBtn .ico-stop{ display:none; }
+#sendBtn.stop .ico-send{ display:none; }
+#sendBtn.stop .ico-stop{ display:block; }
 #imgPreview{ padding-left:52px; }
 #imgPrevImg{ border:1px solid rgba(255,255,255,.12); }
 #imgRemove{ left:auto !important; right:auto; margin-left:-12px; }
@@ -273,9 +279,9 @@ body::after{content:"";position:fixed;inset:0;background:var(--bgimg,url('/bg.jp
     <div id="webBox"><span>🌐</span><span class="webLabel">联网搜索</span><span id="webSwitch" class="switch"><span class="knob"></span></span></div>
   </div>
   <div id="inputWrap">
-    <button id="imgBtn" title="上传图片（仅 Flash 可看图）" aria-label="上传图片"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="15" height="14" rx="3"/><circle cx="8" cy="9" r="1.6"/><path d="M3.5 16l4.2-4.2a1.5 1.5 0 0 1 2.1 0L15 17"/><path d="M19.5 3v5M17 5.5h5"/></svg></button>
+    <button type="button" id="imgBtn" title="上传图片（仅 Flash 可看图）" aria-label="上传图片"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M12 5v14M5 12h14"/></svg></button>
     <textarea id="input" rows="1" placeholder="输入消息…"></textarea>
-    <button id="sendBtn">➤</button>
+    <button type="button" id="sendBtn" title="发送" aria-label="发送"><svg class="ico-send" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M4 12h13"/><path d="M13 6l6 6-6 6"/></svg><svg class="ico-stop" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" fill="currentColor"/></svg></button>
   </div>
   <input type="file" id="imgInput" accept="image/*" style="display:none">
   <div id="imgPreview" style="display:none;max-width:760px;margin:8px auto 0;position:relative">
@@ -427,10 +433,16 @@ function regenMsg(idx){
   var user = messages[idx - 1];
   if (!user || user.role !== 'user') return;
   if (!confirm('重新生成这条回答？')) return;
-  messages.splice(idx, 1);
-  renderMessages();
-  saveHistory();
-  doSend();
+  function go(){
+    if (sending) return;
+    if (messages[idx] !== ai) return;
+    if (!requireChatTs(go)) return;
+    messages.splice(idx, 1);
+    renderMessages();
+    saveHistory();
+    doSend();
+  }
+  go();
 }
 function fmtTime(t){
   var d = new Date(t);
@@ -573,9 +585,31 @@ $('modelSel').onchange = function(){
 function stopGen(){
   if (aborter) aborter.abort();
 }
+function chatTsToken(){
+  try { if (chatTsId !== null && window.turnstile) return String(turnstile.getResponse(chatTsId) || ''); } catch(e){}
+  return '';
+}
+function setChatTsVisible(on){
+  var w = document.getElementById('chatTsWrap');
+  if (!w) return;
+  if (on) w.classList.remove('ts-hide');
+  else w.classList.add('ts-hide');
+  try { window.dispatchEvent(new Event('resize')); } catch(e){}
+}
+function requireChatTs(resume){
+  if (chatTsHasKey && !chatTsToken()) {
+    chatTsResume = resume;
+    setChatTsVisible(true);
+    try { if (chatTsId !== null && window.turnstile) turnstile.reset(chatTsId); } catch(e){}
+    return false;
+  }
+  chatTsResume = null;
+  return true;
+}
 async function send(){
   var text = $('input').value.trim();
   if (!text || sending) return;
+  if (!requireChatTs(send)) return;
   var imgData = pendingImage;
   pendingImage = null; $('imgPreview').style.display = 'none'; $('imgInput').value = ''; $('imgBtn').classList.remove('has');
   var useVision = imgData && $('modelSel').value === 'deepseek-v4-flash';
@@ -597,10 +631,11 @@ async function send(){
 }
 async function doSend(){
   if (sending) return;
+  if (!requireChatTs(doSend)) return;
   var hint = document.querySelector('.hint');
   if (hint) hint.remove();
   sending = true;
-  var btn = $('sendBtn'); btn.textContent = '■'; btn.classList.add('stop');
+  var btn = $('sendBtn'); btn.classList.add('stop'); btn.setAttribute('aria-label', '停止'); btn.setAttribute('title', '停止');
   var aiTs = Date.now();
   var aiDiv = addMsg('ai', '', aiTs);
   if (webOn) {
@@ -683,9 +718,11 @@ async function doSend(){
     }
   }
   sending = false;
-  btn.textContent = '➤'; btn.classList.remove('stop');
+  btn.classList.remove('stop'); btn.setAttribute('aria-label', '发送'); btn.setAttribute('title', '发送');
   aborter = null;
   try { if (chatTsId !== null && window.turnstile) turnstile.reset(chatTsId); } catch(e){}
+  if (chatTsHasKey) setChatTsVisible(false);
+  chatTsResume = null;
   saveHistory();
 }
 
@@ -752,12 +789,35 @@ function renderFbTs(){
   }).catch(function(){});
 }
 var chatTsId = null;
+var chatTsHasKey = false;
+var chatTsResume = null;
 function renderChatTs(){
   fetch('/api/turnstile-key').then(function(r){return r.json()}).then(function(j){
     var el = document.getElementById('chatTs');
     if (j.siteKey && el && el.children.length === 0 && window.turnstile) {
-      chatTsId = turnstile.render('#chatTs', { sitekey: j.siteKey, theme: 'dark' });
+      chatTsHasKey = true;
+      chatTsId = turnstile.render('#chatTs', {
+        sitekey: j.siteKey,
+        theme: 'dark',
+        callback: function(){
+          setChatTsVisible(false);
+          var fn = chatTsResume;
+          chatTsResume = null;
+          if (fn && !sending) fn();
+        },
+        'expired-callback': function(){
+          if (chatTsResume) {
+            try { if (chatTsId !== null && window.turnstile) turnstile.reset(chatTsId); } catch(e){}
+          }
+        },
+        'error-callback': function(){
+          if (chatTsResume) {
+            try { if (chatTsId !== null && window.turnstile) turnstile.reset(chatTsId); } catch(e){}
+          }
+        }
+      });
     } else if (!j.siteKey && el) {
+      chatTsHasKey = false;
       el.innerHTML = '<div class="ts-tip">未配置验证（可直接发送）</div>';
     }
   }).catch(function(){});
@@ -1075,7 +1135,11 @@ else{ showLogin(); }
     var cssW = Math.round(300 * size);
     var cssH = Math.round(cssW * 373.4 / 443.6);
     var bar = document.getElementById('inputBar');
+    var ts = document.getElementById('chatTsWrap');
     var top = bar ? bar.getBoundingClientRect().top : window.innerHeight - 120;
+    if (ts && ts.getBoundingClientRect().height && !ts.classList.contains('ts-hide')) {
+      top = Math.min(top, ts.getBoundingClientRect().top);
+    }
     var y = Math.max(8, Math.round(top - cssH - 4));
     var x = Math.max(0, Math.min(window.innerWidth, document.documentElement.clientWidth) - cssW - 8);
     localStorage.setItem('dshcl-pos', JSON.stringify({ x: x, y: y, h: 'right' }));

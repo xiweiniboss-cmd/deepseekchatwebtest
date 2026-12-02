@@ -416,8 +416,7 @@
     function clampPos(x, y) {
       var s = size();
       var v = viewport();
-      var bar = document.getElementById("inputBar");
-      var barTop = bar ? bar.getBoundingClientRect().top : v.h;
+      var barTop = colaBottomTop();
       var maxX = Math.max(0, v.w - s.w - 8);
       var maxY = Math.max(0, Math.min(v.h, barTop) - s.h - 4);
       return { x: Math.min(Math.max(0, x), maxX), y: Math.min(Math.max(0, y), maxY) };
@@ -1762,8 +1761,7 @@
       }
       var petSize = size();
       var v = viewport();
-      var bar = document.getElementById("inputBar");
-      var barTop = bar ? bar.getBoundingClientRect().top : v.h;
+      var barTop = colaBottomTop();
       var cx = pet.pos.x + petSize.w / 2;
       var leftOfPet = cx > v.w / 2;
       var left;
@@ -4653,6 +4651,25 @@
       h: Math.min(window.innerHeight || 0, document.documentElement.clientHeight || 1e9, vv && vv.height ? vv.height : 1e9)
     };
   }
+  function colaBottomTop() {
+    var v = viewport();
+    var top = v.h;
+    function consider(id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      var r = el.getBoundingClientRect();
+      if (!r.height) return;
+      try {
+        var st = window.getComputedStyle(el);
+        if (st.display === "none" || st.visibility === "hidden") return;
+      } catch (e) {
+      }
+      if (r.top > 0) top = Math.min(top, r.top);
+    }
+    consider("chatTsWrap");
+    consider("inputBar");
+    return top;
+  }
   function colaNarrow() {
     return viewport().w <= 520;
   }
@@ -4669,8 +4686,7 @@
     var r = host.getBoundingClientRect();
     if (!r.width) return;
     var v = viewport();
-    var bar = document.getElementById("inputBar");
-    var barTop = bar ? bar.getBoundingClientRect().top : v.h;
+    var barTop = colaBottomTop();
     var maxX = Math.max(0, v.w - r.width - 8);
     var maxY = Math.max(0, barTop - r.height - 4);
     var nx = Math.min(Math.max(0, r.left), maxX);
