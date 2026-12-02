@@ -3194,7 +3194,283 @@
     ].join("");
     document.head.appendChild(style);
   }
+
+  function appleNeedsAlphaFallback() {
+    try {
+      if (window.__dshForceSafariAlpha === true) return true;
+      var q = location.search || "";
+      if (/(?:^|[?&])safariAlpha=1(?:&|$)/.test(q)) return true;
+    } catch (e) {}
+    var ua = "";
+    try { ua = navigator.userAgent || ""; } catch (e2) {}
+    // iOS 上所有浏览器都是 WebKit；桌面 Safari 也解不出 VP9 透明。
+    if (/iPhone|iPad|iPod/i.test(ua)) return true;
+    if (/Safari/i.test(ua) && !/Chrome\/|Chromium\/|Edg\/|OPR\//i.test(ua)) return true;
+    var v = document.createElement("video");
+    var t = "";
+    try { t = v.canPlayType('video/webm; codecs="vp9"') || ""; } catch (e3) {}
+    return t === "";
+  }
+  function createCanvasAlphaPlayer(deps) {
+    var stage = deps.stage;
+    var baseUrl = deps.baseUrl || "";
+    var log2 = deps.log || function() {};
+    var W = 444, H = 374;
+    ensureStyle();
+    function makeVideo() {
+      var el = document.createElement("video");
+      el.muted = true;
+      el.defaultMuted = true;
+      el.playsInline = true;
+      el.setAttribute("muted", "");
+      el.setAttribute("playsinline", "");
+      el.setAttribute("webkit-playsinline", "");
+      el.preload = "auto";
+      el.playsInline = true;
+      el.style.cssText = "position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;left:-8px;top:-8px";
+      stage.appendChild(el);
+      return el;
+    }
+    function makeCanvas() {
+      var c = document.createElement("canvas");
+      c.width = W;
+      c.height = H;
+      c.className = "dsh-closure-video";
+      c.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:fill;pointer-events:none;background:transparent";
+      stage.appendChild(c);
+      return c;
+    }
+    var layers = [{ color: makeVideo(), alpha: makeVideo(), canvas: makeCanvas(), ctx: null, actx: null, idata: null }];
+    layers.push({ color: makeVideo(), alpha: makeVideo(), canvas: makeCanvas(), ctx: null, actx: null, idata: null });
+    var off = document.createElement("canvas");
+    off.width = W; off.height = H;
+    var octx = off.getContext("2d", { willReadFrequently: true });
+    for (var li = 0; li < 2; li++) {
+      layers[li].ctx = layers[li].canvas.getContext("2d");
+      layers[li].canvas.classList.remove("is-front");
+    }
+    layers[0].canvas.classList.add("is-front");
+    var front = 0;
+    var gen = 0;
+    var currentName = null;
+    var currentEl = null;
+    var endedHandler = null;
+    var paused = false;
+    var rangeHandler = null;
+    var rangeEnd = null;
+    var raf = 0;
+    function mp4Name(src) {
+      return String(src || "").replace(/\.webm$/i, "");
+    }
+    function paint(layer) {
+      var cv = layer.color, av = layer.alpha, ctx = layer.ctx;
+      if (!cv || cv.readyState < 2) return;
+      if (av.readyState >= 2) {
+        var dt = cv.currentTime - av.currentTime;
+        if (dt > 0.08 || dt < -0.08) {
+          try { av.currentTime = cv.currentTime; } catch (e) {}
+        }
+      }
+      ctx.clearRect(0, 0, W, H);
+      ctx.drawImage(cv, 0, 0, W, H);
+      if (av.readyState >= 2) {
+        octx.clearRect(0, 0, W, H);
+        octx.drawImage(av, 0, 0, W, H);
+        var id = octx.getImageData(0, 0, W, H);
+        var p = id.data;
+        for (var i = 0; i < p.length; i += 4) {
+          var a = p[i];
+          p[i + 3] = a < 12 ? 0 : a;
+        }
+        octx.putImageData(id, 0, 0);
+        ctx.globalCompositeOperation = "destination-in";
+        ctx.drawImage(off, 0, 0);
+        ctx.globalCompositeOperation = "source-over";
+      }
+    }
+    function tick() {
+      raf = 0;
+      paint(layers[front]);
+      var other = layers[front === 0 ? 1 : 0];
+      if (other.canvas.classList.contains("is-front") || other.color.readyState >= 2 && !other.color.paused) paint(other);
+      if (!paused && currentEl) raf = requestAnimationFrame(tick);
+    }
+    function ensureTick() {
+      if (!raf) raf = requestAnimationFrame(tick);
+    }
+    function clearRange() {
+      if (currentEl && rangeHandler) currentEl.removeEventListener("timeupdate", rangeHandler);
+      rangeHandler = null;
+      rangeEnd = null;
+    }
+    function armEnded(layer, clip, name, onEnded, opts) {
+      clearRange();
+      var cv = layer.color, av = layer.alpha;
+      endedHandler = typeof onEnded === "function" ? onEnded : null;
+      var ended = function() {
+        var cb = endedHandler;
+        if (cb) cb(name);
+      };
+      cv.onended = clip.loop ? function() {
+        try { cv.currentTime = 0; av.currentTime = 0; cv.play(); av.play(); } catch (err) {}
+      } : ended;
+      paused = false;
+      var speed = opts && opts.speed ? opts.speed : 1;
+      cv.playbackRate = speed;
+      av.playbackRate = speed;
+      var range = opts && opts.range;
+      if (range && range.from !== void 0 && range.to !== void 0) {
+        rangeEnd = Number(range.to);
+        try { cv.currentTime = Number(range.from) || 0; av.currentTime = cv.currentTime; } catch (e2) {}
+        rangeHandler = function() {
+          if (rangeEnd === null) return;
+          if (cv.currentTime >= rangeEnd - 0.01) {
+            clearRange();
+            cv.pause(); av.pause();
+            ended();
+          }
+        };
+        cv.addEventListener("timeupdate", rangeHandler);
+      }
+      var p1 = cv.play();
+      var p2 = av.play();
+      Promise.resolve(p1).catch(function() {});
+      Promise.resolve(p2).catch(function() {});
+      ensureTick();
+    }
+    function waitReady(el) {
+      return new Promise(function(res) {
+        if (el.readyState >= 2) return res();
+        var on = function() { el.removeEventListener("loadeddata", on); res(); };
+        el.addEventListener("loadeddata", on);
+      });
+    }
+    function play(name, opts) {
+      opts = opts || {};
+      var clip = CLIPS[name];
+      if (!clip) {
+        log2("未知动画片段", name);
+        return false;
+      }
+      var layer = layers[front];
+      if (currentName === name && !opts.restart) {
+        if (typeof opts.onEnded === "function") endedHandler = opts.onEnded;
+        if (currentEl && !paused) {
+          if (currentEl.ended) {
+            try { currentEl.currentTime = 0; layer.alpha.currentTime = 0; } catch (e) {}
+          }
+          if (currentEl.paused) {
+            currentEl.play().catch(function() {});
+            layer.alpha.play().catch(function() {});
+          }
+        }
+        ensureTick();
+        return true;
+      }
+      var token = ++gen;
+      var back = layers[front === 0 ? 1 : 0];
+      var stem = mp4Name(clip.src);
+      back.color.loop = false;
+      back.alpha.loop = false;
+      back.color.onended = null;
+      stage.style.setProperty("--dsh-fade", (opts.fade === void 0 ? CLIP_FADE_MS : opts.fade) + "ms");
+      back.color.src = baseUrl + stem + ".mp4";
+      back.alpha.src = baseUrl + stem + ".a.mp4";
+      back.color.load();
+      back.alpha.load();
+      Promise.all([waitReady(back.color), waitReady(back.alpha)]).then(function() {
+        if (token !== gen) return;
+        var old = layers[front];
+        back.canvas.classList.add("is-front");
+        if (old && old !== back) {
+          old.canvas.classList.remove("is-front");
+          old.color.onended = null;
+          old.color.pause();
+          old.alpha.pause();
+        }
+        front = front === 0 ? 1 : 0;
+        currentName = name;
+        currentEl = back.color;
+        paint(back);
+        armEnded(back, clip, name, opts.onEnded, opts);
+      }).catch(function(err) {
+        if (token !== gen) return;
+        log2("视频加载失败", name, err && err.message);
+        if (typeof opts.onError === "function") opts.onError(err);
+      });
+      return true;
+    }
+    function replay() {
+      if (!currentEl || !currentName) return false;
+      var layer = layers[front];
+      try {
+        currentEl.currentTime = 0;
+        layer.alpha.currentTime = 0;
+        currentEl.play();
+        layer.alpha.play();
+        paused = false;
+        ensureTick();
+        return true;
+      } catch (err) {
+        return false;
+      }
+    }
+    function pause() {
+      paused = true;
+      for (var i2 = 0; i2 < 2; i2++) {
+        layers[i2].color.pause();
+        layers[i2].alpha.pause();
+      }
+    }
+    function resume() {
+      paused = false;
+      if (currentEl && currentEl.paused && currentName) {
+        var layer = layers[front];
+        currentEl.play().catch(function() {});
+        layer.alpha.play().catch(function() {});
+        ensureTick();
+      }
+    }
+    function stop() {
+      gen++;
+      currentName = null;
+      endedHandler = null;
+      clearRange();
+      for (var i2 = 0; i2 < 2; i2++) {
+        layers[i2].color.onended = null;
+        layers[i2].color.pause();
+        layers[i2].alpha.pause();
+      }
+    }
+    function dispose() {
+      stop();
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      for (var i2 = 0; i2 < 2; i2++) {
+        var L = layers[i2];
+        [L.color, L.alpha, L.canvas].forEach(function(el) {
+          if (el && el.parentNode) el.parentNode.removeChild(el);
+        });
+      }
+      currentEl = null;
+    }
+    return {
+      play: play,
+      replay: replay,
+      pause: pause,
+      resume: resume,
+      stop: stop,
+      dispose: dispose,
+      current: function() { return currentName; },
+      currentTime: function() { return currentEl ? currentEl.currentTime : 0; },
+      isPaused: function() { return paused || !!(currentEl && currentEl.paused); },
+      video: function() { return currentEl; }
+    };
+  }
+
   function createVideoPlayer(deps) {
+    if (appleNeedsAlphaFallback()) return createCanvasAlphaPlayer(deps);
+
     var stage = deps.stage;
     var baseUrl = deps.baseUrl || "";
     var log2 = deps.log || function() {
