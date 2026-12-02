@@ -1050,6 +1050,8 @@ else{ showLogin(); }
   try { localStorage.setItem('dshcl-startup-delay', '86400000000'); } catch (e) {}
   try {
     var size = 0.7;
+    var vw = Math.min(window.innerWidth || 0, document.documentElement.clientWidth || 1e9, window.visualViewport && window.visualViewport.width ? window.visualViewport.width : 1e9);
+    if (vw <= 520) size = Math.min(size, Math.max(0.38, Math.min(148, Math.round(vw * 0.36)) / 300));
     try {
       var rawSet = localStorage.getItem('dshcl-settings');
       if (!rawSet) {
@@ -1069,6 +1071,7 @@ else{ showLogin(); }
       var s = JSON.parse(localStorage.getItem('dshcl-settings') || '{}');
       if (s && isFinite(Number(s.size))) size = Number(s.size);
     } catch (e2) {}
+    if (vw <= 520) size = Math.min(size, Math.max(0.38, Math.min(148, Math.round(vw * 0.36)) / 300));
     var cssW = Math.round(300 * size);
     var cssH = Math.round(cssW * 373.4 / 443.6);
     var bar = document.getElementById('inputBar');

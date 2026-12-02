@@ -415,8 +415,11 @@
     }
     function clampPos(x, y) {
       var s = size();
-      var maxX = Math.max(0, window.innerWidth - s.w);
-      var maxY = Math.max(0, window.innerHeight - s.h);
+      var v = viewport();
+      var bar = document.getElementById("inputBar");
+      var barTop = bar ? bar.getBoundingClientRect().top : v.h;
+      var maxX = Math.max(0, v.w - s.w - 8);
+      var maxY = Math.max(0, Math.min(v.h, barTop) - s.h - 4);
       return { x: Math.min(Math.max(0, x), maxX), y: Math.min(Math.max(0, y), maxY) };
     }
     function applyPosition() {
@@ -446,7 +449,8 @@
     }
     function defaultPos() {
       var s = size();
-      return clampPos(window.innerWidth - s.w - 16, window.innerHeight - s.h - MARGIN);
+      var v = viewport();
+      return clampPos(v.w - s.w - 16, 1e9);
     }
     function loadPos() {
       try {
@@ -478,9 +482,10 @@
         pet.anchor = { h: saved.h || null, v: saved.v || null };
         var x = saved.x;
         var y = saved.y;
-        if (saved.h === "right") x = window.innerWidth - s.w - MARGIN;
+        var vw = viewport().w;
+        if (saved.h === "right") x = vw - s.w - MARGIN;
         if (saved.h === "left") x = MARGIN;
-        if (saved.v === "bottom") y = window.innerHeight - s.h - MARGIN;
+        if (saved.v === "bottom") y = 1e9;
         if (saved.v === "top") y = MARGIN;
         pet.pos = clampPos(x, y);
       } else {
@@ -492,11 +497,12 @@
     }
     function repositionForAnchor() {
       var s = size();
-      var x = pet.pos ? pet.pos.x : window.innerWidth - s.w - MARGIN;
-      var y = pet.pos ? pet.pos.y : window.innerHeight - s.h - MARGIN;
-      if (pet.anchor && pet.anchor.h === "right") x = window.innerWidth - s.w - MARGIN;
+      var vw = viewport().w;
+      var x = pet.pos ? pet.pos.x : vw - s.w - MARGIN;
+      var y = pet.pos ? pet.pos.y : 1e9;
+      if (pet.anchor && pet.anchor.h === "right") x = vw - s.w - MARGIN;
       if (pet.anchor && pet.anchor.h === "left") x = MARGIN;
-      if (pet.anchor && pet.anchor.v === "bottom") y = window.innerHeight - s.h - MARGIN;
+      if (pet.anchor && pet.anchor.v === "bottom") y = 1e9;
       if (pet.anchor && pet.anchor.v === "top") y = MARGIN;
       pet.pos = clampPos(x, y);
       applyPosition();
@@ -994,7 +1000,9 @@
     function bubbleFactor() {
       var v = Number(settings2.bubbleScale);
       if (!isFinite(v)) v = 100;
-      return Math.min(200, Math.max(50, v)) / 100;
+      var f = Math.min(200, Math.max(50, v)) / 100;
+      if (colaNarrow()) f *= 0.68;
+      return f;
     }
     function bubblePx(base) {
       return Math.max(1, Math.round(base * bubbleFactor()));
@@ -1093,7 +1101,14 @@
       var cv = measureText._cv || (measureText._cv = document.createElement("canvas"));
       var ctx = cv.getContext("2d");
       ctx.font = px + "px " + BUBBLE_FONT;
-      return ctx.measureText(text).width;
+      var w = ctx.measureText(text).width;
+      var guess = 0;
+      var s = String(text);
+      for (var i = 0; i < s.length; i++) {
+        var code = s.charCodeAt(i);
+        guess += code > 255 ? px : px * 0.62;
+      }
+      return Math.max(w, guess);
     }
     function wrapText(text, maxWidth, size2) {
       if (measureText(text, size2) <= maxWidth) return [text];
@@ -1235,7 +1250,7 @@
       ensureFont();
       ensureBubble();
       rows = normalizeRows(rows);
-      var maxW = bubblePx(BUBBLE_MAX_W);
+      var maxW = Math.min(bubblePx(BUBBLE_MAX_W), Math.max(96, viewport().w - 28));
       var flat = [];
       for (var li = 0; li < rows.length; li++) {
         var row = rows[li];
@@ -1404,10 +1419,11 @@
     function placeBubble() {
       if (!bubbleEl || !pet.pos) return { tailCenter: bubbleW / 2, below: false };
       var s = size();
+      var vw = viewport().w;
       var centerX = pet.pos.x + s.w / 2;
-      var ratio = centerX < window.innerWidth / 2 ? 0.32 : 0.68;
+      var ratio = centerX < vw / 2 ? 0.32 : 0.68;
       var left = Math.round(centerX - bubbleW * ratio);
-      left = Math.min(Math.max(8, left), Math.max(8, window.innerWidth - bubbleW - 8));
+      left = Math.min(Math.max(8, left), Math.max(8, vw - bubbleW - 8));
       var top = Math.round(pet.pos.y - bubbleH - 2);
       var below = top < 8;
       if (below) top = Math.round(pet.pos.y + s.h + 2);
@@ -1650,7 +1666,9 @@
     var pet = deps.pet;
     var STICKER_BASE_W = 40;
     var STICKER_H = 24;
-    var STICKER_SCALE = 3;
+    function stickerScale() {
+      return colaNarrow() ? 1.5 : 3;
+    }
     var stickerEl = null;
     var stickerCanvas = null;
     var stickerReady = false;
@@ -1658,6 +1676,7 @@
     var stickerH = 72;
     function drawSticker() {
       var LOG_H = STICKER_H;
+      var STICKER_SCALE = stickerScale();
       var S = STICKER_SCALE * 2;
       var cv = stickerCanvas;
       var ctx = cv.getContext("2d");
@@ -1742,12 +1761,21 @@
         stickerReady = true;
       }
       var petSize = size();
+      var v = viewport();
+      var bar = document.getElementById("inputBar");
+      var barTop = bar ? bar.getBoundingClientRect().top : v.h;
       var cx = pet.pos.x + petSize.w / 2;
-      var leftOfPet = cx > window.innerWidth / 2;
-      var left = leftOfPet ? Math.round(cx - stickerW - 8) : Math.round(cx + 8);
-      left = Math.min(Math.max(8, left), window.innerWidth - stickerW - 8);
+      var leftOfPet = cx > v.w / 2;
+      var left;
+      if (colaNarrow()) {
+        left = Math.round(pet.pos.x - stickerW - 6);
+        if (left < 8) left = Math.round(pet.pos.x + petSize.w + 6);
+      } else {
+        left = leftOfPet ? Math.round(cx - stickerW - 8) : Math.round(cx + 8);
+      }
+      left = Math.min(Math.max(8, left), Math.max(8, v.w - stickerW - 8));
       var top = Math.round(pet.pos.y + petSize.h * 0.18);
-      top = Math.min(Math.max(8, top), window.innerHeight - stickerH - 8);
+      top = Math.min(Math.max(8, top), Math.max(8, Math.min(v.h, barTop) - stickerH - 4));
       stickerEl.style.left = left + "px";
       stickerEl.style.top = top + "px";
       stickerEl.style.display = "block";
@@ -4053,7 +4081,7 @@
       log
     });
     function layout() {
-      var cssW = Math.round(CANVAS_W * settings.size);
+      var cssW = Math.round(CANVAS_W * colaPetSize(settings.size));
       var cssH = Math.round(cssW * (FRAME.h / FRAME.w));
       host.style.width = cssW + "px";
       host.style.height = cssH + "px";
@@ -4452,6 +4480,12 @@
           resetPosition,
           hitTest,
           applyState,
+          syncPos: function(x, y) {
+            if (!pet.pos) return;
+            pet.pos.x = Math.round(x);
+            pet.pos.y = Math.round(y);
+            applyPosition();
+          },
           // 调试用：手动灌一份 /state 数据
           showBubble,
           showValleySticker,
@@ -4619,6 +4653,16 @@
       h: Math.min(window.innerHeight || 0, document.documentElement.clientHeight || 1e9, vv && vv.height ? vv.height : 1e9)
     };
   }
+  function colaNarrow() {
+    return viewport().w <= 520;
+  }
+  function colaPetSize(size) {
+    var s = Number(size);
+    if (!isFinite(s) || s <= 0) s = 0.7;
+    if (!colaNarrow()) return s;
+    var maxW = Math.min(148, Math.round(viewport().w * 0.36));
+    return Math.min(s, Math.max(0.38, maxW / CANVAS_W));
+  }
   function clampPet() {
     var host = document.getElementById("dsh-closure-pet");
     if (!host) return;
@@ -4634,6 +4678,11 @@
     if (Math.abs(nx - r.left) > 1 || Math.abs(ny - r.top) > 1) {
       host.style.left = Math.round(nx) + "px";
       host.style.top = Math.round(ny) + "px";
+      try {
+        var api = window.__dshClosurePet;
+        if (api && typeof api.syncPos === "function") api.syncPos(nx, ny);
+      } catch (e0) {
+      }
       try {
         localStorage.setItem("dshcl-pos", JSON.stringify({ x: Math.round(nx), y: Math.round(ny), h: "right" }));
       } catch (e) {
