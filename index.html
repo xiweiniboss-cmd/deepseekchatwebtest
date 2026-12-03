@@ -54,7 +54,7 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 .switch .knob{ position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; transition:left .2s; }
 .switch.on .knob{ left:23px; }
 #inputWrap{ max-width:760px; margin:0 auto; display:flex; gap:8px; align-items:flex-end; }
-#input{ flex:1; background:#1a1a21; border:1px solid #2c2c36; border-radius:14px; color:var(--text); font-size:15px; padding:12px 14px; outline:none; resize:none; max-height:120px; font-family:inherit; }
+#input{ flex:1; background:#1a1a21; border:1px solid #2c2c36; border-radius:14px; color:var(--text); font-size:16px; padding:12px 14px; outline:none; resize:none; max-height:120px; font-family:inherit; }
 #input:focus{ border-color:var(--acc); }
 #imgBtn{ flex:0 0 48px; height:48px; border:1px solid #2c2c36; border-radius:14px; background:#1a1a21; color:var(--text); font-size:20px; cursor:pointer; }
 #sendBtn{ flex:0 0 52px; height:48px; border:none; border-radius:14px; background:var(--acc); color:#fff; font-size:18px; cursor:pointer; }
@@ -78,9 +78,9 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 #fbWrap .sheet h3{ font-size:17px; margin:0 0 6px; }
 #fbWrap .sheet p{ font-size:13px; color:var(--muted); line-height:1.7; margin:0 0 12px; }
 #fbWrap textarea{ width:100%; min-height:90px; background:#101016; border:1px solid #2c2c36; border-radius:12px;
-                  color:var(--text); font-size:14px; padding:12px; outline:none; resize:vertical; font-family:inherit; }
+                  color:var(--text); font-size:16px; padding:12px; outline:none; resize:vertical; font-family:inherit; }
 #fbWrap input[type=text]{ width:100%; background:#101016; border:1px solid #2c2c36; border-radius:12px;
-                          color:var(--text); font-size:14px; padding:12px; outline:none; margin-top:10px; }
+                          color:var(--text); font-size:16px; padding:12px; outline:none; margin-top:10px; }
 #fbWrap .row{ display:flex; gap:10px; margin-top:14px; }
 #fbWrap .btn-ghost{ flex:1; background:#2a2a34; border:none; border-radius:12px; font-size:15px; padding:13px 0; color:var(--text); cursor:pointer; }
 #fbWrap .btn-send{ flex:1; background:var(--acc); border:none; border-radius:12px; font-size:15px; padding:13px 0; color:#fff; cursor:pointer; font-weight:600; }
@@ -101,7 +101,7 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 #loginBox{ background:var(--card); border:1px solid #2c2c36; border-radius:18px; padding:28px 24px; width:100%; max-width:340px; text-align:center; }
 #loginBox h2{ margin:0 0 6px; font-size:20px; }
 #loginBox p{ color:var(--muted); font-size:13px; margin:0 0 18px; line-height:1.7; }
-#loginBox input{ width:100%; background:#101016; border:1px solid #2c2c36; border-radius:12px; color:var(--text); font-size:15px; padding:13px; outline:none; margin-bottom:12px; text-align:center; letter-spacing:1px; }
+#loginBox input{ width:100%; background:#101016; border:1px solid #2c2c36; border-radius:12px; color:var(--text); font-size:16px; padding:13px; outline:none; margin-bottom:12px; text-align:center; letter-spacing:1px; }
 #loginBox input:focus{ border-color:var(--acc); }
 #loginBox .lrow{ display:flex; gap:10px; margin-top:6px; }
 #loginBox .lbtn{ flex:1; border:none; border-radius:12px; font-size:15px; padding:13px 0; cursor:pointer; font-weight:600; }
@@ -250,6 +250,25 @@ body::after{content:"";position:fixed;inset:0;background:var(--bgimg,url('/bg.jp
 <link rel="stylesheet" href="closure-on-cola.css">
 </head>
 <body>
+<script>
+/* Safari 常忽略禁止缩放，双击放大改拦同一位置的第二次触摸；不同按钮连点不受影响 */
+(function(){
+  var lastT = 0, lastX = 0, lastY = 0;
+  document.addEventListener('touchstart', function(e){
+    if (e.touches && e.touches.length > 1) return;
+    var t = e.touches && e.touches[0];
+    if (!t) return;
+    var now = Date.now();
+    var x = t.clientX, y = t.clientY;
+    var close = (now - lastT) <= 350 && Math.hypot(x - lastX, y - lastY) < 28;
+    lastT = now; lastX = x; lastY = y;
+    if (!close) return;
+    var el = e.target;
+    if (el && el.closest && el.closest('input, textarea, select, [contenteditable="true"]')) return;
+    e.preventDefault();
+  }, { passive: false, capture: true });
+})();
+</script>
 <header>
   <div class="hrow">
     <span class="dot"></span>
