@@ -3252,8 +3252,8 @@
       el.setAttribute("playsinline", "");
       el.setAttribute("webkit-playsinline", "");
       el.preload = "auto";
-      el.playsInline = true;
-      el.style.cssText = "position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;left:-8px;top:-8px";
+      // WebKit 会暂停完全被舞台裁掉的视频。保留一个透明的场内像素供解码。
+      el.style.cssText = "position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;left:0;top:0";
       stage.appendChild(el);
       return el;
     }
@@ -3266,15 +3266,21 @@
       stage.appendChild(c);
       return c;
     }
-    var layers = [{ color: makeVideo(), alpha: makeVideo(), canvas: makeCanvas(), ctx: null, actx: null, idata: null }];
-    layers.push({ color: makeVideo(), alpha: makeVideo(), canvas: makeCanvas(), ctx: null, actx: null, idata: null });
-    var off = document.createElement("canvas");
-    off.width = W; off.height = H;
-    var octx = off.getContext("2d", { willReadFrequently: true });
-    for (var li = 0; li < 2; li++) {
-      layers[li].ctx = layers[li].canvas.getContext("2d");
-      layers[li].canvas.classList.remove("is-front");
+    function makeLayer() {
+      var canvas = makeCanvas();
+      return {
+        color: makeVideo(),
+        alpha: makeVideo(),
+        canvas: canvas,
+        ctx: canvas.getContext("2d", { willReadFrequently: true })
+      };
     }
+    var layers = [makeLayer(), makeLayer()];
+    var mask = document.createElement("canvas");
+    var maskCtx = mask.getContext("2d", { willReadFrequently: true });
+    // 只缓存当前循环，最多 12 MiB。切换动作或显示尺寸时释放。
+    var loopFrames = new Map();
+    var cacheLoop = false;
     layers[0].canvas.classList.add("is-front");
     var front = 0;
     var gen = 0;
@@ -3284,7 +3290,8 @@
     var paused = false;
     var rangeHandler = null;
     var rangeEnd = null;
-    var raf = 0;
+    var frameRequest = null;
+    var lastFrame = -1;
     var cache = /* @__PURE__ */ Object.create(null);
     var inflight = /* @__PURE__ */ Object.create(null);
     function mp4Name(src) {
@@ -3330,58 +3337,76 @@
         }
       });
     }
-    function paint(layer) {
-      var cv = layer.color, av = layer.alpha, ctx = layer.ctx;
-      if (!cv || cv.readyState < 2) return;
-      if (av.readyState >= 2) {
-        var dt = cv.currentTime - av.currentTime;
-        if (dt > 0.08 || dt < -0.08) {
-          try { av.currentTime = cv.currentTime; } catch (e) {}
-        }
+    function paint(layer, mediaTime) {
+      var color = layer.color, alpha = layer.alpha;
+      if (color.readyState < 2 || alpha.readyState < 2) return;
+      var cssWidth = parseInt(stage.parentNode.style.width, 10) || W;
+      var w = Math.min(W, Math.round(cssWidth * Math.min(window.devicePixelRatio || 1, 2)));
+      var h = Math.round(w * H / W);
+      var canvas = layer.canvas;
+      if (canvas.width !== w || canvas.height !== h || mask.width !== w || mask.height !== h) {
+        canvas.width = mask.width = w;
+        canvas.height = mask.height = h;
+        loopFrames.clear();
       }
-      ctx.clearRect(0, 0, W, H);
-      ctx.drawImage(cv, 0, 0, W, H);
-      if (av.readyState >= 2) {
-        octx.clearRect(0, 0, W, H);
-        octx.drawImage(av, 0, 0, W, H);
-        var id = octx.getImageData(0, 0, W, H);
-        var p = id.data;
-        for (var i = 0; i < p.length; i += 4) {
-          var a = p[i];
-          p[i + 3] = a < 12 ? 0 : a;
-        }
-        octx.putImageData(id, 0, 0);
-        ctx.globalCompositeOperation = "destination-in";
-        ctx.drawImage(off, 0, 0);
-        ctx.globalCompositeOperation = "source-over";
+      var ctx = layer.ctx;
+      var frame = mediaTime == null ? -1 : Math.round(mediaTime * 30);
+      var cached = loopFrames.get(frame);
+      if (cached) {
+        ctx.putImageData(cached, 0, 0);
+        return;
+      }
+      var drift = color.currentTime - alpha.currentTime;
+      if (!alpha.seeking && Math.abs(drift) > 0.08) alpha.currentTime = color.currentTime;
+      if (alpha.seeking) return;
+      ctx.drawImage(color, 0, 0, w, h);
+      maskCtx.drawImage(alpha, 0, 0, w, h);
+      var image = ctx.getImageData(0, 0, w, h);
+      var rgba = image.data;
+      var gray = maskCtx.getImageData(0, 0, w, h).data;
+      for (var i = 0; i < gray.length; i += 4) {
+        rgba[i + 3] = gray[i] < 12 ? 0 : gray[i];
+      }
+      ctx.putImageData(image, 0, 0);
+      if (cacheLoop && frame >= 0 && Math.abs(drift) < 1 / 30 &&
+          (loopFrames.size + 1) * rgba.byteLength <= 12 * 1024 * 1024) {
+        loopFrames.set(frame, image);
       }
     }
-    function tick() {
-      raf = 0;
-      paint(layers[front]);
-      var other = layers[front === 0 ? 1 : 0];
-      if (other.canvas.classList.contains("is-front") || other.color.readyState >= 2 && !other.color.paused) paint(other);
-      if (!paused && currentEl) raf = requestAnimationFrame(tick);
+    function cancelTick() {
+      if (frameRequest === null) return;
+      if (currentEl.requestVideoFrameCallback) currentEl.cancelVideoFrameCallback(frameRequest);
+      else cancelAnimationFrame(frameRequest);
+      frameRequest = null;
+    }
+    function tick(now, videoFrame) {
+      frameRequest = null;
+      if (paused || !currentEl || currentEl.paused) return;
+      // 旧浏览器没有视频帧回调，按素材的 30 fps 去重。
+      var frame = Math.floor(currentEl.currentTime * 30);
+      if (videoFrame || frame !== lastFrame) paint(layers[front], videoFrame && videoFrame.mediaTime);
+      lastFrame = frame;
+      ensureTick();
     }
     function ensureTick() {
-      if (!raf) raf = requestAnimationFrame(tick);
+      if (frameRequest !== null || paused || !currentEl || currentEl.paused) return;
+      frameRequest = currentEl.requestVideoFrameCallback
+        ? currentEl.requestVideoFrameCallback(tick)
+        : requestAnimationFrame(tick);
     }
     function clearRange() {
       if (currentEl && rangeHandler) currentEl.removeEventListener("timeupdate", rangeHandler);
       rangeHandler = null;
       rangeEnd = null;
     }
-    function armEnded(layer, clip, name, onEnded, opts) {
-      clearRange();
+    function armEnded(layer, name, onEnded, opts) {
       var cv = layer.color, av = layer.alpha;
       endedHandler = typeof onEnded === "function" ? onEnded : null;
       var ended = function() {
         var cb = endedHandler;
         if (cb) cb(name);
       };
-      cv.onended = clip.loop ? function() {
-        try { cv.currentTime = 0; av.currentTime = 0; cv.play(); av.play(); } catch (err) {}
-      } : ended;
+      cv.onended = ended;
       paused = false;
       var speed = opts && opts.speed ? opts.speed : 1;
       cv.playbackRate = speed;
@@ -3400,6 +3425,7 @@
         };
         cv.addEventListener("timeupdate", rangeHandler);
       }
+      if (document.hidden) { pause(); return; }
       var p1 = cv.play();
       var p2 = av.play();
       Promise.resolve(p1).catch(function() {});
@@ -3438,8 +3464,8 @@
       var token = ++gen;
       var back = layers[front === 0 ? 1 : 0];
       var stem = mp4Name(clip.src);
-      back.color.loop = false;
-      back.alpha.loop = false;
+      back.color.loop = !!clip.loop;
+      back.alpha.loop = !!clip.loop;
       back.color.onended = null;
       stage.style.setProperty("--dsh-fade", (opts.fade === void 0 ? CLIP_FADE_MS : opts.fade) + "ms");
       // 和 Chrome 那条一样走 blob。线上 Range 会被回成 200 整文件，直塞 .mp4 地址 Safari 多半播不了。
@@ -3448,6 +3474,11 @@
         return Promise.all([armLoad(back.color, urls[0]), armLoad(back.alpha, urls[1])]);
       }).then(function() {
         if (token !== gen) return;
+        cancelTick();
+        clearRange();
+        lastFrame = -1;
+        loopFrames.clear();
+        cacheLoop = !!clip.loop;
         var old = layers[front];
         back.canvas.classList.add("is-front");
         if (old && old !== back) {
@@ -3460,7 +3491,7 @@
         currentName = name;
         currentEl = back.color;
         paint(back);
-        armEnded(back, clip, name, opts.onEnded, opts);
+        armEnded(back, name, opts.onEnded, opts);
       }).catch(function(err) {
         if (token !== gen) return;
         log2("视频加载失败", name, err && err.message);
@@ -3485,6 +3516,7 @@
     }
     function pause() {
       paused = true;
+      cancelTick();
       for (var i2 = 0; i2 < 2; i2++) {
         layers[i2].color.pause();
         layers[i2].alpha.pause();
@@ -3500,6 +3532,8 @@
       }
     }
     function stop() {
+      cancelTick();
+      loopFrames.clear();
       gen++;
       currentName = null;
       endedHandler = null;
@@ -3512,8 +3546,7 @@
     }
     function dispose() {
       stop();
-      if (raf) cancelAnimationFrame(raf);
-      raf = 0;
+      for (var url in cache) URL.revokeObjectURL(cache[url]);
       for (var i2 = 0; i2 < 2; i2++) {
         var L = layers[i2];
         [L.color, L.alpha, L.canvas].forEach(function(el) {
@@ -4611,38 +4644,8 @@
     }
     pushState();
   }
-  function hasReplyText(el) {
-    if (!el) return false;
-    var nodes = el.childNodes;
-    for (var i = 0; i < nodes.length; i++) {
-      var c = nodes[i];
-      if (c.nodeType === 3) {
-        if (c.textContent.replace(/\s+/g, "")) return true;
-        continue;
-      }
-      if (c.nodeType !== 1) continue;
-      if (c.classList.contains("think") || c.classList.contains("mtime")) continue;
-      var txt = (c.textContent || "").replace(/\s+/g, "");
-      if (!txt) continue;
-      if (txt.replace("\u{1F310}", "") === "\u8054\u7F51\u641C\u7D22\u5DF2\u5F00\u542F") continue;
-      return true;
-    }
-    return false;
-  }
-  function pageMode() {
-    var btn = document.getElementById("sendBtn");
-    var sending = !!(btn && btn.classList.contains("stop"));
-    var ai = document.querySelector("#chat .msg.ai.cursor");
-    if (!ai && sending) {
-      var all = document.querySelectorAll("#chat .msg.ai");
-      ai = all.length ? all[all.length - 1] : null;
-    }
-    if (!sending && !ai) return "idle";
-    if (hasReplyText(ai)) return "outputting";
-    return "thinking";
-  }
   function syncWorkFromPage() {
-    setWork(pageMode());
+    setWork(window.chatWorkMode || "idle");
   }
   function viewport() {
     var vv = window.visualViewport;
@@ -4748,16 +4751,14 @@
         document.addEventListener("keydown", unlockAudio, true);
         document.addEventListener("touchstart", unlockAudio, true);
         clampPet();
+        window.addEventListener("cola-chat-work", syncWorkFromPage);
         syncWorkFromPage();
-        try {
-          var obs = new MutationObserver(function() {
-            syncWorkFromPage();
-          });
-          obs.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
-        } catch (e1) {
+        if (window.ResizeObserver) {
+          var boundsObserver = new ResizeObserver(clampPet);
+          boundsObserver.observe(document.getElementById("inputBar"));
+          boundsObserver.observe(document.getElementById("chatTsWrap"));
         }
-        setInterval(syncWorkFromPage, 250);
-        setInterval(clampPet, 500);
+        if (window.visualViewport) window.visualViewport.addEventListener("resize", clampPet);
         window.addEventListener("resize", clampPet);
       } else if (api && api.phase === "failed") {
         clearInterval(iv);

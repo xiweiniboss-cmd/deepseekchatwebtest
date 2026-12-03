@@ -361,6 +361,12 @@ var $ = function(id){ return document.getElementById(id); };
 var messages = []; // {role, content}
 var aborter = null;
 var sending = false;
+var chatWorkMode = 'idle';
+function setChatWorkMode(mode){
+  if (chatWorkMode === mode) return;
+  chatWorkMode = mode;
+  window.dispatchEvent(new Event('cola-chat-work'));
+}
 
 // 简单 markdown：代码块 + 行内代码 + 换行
 function escHtml(t){ return String(t||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
@@ -635,6 +641,7 @@ async function doSend(){
   var hint = document.querySelector('.hint');
   if (hint) hint.remove();
   sending = true;
+  setChatWorkMode('thinking');
   var btn = $('sendBtn'); btn.classList.add('stop'); btn.setAttribute('aria-label', '停止'); btn.setAttribute('title', '停止');
   var aiTs = Date.now();
   var aiDiv = addMsg('ai', '', aiTs);
@@ -646,7 +653,24 @@ async function doSend(){
   }
   var thinkDiv = null, bodyDiv = null;
   var thinkText = '', bodyText = '';
-  var isReasoner = $('modelSel').value === 'deepseek-reasoner';
+  var renderFrame = null, thinkDirty = false, bodyDirty = false;
+  function renderReply(){
+    renderFrame = null;
+    if (thinkDirty) {
+      thinkDiv.querySelector('.think-body').textContent = thinkText.slice(-2000);
+      thinkDirty = false;
+    }
+    if (bodyDirty) {
+      bodyDiv.innerHTML = md(bodyText);
+      bodyDirty = false;
+    }
+    $('chat').scrollTop = $('chat').scrollHeight;
+  }
+  function flushReply(){
+    if (renderFrame === null) return;
+    cancelAnimationFrame(renderFrame);
+    renderReply();
+  }
   aborter = new AbortController();
   try {
     var tsToken = '';
@@ -684,18 +708,25 @@ async function doSend(){
           var delta = (((j.choices||[])[0]||{}).delta) || {};
           if (delta.reasoning_content) {
             thinkText += delta.reasoning_content;
-            if (!thinkDiv) { thinkDiv = document.createElement('div'); thinkDiv.className = 'think'; aiDiv.appendChild(thinkDiv); }
-            thinkDiv.innerHTML = '<div class="think-head">💭 思考中…</div><div class="think-body">' + escHtml(thinkText.slice(-2000)) + '</div>';
+            if (!thinkDiv) {
+              thinkDiv = document.createElement('div');
+              thinkDiv.className = 'think';
+              thinkDiv.innerHTML = '<div class="think-head">💭 思考中…</div><div class="think-body"></div>';
+              aiDiv.appendChild(thinkDiv);
+            }
+            thinkDirty = true;
           }
           if (delta.content) {
             bodyText += delta.content;
             if (!bodyDiv) { bodyDiv = document.createElement('div'); aiDiv.appendChild(bodyDiv); }
-            bodyDiv.innerHTML = md(bodyText);
+            bodyDirty = true;
+            if (chatWorkMode === 'thinking' && /\S/.test(delta.content)) setChatWorkMode('outputting');
           }
         } catch(e){}
       }
-      $('chat').scrollTop = $('chat').scrollHeight;
+      if ((thinkDirty || bodyDirty) && renderFrame === null) renderFrame = requestAnimationFrame(renderReply);
     }
+    flushReply();
     if (thinkDiv) {
       thinkDiv.className = 'think done';
       thinkDiv.innerHTML = '<div class="think-head">💭 思考过程 ▸ 点击展开</div><div class="think-body">' + escHtml(thinkText) + '</div>';
@@ -708,6 +739,7 @@ async function doSend(){
     messages.push({ role:'assistant', content: bodyText, t: Date.now() });
     attachActions(aiDiv, messages.length - 1);
   } catch(e) {
+    flushReply();
     aiDiv.classList.remove('cursor');
     if (e.name === 'AbortError') {
       if (bodyText) { messages.push({ role:'assistant', content: bodyText, t: Date.now() }); attachActions(aiDiv, messages.length - 1); }
@@ -718,6 +750,7 @@ async function doSend(){
     }
   }
   sending = false;
+  setChatWorkMode('idle');
   btn.classList.remove('stop'); btn.setAttribute('aria-label', '发送'); btn.setAttribute('title', '发送');
   aborter = null;
   try { if (chatTsId !== null && window.turnstile) turnstile.reset(chatTsId); } catch(e){}
