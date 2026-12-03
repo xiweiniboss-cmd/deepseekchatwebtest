@@ -525,6 +525,18 @@ function isPeakTime(ms, holidays){
   if (holidays && holidays.length && holidays.indexOf(d.toISOString().slice(0, 10)) >= 0) return false;
   return (h >= 9 && h < 12) || (h >= 14 && h < 18);
 }
+// 桌宠与用量记账共用 isPeakTime，包括后台配置的节假日。
+async function handlePricingPeriod(env) {
+  const { holidays } = await getPricing(env);
+  const serverTime = Date.now();
+  const peak = isPeakTime(serverTime, holidays);
+  const hour = 3600000;
+  let nextChangeAt = serverTime - serverTime % hour + hour;
+  while (isPeakTime(nextChangeAt, holidays) === peak) nextChangeAt += hour;
+  const response = json({ period: peak ? 'peak' : 'valley', serverTime, nextChangeAt });
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
+}
 // 模型名 → 计价档位。新模型名请加到这里；表里没有的按名字里是否含 pro 兜底
 const MODEL_TIER = { 'deepseek-v4-pro': 'pro', 'deepseek-pro': 'pro', 'deepseek-v4-flash': 'flash', 'deepseek-flash': 'flash' };
 function modelTier(model){
@@ -2538,6 +2550,7 @@ async function routeRequest(request, env, ctx) {
     if (url.pathname === '/api/admin/pricing') return handleAdminPricing(request, env);
     if (url.pathname === '/api/admin/feedback-file') return handleAdminFeedbackFile(request, env);
     if (url.pathname === '/admin') return serveAdminPage(request, env);
+    if (url.pathname === '/api/pricing-period' && request.method === 'GET') return handlePricingPeriod(env);
     if (url.pathname === '/api/turnstile-key') {
       return json({ ok: true, siteKey: (env.TURNSTILE_SITE_KEY || '').trim() });
     }

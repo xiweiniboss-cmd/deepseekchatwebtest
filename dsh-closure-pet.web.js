@@ -1300,7 +1300,7 @@
       return (currency === "USD" ? "$" : "\xA5") + n.toFixed(2);
     }
     function hhmmss(ms) {
-      var totalMinutes = Math.max(0, Math.round(ms / 6e4));
+      var totalMinutes = Math.max(0, Math.ceil(ms / 6e4));
       var pad = function(n) {
         return String(n).padStart(2, "0");
       };
@@ -1404,6 +1404,10 @@
           rows.push({ text: parts.join(" \xB7 "), size: BUBBLE_SIZE });
           var foot = sourceFootnote(sp);
           if (foot) rows.push({ text: foot, size: BUBBLE_SIZE, color: "#6b7280" });
+        }
+        if (s.period !== "peak" && s.period !== "valley") {
+          rows.push({ text: "计费时段待同步", size: BUBBLE_SIZE });
+          return rows;
         }
         var peak = s.period === "peak";
         var left = s.periodNextChangeAt ? Math.max(0, s.periodNextChangeAt - Date.now()) : null;
@@ -4001,7 +4005,7 @@
       var low = !!(s.balance && s.balance.low);
       runtime.setConditions({ low, work: mode || "idle" });
       if (!prev) {
-        scheduleStartup(s.period === "peak", low);
+        if (s.period) scheduleStartup(s.period === "peak", low);
       } else {
         if (s.tools && prev.tools) {
           if (s.tools.ok > prev.tools.ok && Math.random() <= HAPPY_CHANCE && canTool()) {
@@ -4749,7 +4753,7 @@
   var petState = {
     schemaVersion: 1,
     seq: Date.now(),
-    period: "valley",
+    period: null,
     periodSeq: 0,
     periodChangedAt: 0,
     work: { mode: "idle", since: Date.now() },
@@ -4775,10 +4779,48 @@
     }));
   }
   var origFetch = window.fetch.bind(window);
+  var periodRequest = null;
+  var periodRefreshAt = 0;
+  var lastKnownPeriod = null;
+  function syncPricingPeriod() {
+    var now = Date.now();
+    if (petState.periodNextChangeAt && now >= petState.periodNextChangeAt) {
+      petState.period = null;
+      petState.periodNextChangeAt = null;
+      periodRefreshAt = 0;
+    }
+    if (document.hidden || periodRequest || now < periodRefreshAt) return;
+    periodRequest = origFetch("/api/pricing-period", { cache: "no-store" }).then(function(response) {
+      if (!response.ok) throw new Error("pricing period HTTP " + response.status);
+      return response.json();
+    }).then(function(info) {
+      if ((info.period !== "peak" && info.period !== "valley") ||
+          !Number.isFinite(info.nextChangeAt) || !Number.isFinite(info.serverTime) ||
+          info.nextChangeAt <= info.serverTime) throw new Error("invalid pricing period");
+      // 使用服务端返回的剩余时间，设备时区或时钟偏差不会改变峰谷判断。
+      var expires = now + (info.nextChangeAt - info.serverTime);
+      if (expires <= Date.now()) return;
+      if (lastKnownPeriod && lastKnownPeriod !== info.period) {
+        petState.periodSeq++;
+        petState.periodChangedAt = Date.now();
+      }
+      lastKnownPeriod = petState.period = info.period;
+      petState.periodNextChangeAt = expires;
+      periodRefreshAt = Math.min(expires, now + 15 * 60 * 1000);
+      pushState();
+    }).catch(function() {
+      periodRefreshAt = Date.now() + 30000;
+    }).finally(function() {
+      periodRequest = null;
+    });
+  }
   window.fetch = function(input, init) {
     var p = pathOf(input);
     var method = String(init && init.method || typeof Request !== "undefined" && input instanceof Request && input.method || "GET").toUpperCase();
-    if (p === "/dsh-closure/state" && method === "GET") return jsonResp(JSON.parse(JSON.stringify(petState)));
+    if (p === "/dsh-closure/state" && method === "GET") {
+      syncPricingPeriod();
+      return jsonResp(petState);
+    }
     if (p === "/dsh-closure/config" && method === "GET") return jsonResp({ settings: {} });
     if (p === "/dsh-closure/config" && (method === "PUT" || method === "POST" || method === "PATCH")) {
       return jsonResp({ ok: true });
