@@ -3569,8 +3569,172 @@
     };
   }
 
+  // 图集已预先合成透明通道。每个新帧只拷贝一个格子，不读取或遍历像素。
+  function createSpritePlayer(deps) {
+    var stage = deps.stage;
+    var fps = 30;
+    var current = null;
+    var pending = 0;
+    var paused = document.hidden;
+    var fallback = null;
+    var outgoing = null;
+    var fadeTimer = 0;
+    var raf = null;
+    ensureStyle();
+
+    function drawFrame() {
+      raf = null;
+      if (!current || current.nativeLoop) return;
+      var elapsed = Math.floor((current.animation.currentTime || 0) * fps / 1000);
+      var count = current.end - current.first;
+      var frame = current.first + (current.loop ? elapsed % count : Math.min(elapsed, count - 1));
+      if (frame !== current.lastFrame) {
+        var w = current.host.width, h = current.host.height;
+        current.ctx.clearRect(0, 0, w, h);
+        current.ctx.drawImage(current.img, frame % current.cols * w, Math.floor(frame / current.cols) * h, w, h, 0, 0, w, h);
+        current.lastFrame = frame;
+      }
+      if (!paused && current.animation.playState !== "finished") raf = requestAnimationFrame(drawFrame);
+    }
+    function cancelDraw() {
+      if (raf !== null) cancelAnimationFrame(raf);
+      raf = null;
+    }
+
+    function removeLayer(layer) {
+      if (!layer) return;
+      layer.animation.onfinish = null;
+      layer.animation.cancel();
+      layer.host.remove();
+    }
+    function clearOutgoing() {
+      clearTimeout(fadeTimer);
+      removeLayer(outgoing);
+      outgoing = null;
+    }
+    function stop() {
+      pending++;
+      cancelDraw();
+      clearOutgoing();
+      removeLayer(current);
+      current = null;
+      if (fallback) fallback.stop();
+    }
+    function play(name, opts) {
+      if (fallback) return fallback.play(name, opts);
+      opts = opts || {};
+      var clip = CLIPS[name];
+      if (!clip) return false;
+      var token = ++pending;
+      var total = Math.round(clip.duration * fps);
+      var first = opts.range ? Math.round(opts.range.from * fps) : 0;
+      var end = opts.range ? Math.min(total, Math.round(opts.range.to * fps)) : total;
+      var loop = opts.loop === undefined ? !!clip.loop : opts.loop;
+      var speed = opts.speed || 1;
+      if (current && current.name === name && current.first === first && current.end === end &&
+          current.loop === loop && current.animation.playbackRate === speed && !opts.restart) {
+        current.onEnded = opts.onEnded;
+        if (!paused && current.animation.playState === "finished") {
+          current.animation.play();
+          if (raf === null) drawFrame();
+        }
+        return true;
+      }
+      var img = new Image();
+      var nativeLoop = !!clip.loop && loop && !opts.range && speed === 1;
+      if (clip.loop && !nativeLoop) {
+        stop();
+        fallback = createCanvasAlphaPlayer(deps);
+        return fallback.play(name, opts);
+      }
+      var suffix = nativeLoop ? ".loop.webp" : ".webp";
+      img.src = deps.baseUrl + "sprites/" + clip.src.replace(/\.webm$/, suffix);
+      img.decode().then(function() {
+        if (token !== pending) return;
+        var cols = Math.ceil(Math.sqrt(total));
+        var rows = Math.ceil(total / cols);
+        var host = nativeLoop ? img : document.createElement("canvas");
+        var ctx = null;
+        if (!nativeLoop) {
+          host.width = img.naturalWidth / cols;
+          host.height = img.naturalHeight / rows;
+          ctx = host.getContext("2d");
+        }
+        host.className = "dsh-closure-video is-front";
+        if (paused && nativeLoop) host.style.visibility = "hidden";
+        stage.appendChild(host);
+        var duration = (end - first) * 1000 / fps;
+        // 共用动画时钟处理暂停、倍速、循环与结束事件。
+        var animation = host.animate([], { duration: duration, fill: "both", iterations: loop ? Infinity : 1 });
+        animation.playbackRate = speed;
+        if (paused) animation.pause();
+        clearOutgoing();
+        outgoing = current;
+        var fade = opts.fade === undefined ? CLIP_FADE_MS : opts.fade;
+        stage.style.setProperty("--dsh-fade", fade + "ms");
+        if (outgoing) {
+          outgoing.animation.onfinish = null;
+          outgoing.animation.pause();
+          outgoing.host.classList.remove("is-front");
+          if (fade) fadeTimer = setTimeout(clearOutgoing, fade);
+          else clearOutgoing();
+        }
+        cancelDraw();
+        current = { name, first, end, loop, host, animation, duration, nativeLoop, img, ctx, cols, lastFrame: -1, onEnded: opts.onEnded };
+        drawFrame();
+        animation.onfinish = function() {
+          if (current && current.animation === animation && current.onEnded) current.onEnded(name);
+        };
+      }).catch(function() {
+        if (token !== pending) return;
+        stop();
+        fallback = createCanvasAlphaPlayer(deps);
+        fallback.play(name, opts);
+        if (paused) fallback.pause();
+      });
+      return true;
+    }
+    return {
+      play,
+      pause: function() {
+        paused = true;
+        cancelDraw();
+        if (fallback) fallback.pause();
+        else if (current) {
+          current.animation.pause();
+          if (current.nativeLoop) current.host.style.visibility = "hidden";
+        }
+      },
+      resume: function() {
+        paused = false;
+        if (fallback) fallback.resume();
+        else if (current && current.animation.playState === "paused") {
+          if (current.nativeLoop) current.host.style.visibility = "";
+          current.animation.play();
+          if (raf === null) drawFrame();
+        }
+      },
+      current: function() { return fallback ? fallback.current() : current && current.name; },
+      currentTime: function() {
+        if (fallback) return fallback.currentTime();
+        if (!current) return 0;
+        var time = current.animation.currentTime || 0;
+        return current.first / fps + (current.loop ? time % current.duration : time) / 1000;
+      },
+      isPaused: function() { return fallback ? fallback.isPaused() : paused; },
+      stop,
+      dispose: function() {
+        stop();
+        if (fallback) fallback.dispose();
+      }
+    };
+  }
+
   function createVideoPlayer(deps) {
-    if (appleNeedsAlphaFallback()) return createCanvasAlphaPlayer(deps);
+    if (appleNeedsAlphaFallback()) {
+      if (Element.prototype.animate && HTMLImageElement.prototype.decode) return createSpritePlayer(deps);
+      return createCanvasAlphaPlayer(deps);
+    }
 
     var stage = deps.stage;
     var baseUrl = deps.baseUrl || "";
