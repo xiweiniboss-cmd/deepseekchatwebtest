@@ -2782,5 +2782,13 @@ async function routeRequest(request, env, ctx) {
       h.set('Cache-Control', 'public, max-age=31536000, immutable');
       return new Response(ar.body, { status: ar.status, headers: h });
     }
+    if ((request.method === 'GET' || request.method === 'HEAD') &&
+        (url.pathname.startsWith('/dsh-closure/assets/') || url.pathname.startsWith('/fonts/'))) {
+      const ar = await env.ASSETS.fetch(request);
+      if (ar.status !== 200 && ar.status !== 206) return ar;
+      const h = new Headers(ar.headers);
+      h.set('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+      return new Response(ar.body, { status: ar.status, headers: h });
+    }
     return env.ASSETS.fetch(request);
 }

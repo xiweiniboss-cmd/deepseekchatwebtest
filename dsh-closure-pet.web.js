@@ -113,7 +113,8 @@
   var MARGIN = 12;
   var POS_KEY = "dshcl-pos";
   var SETTINGS_KEY = "dshcl-settings";
-  var DRAG_THRESHOLD_SQ = 9;
+  var DRAG_THRESHOLD_SQ = 36;
+  var DRAG_THRESHOLD_TOUCH_SQ = 100;
   function numOverride(key, fallback) {
     var raw;
     try {
@@ -297,6 +298,59 @@
     if (my >= HIT_MASK_H) my = HIT_MASK_H - 1;
     return mask[my * HIT_MASK_W + mx] === 1;
   }
+  function buildHitSvg() {
+    if (typeof document === "undefined" || !document.createElementNS) return null;
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.id = "dsh-closure-pet-hit";
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("viewBox", FRAME.x + " " + -(FRAME.y + FRAME.h) + " " + FRAME.w + " " + FRAME.h);
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.style.cssText = "position:absolute;inset:0;width:100%;height:100%;z-index:3;pointer-events:none;overflow:hidden";
+    var grp = document.createElementNS(ns, "g");
+    grp.setAttribute("transform", "scale(1,-1)");
+    var shapeCss = "cursor:grab;touch-action:none;-webkit-tap-highlight-color:transparent";
+    var g = HIT_GROW;
+    for (var i = 0; i < HIT_FORMS.length; i++) {
+      var f = HIT_FORMS[i];
+      var node;
+      if (f[0] === "e") {
+        node = document.createElementNS(ns, "ellipse");
+        node.setAttribute("cx", String(f[1]));
+        node.setAttribute("cy", String(f[2]));
+        node.setAttribute("rx", String(f[3] + g));
+        node.setAttribute("ry", String(f[4] + g));
+        node.setAttribute("fill", "rgba(0,0,0,0)");
+        node.setAttribute("pointer-events", "fill");
+      } else if (f[0] === "r") {
+        var x0 = f[1] - g, y0 = f[2] - g, x1 = f[3] + g, y1 = f[4] + g, rr = f[5] + g;
+        node = document.createElementNS(ns, "rect");
+        node.setAttribute("x", String(x0));
+        node.setAttribute("y", String(y0));
+        node.setAttribute("width", String(x1 - x0));
+        node.setAttribute("height", String(y1 - y0));
+        node.setAttribute("rx", String(rr));
+        node.setAttribute("ry", String(rr));
+        node.setAttribute("fill", "rgba(0,0,0,0)");
+        node.setAttribute("pointer-events", "fill");
+      } else {
+        node = document.createElementNS(ns, "line");
+        node.setAttribute("x1", String(f[1]));
+        node.setAttribute("y1", String(f[2]));
+        node.setAttribute("x2", String(f[3]));
+        node.setAttribute("y2", String(f[4]));
+        node.setAttribute("fill", "none");
+        node.setAttribute("stroke", "rgba(0,0,0,0)");
+        node.setAttribute("stroke-width", String((f[5] + g) * 2));
+        node.setAttribute("stroke-linecap", "round");
+        node.setAttribute("pointer-events", "stroke");
+      }
+      node.style.cssText = shapeCss;
+      grp.appendChild(node);
+    }
+    svg.appendChild(grp);
+    return svg;
+  }
 
   // dsh-closure-pet/assets/src/anim/library.js
   var CLIP_FADE_MS = 320;
@@ -333,7 +387,21 @@
   function createAudio(getSettings) {
     var audioCtx = null;
     var soundBuffers = {};
+    var rawBuffers = {};
     var soundLoaded = false;
+    function decodePending(ctx) {
+      if (!ctx) return;
+      Object.keys(rawBuffers).forEach(function(name) {
+        var raw = rawBuffers[name];
+        if (!raw || soundBuffers[name]) return;
+        delete rawBuffers[name];
+        ctx.decodeAudioData(raw.slice(0)).then(function(decoded) {
+          soundBuffers[name] = decoded;
+        }).catch(function() {
+          delete soundBuffers[name];
+        });
+      });
+    }
     function audioEnsure() {
       if (!audioCtx) {
         try {
@@ -343,11 +411,14 @@
           audioCtx = null;
         }
       }
-      if (audioCtx && audioCtx.state === "suspended") {
-        try {
-          audioCtx.resume().catch(function() {
-          });
-        } catch (err) {
+      if (audioCtx) {
+        decodePending(audioCtx);
+        if (audioCtx.state === "suspended") {
+          try {
+            audioCtx.resume().catch(function() {
+            });
+          } catch (err) {
+          }
         }
       }
       return audioCtx;
@@ -356,21 +427,44 @@
       if (soundLoaded) return;
       soundLoaded = true;
       var ctx = audioEnsure();
-      if (!ctx) return;
       SOUND_FILES.forEach(function(name) {
         soundBuffers[name] = null;
         fetch(PREFIX + "/assets/audio/" + name + ".ogg", { cache: "force-cache" }).then(function(r) {
           return r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)));
         }).then(function(buf) {
-          return ctx.decodeAudioData(buf);
+          var c = audioCtx || ctx;
+          if (!c) {
+            rawBuffers[name] = buf;
+            return null;
+          }
+          return c.decodeAudioData(buf.slice(0)).catch(function() {
+            rawBuffers[name] = buf;
+            return null;
+          });
         }).then(function(decoded) {
-          soundBuffers[name] = decoded;
+          if (decoded) soundBuffers[name] = decoded;
         }).catch(function() {
           delete soundBuffers[name];
         });
       });
     }
+    function startBuffer(ctx, buf, volume) {
+      try {
+        var src = ctx.createBufferSource();
+        var gain = ctx.createGain();
+        src.buffer = buf;
+        gain.gain.value = Math.min(1, Math.max(0, volume));
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        src.start(0);
+      } catch (err) {
+      }
+    }
     function playSound(name) {
+      if (name === "__unlock") {
+        audioEnsure();
+        return;
+      }
       var s = getSettings();
       if (!s.sound) return;
       if (s.volume <= 0.01) return;
@@ -382,16 +476,18 @@
         return;
       }
       if (!buf) return;
-      try {
-        var src = ctx.createBufferSource();
-        var gain = ctx.createGain();
-        src.buffer = buf;
-        gain.gain.value = Math.min(1, Math.max(0, s.volume));
-        src.connect(gain);
-        gain.connect(ctx.destination);
-        src.start(0);
-      } catch (err) {
+      var vol = s.volume;
+      if (ctx.state === "suspended") {
+        try {
+          ctx.resume().then(function() {
+            startBuffer(ctx, buf, vol);
+          }).catch(function() {
+          });
+        } catch (err) {
+        }
+        return;
       }
+      startBuffer(ctx, buf, vol);
     }
     function getState() {
       var s = getSettings();
@@ -410,21 +506,27 @@
     var canvas = deps.canvas;
     var settings2 = deps.settings;
     var pet = deps.pet;
+    var appliedX = null;
+    var appliedY = null;
+    var settleTimer = 0;
     function size() {
-      return { w: host.offsetWidth || 0, h: host.offsetHeight || 0 };
+      return { w: pet.cssW || host.offsetWidth || 0, h: pet.cssH || host.offsetHeight || 0 };
     }
     function clampPos(x, y) {
       var s = size();
-      var v = viewport();
-      var barTop = colaBottomTop();
-      var maxX = Math.max(0, v.w - s.w - 8);
-      var maxY = Math.max(0, Math.min(v.h, barTop) - s.h - 4);
+      var b = colaBounds();
+      var maxX = Math.max(0, b.vw - s.w - 8);
+      var maxY = Math.max(0, Math.min(b.vh, b.barTop) - s.h - 4);
       return { x: Math.min(Math.max(0, x), maxX), y: Math.min(Math.max(0, y), maxY) };
     }
     function applyPosition() {
       if (!pet.pos) return;
-      host.style.left = Math.round(pet.pos.x) + "px";
-      host.style.top = Math.round(pet.pos.y) + "px";
+      var rx = Math.round(pet.pos.x);
+      var ry = Math.round(pet.pos.y);
+      if (appliedX === rx && appliedY === ry) return;
+      appliedX = rx;
+      appliedY = ry;
+      host.style.transform = "translate3d(" + rx + "px," + ry + "px,0)";
     }
     function setFlipped(next) {
       var value = !!next;
@@ -513,17 +615,23 @@
     }
     function settle() {
       var s = size();
+      var b = colaBounds();
       var h = null;
       var v = null;
-      var zoneX = Math.max(0, window.innerWidth / 4 - s.w / 2) * snapFactor();
-      var zoneY = Math.max(0, window.innerHeight / 4 - s.h / 2) * snapFactor();
+      var zoneX = Math.max(0, b.vw / 4 - s.w / 2) * snapFactor();
+      var zoneY = Math.max(0, b.vh / 4 - s.h / 2) * snapFactor();
       if (pet.pos.x < zoneX) h = "left";
-      else if (pet.pos.x + s.w > window.innerWidth - zoneX) h = "right";
+      else if (pet.pos.x + s.w > b.vw - zoneX) h = "right";
       if (pet.pos.y < zoneY) v = "top";
-      else if (pet.pos.y + s.h > window.innerHeight - zoneY) v = "bottom";
-      var targetX = h === "left" ? MARGIN : h === "right" ? window.innerWidth - s.w - MARGIN : pet.pos.x;
-      var targetY = v === "top" ? MARGIN : v === "bottom" ? window.innerHeight - s.h - MARGIN : pet.pos.y;
-      host.style.transition = "left .22s cubic-bezier(.34,1.56,.64,1), top .22s cubic-bezier(.34,1.56,.64,1), opacity .35s ease";
+      else if (pet.pos.y + s.h > b.vh - zoneY) v = "bottom";
+      var targetX = h === "left" ? MARGIN : h === "right" ? b.vw - s.w - MARGIN : pet.pos.x;
+      var targetY = v === "top" ? MARGIN : v === "bottom" ? b.vh - s.h - MARGIN : pet.pos.y;
+      pet.settling = true;
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(function() {
+        pet.settling = false;
+      }, 240);
+      host.style.transition = "transform .22s cubic-bezier(.34,1.56,.64,1), opacity .35s ease";
       pet.pos = clampPos(targetX, targetY);
       pet.anchor = { h, v };
       resolveFlip();
@@ -1046,14 +1154,25 @@
     var bubbleDialogText = "";
     var bubbleDialogUntil = 0;
     var bubbleMode = "info";
+    var bubbleShadowPath = null;
+    var bubbleBodyPath = null;
+    var lastContentKey = "";
+    var lastFrameKey = "";
+    var lastBubbleLeft = null;
+    var lastBubbleTop = null;
+    var lastBubbleBelow = null;
+    var charWidthCache = /* @__PURE__ */ Object.create(null);
+    var measureFontKey = "";
     function ensureFont() {
       if (document.getElementById("dsh-closure-pet-font")) return;
       var st = document.createElement("style");
       st.id = "dsh-closure-pet-font";
-      st.textContent = '@font-face{font-family:ArkPixel12;src:url("' + PREFIX + '/assets/fonts/ark-pixel-12px-zh_hans.woff2") format("woff2");font-display:block}';
+      st.textContent = '@font-face{font-family:ArkPixel12;src:url("' + PREFIX + '/assets/fonts/ark-pixel-12px-zh_hans.woff2") format("woff2");font-display:swap}';
       document.head.appendChild(st);
       try {
         document.fonts.load("12px ArkPixel12").then(function() {
+          charWidthCache = /* @__PURE__ */ Object.create(null);
+          lastContentKey = "";
           if (bubbleShown) refreshBubble();
         }).catch(function() {
         });
@@ -1062,6 +1181,7 @@
     }
     function ensureBubble() {
       if (bubbleEl) return;
+      var ns = "http://www.w3.org/2000/svg";
       bubbleEl = document.createElement("div");
       bubbleEl.id = "dsh-closure-pet-bubble";
       bubbleEl.style.cssText = [
@@ -1071,12 +1191,23 @@
         "z-index:2147482002",
         "pointer-events:none",
         "opacity:0",
+        "will-change:transform,opacity",
         "transform-origin:center bottom",
         "filter:none"
       ].join(";");
-      bubbleSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      bubbleSvg = document.createElementNS(ns, "svg");
       bubbleSvg.setAttribute("shape-rendering", "crispEdges");
       bubbleSvg.style.cssText = "position:absolute;left:0;top:0;overflow:visible";
+      bubbleShadowPath = document.createElementNS(ns, "path");
+      bubbleShadowPath.setAttribute("fill", "#000");
+      bubbleShadowPath.setAttribute("fill-opacity", ".32");
+      bubbleShadowPath.setAttribute("transform", "translate(3,3)");
+      bubbleBodyPath = document.createElementNS(ns, "path");
+      bubbleBodyPath.setAttribute("fill", "#ffffff");
+      bubbleBodyPath.setAttribute("stroke", "#20232a");
+      bubbleBodyPath.setAttribute("stroke-width", "2");
+      bubbleSvg.appendChild(bubbleShadowPath);
+      bubbleSvg.appendChild(bubbleBodyPath);
       bubbleEl.appendChild(bubbleSvg);
       bubbleTextEl = document.createElement("div");
       bubbleTextEl.style.cssText = [
@@ -1095,40 +1226,63 @@
       (container || document.body).appendChild(bubbleEl);
     }
     var BUBBLE_MAX_W = 420;
+    function charWidth(ch, px) {
+      var bucket = charWidthCache[px] || (charWidthCache[px] = /* @__PURE__ */ Object.create(null));
+      var hit = bucket[ch];
+      if (hit !== void 0) return hit;
+      var cv = measureText._cv || (measureText._cv = document.createElement("canvas"));
+      var ctx = measureText._ctx || (measureText._ctx = cv.getContext("2d"));
+      var fk = px + "px " + BUBBLE_FONT;
+      if (measureFontKey !== fk) {
+        ctx.font = fk;
+        measureFontKey = fk;
+      }
+      var code = ch.charCodeAt(0);
+      var w = Math.max(ctx.measureText(ch).width, code > 255 ? px : px * 0.62);
+      bucket[ch] = w;
+      return w;
+    }
     function measureText(text, size2) {
       var px = bubblePx(size2 || BUBBLE_SIZE);
-      var cv = measureText._cv || (measureText._cv = document.createElement("canvas"));
-      var ctx = cv.getContext("2d");
-      ctx.font = px + "px " + BUBBLE_FONT;
-      var w = ctx.measureText(text).width;
-      var guess = 0;
       var s = String(text);
+      var total = 0;
       for (var i = 0; i < s.length; i++) {
-        var code = s.charCodeAt(i);
-        guess += code > 255 ? px : px * 0.62;
+        total += charWidth(s.charAt(i), px);
       }
-      return Math.max(w, guess);
+      return total;
     }
     function wrapText(text, maxWidth, size2) {
-      if (measureText(text, size2) <= maxWidth) return [text];
+      var px = bubblePx(size2 || BUBBLE_SIZE);
+      var s = String(text);
+      if (!s) return [""];
       var out = [];
       var cur = "";
+      var curW = 0;
       var lastSpace = -1;
-      for (var i = 0; i < text.length; i++) {
-        var ch = text.charAt(i);
-        if (cur && measureText(cur + ch, size2) > maxWidth) {
-          if (lastSpace > 0 && measureText(cur.slice(0, lastSpace), size2) > maxWidth * 0.45) {
+      var spacePrefixW = 0;
+      for (var i = 0; i < s.length; i++) {
+        var ch = s.charAt(i);
+        var cw = charWidth(ch, px);
+        if (cur && curW + cw > maxWidth) {
+          if (lastSpace > 0 && spacePrefixW > maxWidth * 0.45) {
             out.push(cur.slice(0, lastSpace));
             cur = cur.slice(lastSpace + 1) + ch;
+            curW = measureText(cur, size2);
           } else {
             out.push(cur);
             cur = ch;
+            curW = cw;
           }
           lastSpace = -1;
+          spacePrefixW = 0;
         } else {
           cur += ch;
+          curW += cw;
         }
-        if (ch === " ") lastSpace = cur.length - 1;
+        if (ch === " ") {
+          lastSpace = cur.length - 1;
+          spacePrefixW = curW - cw;
+        }
       }
       if (cur) out.push(cur);
       return out;
@@ -1220,11 +1374,15 @@
         Math.max(8, bubbleTailCenter - tw / 2),
         w - tw - 8
       ));
+      var fk = w + "|" + h + "|" + tailX + "|" + (bubbleTailUp ? 1 : 0);
+      if (fk === lastFrameKey) return;
+      lastFrameKey = fk;
       bubbleSvg.setAttribute("width", String(w + 6));
       bubbleSvg.setAttribute("height", String(h + 6));
-      bubbleSvg.setAttribute("viewBox", `0 0 ${w + 6} ${h + 6}`);
+      bubbleSvg.setAttribute("viewBox", "0 0 " + (w + 6) + " " + (h + 6));
       var d = bubblePath(w, h, tailX, bubbleTailUp);
-      bubbleSvg.innerHTML = '<path d="' + d + '" fill="#000" fill-opacity=".32" transform="translate(3,3)"/><path d="' + d + '" fill="#ffffff" stroke="#20232a" stroke-width="2"/>';
+      bubbleShadowPath.setAttribute("d", d);
+      bubbleBodyPath.setAttribute("d", d);
     }
     function normalizeRows(rows) {
       var out = [];
@@ -1245,11 +1403,20 @@
     function escapeHtml(s) {
       return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
-    function renderBubble(rows, tailCenterX, tailUp) {
+    function layoutBubbleContent(rows) {
       ensureFont();
       ensureBubble();
       rows = normalizeRows(rows);
-      var maxW = Math.min(bubblePx(BUBBLE_MAX_W), Math.max(96, viewport().w - 28));
+      var vw = colaBounds().vw;
+      var maxW = Math.min(bubblePx(BUBBLE_MAX_W), Math.max(96, vw - 28));
+      var keyParts = [bubbleFactor(), maxW];
+      for (var ki = 0; ki < rows.length; ki++) {
+        var kr = rows[ki];
+        keyParts.push(kr.size, kr.color || "", kr.bold ? 1 : 0, kr.text);
+      }
+      var contentKey = keyParts.join("\x1F");
+      if (contentKey === lastContentKey) return false;
+      lastContentKey = contentKey;
       var flat = [];
       for (var li = 0; li < rows.length; li++) {
         var row = rows[li];
@@ -1278,11 +1445,7 @@
       bubbleH = h;
       bubbleEl.style.width = w + 6 + "px";
       bubbleEl.style.height = h + 6 + "px";
-      bubbleTailCenter = tailCenterX || w / 2;
-      bubbleTailUp = !!tailUp;
-      drawBubbleFrame();
       bubbleTextEl.style.left = pad + 2 + "px";
-      bubbleTextEl.style.top = (tailUp ? tailH : 0) + pad + 1 + "px";
       var html = "";
       for (var ri = 0; ri < rows.length; ri++) {
         var rr = rows[ri];
@@ -1292,6 +1455,7 @@
         html += '<span style="' + style + '">' + escapeHtml(rr.text) + "</span>";
       }
       bubbleTextEl.innerHTML = html;
+      return true;
     }
     function fmtMoney(value, currency) {
       if (value === null || value === void 0) return "--";
@@ -1427,7 +1591,7 @@
     function placeBubble() {
       if (!bubbleEl || !pet.pos) return { tailCenter: bubbleW / 2, below: false };
       var s = size();
-      var vw = viewport().w;
+      var vw = colaBounds().vw;
       var centerX = pet.pos.x + s.w / 2;
       var ratio = centerX < vw / 2 ? 0.32 : 0.68;
       var left = Math.round(centerX - bubbleW * ratio);
@@ -1435,9 +1599,18 @@
       var top = Math.round(pet.pos.y - bubbleH - 2);
       var below = top < 8;
       if (below) top = Math.round(pet.pos.y + s.h + 2);
-      bubbleEl.style.left = left + "px";
-      bubbleEl.style.top = top + "px";
-      bubbleEl.style.transformOrigin = below ? "center top" : "center bottom";
+      if (lastBubbleLeft !== left) {
+        lastBubbleLeft = left;
+        bubbleEl.style.left = left + "px";
+      }
+      if (lastBubbleTop !== top) {
+        lastBubbleTop = top;
+        bubbleEl.style.top = top + "px";
+      }
+      if (lastBubbleBelow !== below) {
+        lastBubbleBelow = below;
+        bubbleEl.style.transformOrigin = below ? "center top" : "center bottom";
+      }
       var tw = bubblePx(TAIL_W);
       var tailCenter = Math.min(
         Math.max(tw / 2 + 8, centerX - left),
@@ -1449,11 +1622,16 @@
       if (!pet.pos) return;
       ensureFont();
       ensureBubble();
-      var lines = bubbleLines();
-      renderBubble(lines, 0, false);
+      var changed = layoutBubbleContent(bubbleLines());
       var pos = placeBubble();
-      renderBubble(lines, pos.tailCenter, pos.below);
-      placeBubble();
+      if (changed || pos.below !== bubbleTailUp) {
+        var pad = bubblePx(BUBBLE_PAD);
+        var tailH = bubblePx(TAIL_H);
+        bubbleTextEl.style.top = (pos.below ? tailH : 0) + pad + 1 + "px";
+      }
+      bubbleTailCenter = pos.tailCenter;
+      bubbleTailUp = !!pos.below;
+      drawBubbleFrame();
     }
     var bubbleFollowRaf = 0;
     function followBubble() {
@@ -1464,6 +1642,11 @@
         if (!bubbleShown || !bubbleEl || !pet.pos) return;
         var pos = placeBubble();
         if (pos.tailCenter !== bubbleTailCenter || pos.below !== bubbleTailUp) {
+          if (pos.below !== bubbleTailUp) {
+            var pad = bubblePx(BUBBLE_PAD);
+            var tailH = bubblePx(TAIL_H);
+            bubbleTextEl.style.top = (pos.below ? tailH : 0) + pad + 1 + "px";
+          }
           bubbleTailCenter = pos.tailCenter;
           bubbleTailUp = !!pos.below;
           drawBubbleFrame();
@@ -1474,6 +1657,7 @@
     function popBubbleIn() {
       if (!bubbleEl) return;
       bubbleEl.style.opacity = "1";
+      bubbleEl.style.transform = "";
       try {
         bubbleEl.getAnimations().forEach(function(a) {
           a.cancel();
@@ -1481,12 +1665,17 @@
       } catch (err) {
       }
       try {
-        bubbleEl.animate([
-          { opacity: 0, transform: "scale(.62,.7) translateY(10px)" },
-          { opacity: 1, transform: "scale(1.06,1.03) translateY(-2px)", offset: 0.62 },
-          { opacity: 1, transform: "scale(.98,1.01) translateY(1px)", offset: 0.8 },
+        var anim = bubbleEl.animate([
+          { opacity: 0, transform: "scale(.72,.78) translateY(8px)" },
+          { opacity: 1, transform: "scale(1.04,1.02) translateY(-1px)", offset: 0.65 },
           { opacity: 1, transform: "scale(1,1) translateY(0)" }
-        ], { duration: 320, easing: "cubic-bezier(.22,1.5,.36,1)", fill: "forwards" });
+        ], { duration: 220, easing: "cubic-bezier(.22,1.4,.36,1)" });
+        anim.onfinish = function() {
+          if (bubbleEl && bubbleShown) {
+            bubbleEl.style.opacity = "1";
+            bubbleEl.style.transform = "";
+          }
+        };
       } catch (err) {
       }
     }
@@ -1496,10 +1685,16 @@
         bubbleEl.getAnimations().forEach(function(a) {
           a.cancel();
         });
-        bubbleEl.animate([
+        var anim = bubbleEl.animate([
           { opacity: 1, transform: "scale(1,1)" },
           { opacity: 0, transform: "scale(.92,.94) translateY(4px)" }
-        ], { duration: 180, easing: "ease-in", fill: "forwards" });
+        ], { duration: 150, easing: "ease-in" });
+        anim.onfinish = function() {
+          if (bubbleEl && !bubbleShown) {
+            bubbleEl.style.opacity = "0";
+            bubbleEl.style.transform = "";
+          }
+        };
       } catch (err) {
       }
       bubbleEl.style.opacity = "0";
@@ -1660,8 +1855,19 @@
       bubbleTextEl = null;
       bubbleTailEl = null;
       bubbleSvg = null;
+      bubbleShadowPath = null;
+      bubbleBodyPath = null;
+      lastContentKey = "";
+      lastFrameKey = "";
+      lastBubbleLeft = null;
+      lastBubbleTop = null;
+      lastBubbleBelow = null;
     }
-    return { show: showBubble, dialog: showDialog, extend: extendDuration, refresh: refreshBubble, follow: followBubble, hide: hideBubble, dispose, isShown: function() {
+    function warmup() {
+      ensureFont();
+      ensureBubble();
+    }
+    return { show: showBubble, dialog: showDialog, extend: extendDuration, refresh: refreshBubble, follow: followBubble, hide: hideBubble, warmup, dispose, isShown: function() {
       return bubbleShown;
     } };
   }
@@ -1769,10 +1975,9 @@
         stickerReady = true;
       }
       var petSize = size();
-      var v = viewport();
-      var barTop = colaBottomTop();
+      var b = colaBounds();
       var cx = pet.pos.x + petSize.w / 2;
-      var leftOfPet = cx > v.w / 2;
+      var leftOfPet = cx > b.vw / 2;
       var left;
       if (colaNarrow()) {
         left = Math.round(pet.pos.x - stickerW - 6);
@@ -1780,9 +1985,9 @@
       } else {
         left = leftOfPet ? Math.round(cx - stickerW - 8) : Math.round(cx + 8);
       }
-      left = Math.min(Math.max(8, left), Math.max(8, v.w - stickerW - 8));
+      left = Math.min(Math.max(8, left), Math.max(8, b.vw - stickerW - 8));
       var top = Math.round(pet.pos.y + petSize.h * 0.18);
-      top = Math.min(Math.max(8, top), Math.max(8, Math.min(v.h, barTop) - stickerH - 4));
+      top = Math.min(Math.max(8, top), Math.max(8, Math.min(b.vh, b.barTop) - stickerH - 4));
       stickerEl.style.left = left + "px";
       stickerEl.style.top = top + "px";
       stickerEl.style.display = "block";
@@ -1805,13 +2010,27 @@
         }, 1e3);
       }
     }
+    function warmupSticker() {
+      ensureSticker();
+      if (!stickerReady) {
+        drawSticker();
+        stickerReady = true;
+        try {
+          document.fonts.load("12px ArkPixel12").then(function() {
+            if (stickerCanvas) drawSticker();
+          }).catch(function() {
+          });
+        } catch (err) {
+        }
+      }
+    }
     function dispose() {
       if (stickerEl && stickerEl.parentNode) stickerEl.parentNode.removeChild(stickerEl);
       stickerEl = null;
       stickerCanvas = null;
       stickerReady = false;
     }
-    return { show: showValleySticker, dispose };
+    return { show: showValleySticker, warmup: warmupSticker, dispose };
   }
 
   // dsh-closure-pet/assets/src/ui/plate-format.js
@@ -2276,6 +2495,8 @@
   // dsh-closure-pet/assets/src/input/drag.js
   function createDrag(deps) {
     var hitTest = deps.hitTest;
+    var hitLayer = deps.hitLayer;
+    var ensureAudio = deps.ensureAudio;
     var pet = deps.pet;
     var host = deps.host;
     var clampPos = deps.clampPos;
@@ -2284,7 +2505,6 @@
     var refreshBubble = deps.refreshBubble;
     var followBubble = deps.followBubble;
     var playSegment = deps.playSegment;
-    var showBubble = deps.showBubble;
     var showValleySticker = deps.showValleySticker;
     var openPanel = deps.openPanel;
     var closePanel = deps.closePanel;
@@ -2312,17 +2532,13 @@
       dragStyle.id = "dsh-closure-pet-drag-style";
       dragStyle.textContent = [
         "html.dshcl-dragging,html.dshcl-dragging body{",
-        "-webkit-user-select:none !important;user-select:none !important;",
-        "cursor:grabbing !important}",
-        "html.dshcl-dragging *{cursor:grabbing !important}",
-        // body 上的 -webkit-user-drag 不继承，图片和链接要单独点名
+        "-webkit-user-select:none !important;user-select:none !important}",
         "html.dshcl-dragging img,html.dshcl-dragging a{-webkit-user-drag:none !important}",
-        // 触摸屏：手势开始后再改 touch-action 对本次手势无效，这里只对后续手势兜底
         "html.dshcl-dragging{touch-action:none !important;overscroll-behavior:contain}"
       ].join("");
       document.head.appendChild(dragStyle);
     }
-    function beginDragLock(e) {
+    function beginDragLock() {
       ensureDragStyle();
       document.documentElement.classList.add("dshcl-dragging");
       if (!dragShield) {
@@ -2347,16 +2563,6 @@
         window.addEventListener(BLOCK_EVENTS[i], blockDragEvent, true);
       }
       window.addEventListener("touchmove", blockDragEvent, TOUCH_OPTS);
-      if (e) {
-        try {
-          e.preventDefault();
-        } catch (err) {
-        }
-        try {
-          e.stopImmediatePropagation();
-        } catch (err) {
-        }
-      }
     }
     function endDragLock() {
       document.documentElement.classList.remove("dshcl-dragging");
@@ -2367,29 +2573,62 @@
       if (dragShield && dragShield.parentNode) dragShield.parentNode.removeChild(dragShield);
       dragShield = null;
     }
+    function isPetTarget(target) {
+      return !!(hitLayer && target && hitLayer.contains && hitLayer.contains(target));
+    }
+    function releaseCapture(d) {
+      if (!d || !d.captureEl || !d.hasCapture) return;
+      try {
+        if (d.captureEl.releasePointerCapture) d.captureEl.releasePointerCapture(d.pointerId);
+      } catch (err) {
+      }
+      d.hasCapture = false;
+    }
     listen(window, "pointerdown", function(e) {
-      if (window.__dshClosurePet.phase !== "running") return;
+      if (!window.__dshClosurePet || window.__dshClosurePet.phase !== "running") return;
       swallowClick = false;
       if (insidePanel(e.target)) return;
       if (e.button !== 0) return;
-      if (!hitTest(e.clientX, e.clientY)) {
+      var hit = isPetTarget(e.target) || (e.target === window || e.target === document || !hitLayer ? hitTest(e.clientX, e.clientY) : false);
+      if (!hit) {
         if (panelIsOpen()) closePanel();
         return;
       }
-      beginDragLock(e);
+      if (ensureAudio) ensureAudio();
+      if (e.cancelable) {
+        try {
+          e.preventDefault();
+        } catch (err) {
+        }
+      }
+      try {
+        e.stopImmediatePropagation();
+      } catch (err) {
+      }
       var closedPanel = panelIsOpen();
       if (closedPanel) closePanel();
+      var hasCapture = false;
+      if (e.target && e.target.setPointerCapture) {
+        try {
+          e.target.setPointerCapture(e.pointerId);
+          hasCapture = true;
+        } catch (err) {
+        }
+      }
       drag = {
         pointerId: e.pointerId,
+        pointerType: e.pointerType || "mouse",
         startX: e.clientX,
         startY: e.clientY,
         originX: pet.pos.x,
         originY: pet.pos.y,
         moved: false,
-        // 面板刚被这一下关掉：只冻结页面，不进入拖拽（免得"关面板"顺手把桌宠拖走）
+        locked: false,
+        captureEl: e.target,
+        hasCapture,
+        // 面板刚被这一下关掉：不进入拖拽或点击动作（免得"关面板"顺手把桌宠拖走）
         passive: closedPanel
       };
-      if (!closedPanel) host.style.transition = "none";
     }, true);
     listen(window, "pointermove", function(e) {
       if (!drag || e.pointerId !== drag.pointerId) return;
@@ -2402,8 +2641,13 @@
       if (drag.passive) return;
       var dx = e.clientX - drag.startX;
       var dy = e.clientY - drag.startY;
-      if (!drag.moved && dx * dx + dy * dy >= DRAG_THRESHOLD_SQ) {
+      var threshSq = drag.pointerType === "touch" ? DRAG_THRESHOLD_TOUCH_SQ : DRAG_THRESHOLD_SQ;
+      if (!drag.moved && dx * dx + dy * dy >= threshSq) {
         drag.moved = true;
+        drag.locked = true;
+        pet.settling = false;
+        host.style.transition = "none";
+        beginDragLock();
       }
       if (!drag.moved) return;
       pet.pos = clampPos(drag.originX + dx, drag.originY + dy);
@@ -2412,14 +2656,14 @@
     }, true);
     function endDrag(e) {
       if (!drag || e && e.pointerId !== drag.pointerId) return;
-      var wasDrag = drag.moved;
-      var passive = drag.passive;
+      var cur = drag;
+      var wasDrag = cur.moved;
+      var passive = cur.passive;
       drag = null;
-      endDragLock();
-      if (e) updateGrabCursor(e);
+      releaseCapture(cur);
+      if (cur.locked) endDragLock();
       swallowClick = !(e && e.type === "pointercancel");
       if (passive) return;
-      host.style.transition = "opacity .35s ease";
       if (wasDrag) {
         settle();
         refreshBubble();
@@ -2429,42 +2673,18 @@
       }
     }
     function cancelDrag() {
-      setGrabCursor(false);
       if (!drag) return;
-      var wasDrag = drag.moved;
+      var cur = drag;
+      var wasDrag = cur.moved;
       drag = null;
-      endDragLock();
+      releaseCapture(cur);
+      if (cur.locked) endDragLock();
       host.style.transition = "opacity .35s ease";
       if (wasDrag) {
         settle();
         refreshBubble();
       }
     }
-    var grabCursor = false;
-    var cursorRaf = 0;
-    function setGrabCursor(on) {
-      if (grabCursor === on) return;
-      grabCursor = on;
-      try {
-        document.documentElement.style.cursor = on ? "grab" : "";
-      } catch (err) {
-      }
-    }
-    function updateGrabCursor(e) {
-      if (!e || drag) return;
-      if (window.__dshClosurePet.phase !== "running" || insidePanel(e.target)) {
-        setGrabCursor(false);
-        return;
-      }
-      setGrabCursor(hitTest(e.clientX, e.clientY));
-    }
-    listen(window, "mousemove", function(e) {
-      if (cursorRaf) return;
-      cursorRaf = requestAnimationFrame(function() {
-        cursorRaf = 0;
-        updateGrabCursor(e);
-      });
-    }, true);
     listen(window, "pointerup", endDrag, true);
     listen(window, "pointercancel", endDrag, true);
     listen(window, "blur", cancelDrag);
@@ -2476,9 +2696,9 @@
       e.stopImmediatePropagation();
     }, true);
     listen(document, "contextmenu", function(e) {
-      if (window.__dshClosurePet.phase !== "running") return;
+      if (!window.__dshClosurePet || window.__dshClosurePet.phase !== "running") return;
       if (insidePanel(e.target)) return;
-      if (!hitTest(e.clientX, e.clientY)) return;
+      if (!isPetTarget(e.target) && !hitTest(e.clientX, e.clientY)) return;
       e.preventDefault();
       openPanel();
     }, true);
@@ -2499,11 +2719,6 @@
       dragShield = null;
       if (dragStyle && dragStyle.parentNode) dragStyle.parentNode.removeChild(dragStyle);
       dragStyle = null;
-      setGrabCursor(false);
-      if (cursorRaf) {
-        cancelAnimationFrame(cursorRaf);
-        cursorRaf = 0;
-      }
       try {
         document.documentElement.classList.remove("dshcl-dragging");
       } catch (err) {
@@ -2776,8 +2991,9 @@
       videos: ["Interact_1", "Interact_2"],
       priority: 80,
       queue: false,
-      fadeIn: 320,
-      fadeOut: 320,
+      interruptSame: true,
+      fadeIn: 70,
+      fadeOut: 160,
       notice: new InteractNotice()
     },
     credited: {
@@ -2800,9 +3016,17 @@
   function clipOf(name) {
     return CLIPS[name] || null;
   }
-  function eventClip(def) {
+  function clipNameOf(entry) {
+    return typeof entry === "string" ? entry : entry && entry.clip || null;
+  }
+  function eventClip(def, avoidClip) {
     if (!def || !def.videos || !def.videos.length) return null;
-    const item = def.videos[Math.floor(Math.random() * def.videos.length)];
+    let list = def.videos;
+    if (avoidClip && list.length > 1) {
+      const alt = list.filter((entry) => clipNameOf(entry) !== avoidClip);
+      if (alt.length) list = alt;
+    }
+    const item = list[Math.floor(Math.random() * list.length)];
     return typeof item === "string" ? { clip: item } : item;
   }
   function createMachine(opts) {
@@ -2812,6 +3036,7 @@
       target: opts.target || "idle",
       base: { state: "idle", idleReady: false },
       active: null,
+      lastEventClip: null,
       queue: [],
       seq: 0,
       low: !!opts.low,
@@ -2822,7 +3047,7 @@
     function nextId() {
       return ++s.seq;
     }
-    function play(id, clip, loop, fade, speed, range) {
+    function play(id, clip, loop, fade, speed, range, restart) {
       const c = clipOf(clip);
       return {
         type: "play",
@@ -2832,6 +3057,7 @@
         fade: fade || 0,
         speed: speed || 1,
         range: range || null,
+        restart: !!restart,
         src: c ? c.src : null
       };
     }
@@ -2906,11 +3132,12 @@
       }
       enterBaseAfterEvent(fx);
     }
-    function startEvent(name, fx) {
+    function startEvent(name, fx, avoidClip) {
       const def = EVENTS[name];
       if (!def) return false;
       const id = nextId();
-      const item = def.textOnly ? null : eventClip(def);
+      const item = def.textOnly ? null : eventClip(def, avoidClip || (name === "interact" ? s.lastEventClip : null));
+      if (item && item.clip && name === "interact") s.lastEventClip = item.clip;
       s.active = {
         id,
         kind: "overlay",
@@ -2931,7 +3158,7 @@
         enterBaseAfterEvent(fx);
         return true;
       }
-      fx.push(play(id, item.clip, false, def.fadeIn || 0, 1, item.from !== void 0 ? item : null));
+      fx.push(play(id, item.clip, false, def.fadeIn || 0, 1, item.from !== void 0 ? item : null, true));
       return true;
     }
     function startNextQueued(fx) {
@@ -2953,6 +3180,9 @@
       const def = EVENTS[name];
       if (!def) return false;
       const priority = def.priority || 0;
+      if (def.interruptSame && s.queue.length) {
+        s.queue = s.queue.filter((q) => q.name !== name);
+      }
       if (def.textOnly) {
         if (s.active && s.active.kind === "overlay") {
           if (def.queue) {
@@ -2977,6 +3207,11 @@
         if (priority <= 0) return false;
         s.active = null;
         return startEvent(name, fx);
+      }
+      if (def.interruptSame && priority >= (s.active.priority || 0)) {
+        const prevClip = s.active.clip;
+        s.active = null;
+        return startEvent(name, fx, prevClip);
       }
       if (def.queue) {
         s.queue.push({ name, priority, at: ++s.seq });
@@ -3035,7 +3270,10 @@
       }
       if (event.type === "CLICK") {
         if (s.work === "outputting") s.talkBlocked = true;
-        fire("interact", fx);
+        if (!fire("interact", fx)) {
+          const def = EVENTS.interact;
+          if (def && def.notice) fx.push({ type: "notice", id: nextId(), event: "interact", notice: def.notice });
+        }
         return fx;
       }
       if (event.type === "STARTUP_DUE") {
@@ -3112,6 +3350,7 @@
             fade: effect.fade,
             speed: effect.speed,
             range: effect.range,
+            restart: effect.restart,
             onEnded: () => dispatch({ type: "CLIP_ENDED", id }),
             onError: () => dispatch({ type: "CLIP_ENDED", id })
           });
@@ -3123,7 +3362,8 @@
             if (deps.log) deps.log("notice build failed", effect.event, err && err.message);
           }
           if (spec) {
-            if (spec.text) lastText = spec.text;
+            if (spec.dialog) lastText = spec.dialog;
+            else if (spec.text) lastText = spec.text;
             if (spec.sound && deps.playSound) deps.playSound(spec.sound);
             if (deps.playVoice) {
               var spoken = spec.dialog || spec.text || "";
@@ -3215,7 +3455,8 @@
 
   // dsh-closure-pet/assets/src/render/video-player.js
   var STYLE_ID = "dsh-closure-video-style";
-  var CACHE_LIMIT = 8;
+  var CACHE_LIMIT = 16;
+  var HOT_CLIPS = { Idle: 1, Interact_1: 1, Interact_2: 1 };
   function ensureStyle() {
     if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
     const style = document.createElement("style");
@@ -3223,8 +3464,9 @@
     style.textContent = [
       "#dsh-closure-pet-stage{position:absolute;inset:0;overflow:hidden;pointer-events:none}",
       ".dsh-closure-video{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;opacity:0;",
-      "transition:opacity var(--dsh-fade," + CLIP_FADE_MS + "ms) cubic-bezier(.4,0,.2,1);pointer-events:none;background:transparent}",
-      ".dsh-closure-video.is-front{opacity:1}",
+      "transition:opacity var(--dsh-fade," + CLIP_FADE_MS + "ms) cubic-bezier(0,0,.2,1);pointer-events:none;background:transparent;will-change:opacity}",
+      ".dsh-closure-video.is-front{opacity:1;z-index:2}",
+      ".dsh-closure-video.is-fading{z-index:1}",
       "@media (prefers-reduced-motion: reduce){.dsh-closure-video{transition:none}}"
     ].join("");
     document.head.appendChild(style);
@@ -3318,7 +3560,7 @@
       var url = baseUrl + src;
       if (cache[url]) return Promise.resolve(cache[url]);
       if (inflight[url]) return inflight[url];
-      var task = fetch(url, { cache: "no-store" }).then(function(r) {
+      var task = fetch(url, { cache: "force-cache" }).then(function(r) {
         if (!r.ok) throw new Error("video HTTP " + r.status + " " + url);
         return r.blob();
       }).then(function(blob) {
@@ -3578,7 +3820,7 @@
     };
   }
 
-  // 图集已预先合成透明通道。每个新帧只拷贝一个格子，不读取或遍历像素。
+  // 图集已预先合成透明通道。常驻复用循环图与双画布，预热交互图集，零重解码响应点击。
   function createSpritePlayer(deps) {
     var stage = deps.stage;
     var fps = 30;
@@ -3586,46 +3828,220 @@
     var pending = 0;
     var paused = document.hidden;
     var fallback = null;
-    var outgoing = null;
-    var fadeTimer = 0;
     var raf = null;
+    var prewarmed = false;
+    var prewarmTimer = 0;
+    var loopImgs = /* @__PURE__ */ Object.create(null);
+    var loopPromises = /* @__PURE__ */ Object.create(null);
+    var sheets = /* @__PURE__ */ Object.create(null);
+    var sheetOrder = [];
+    var sheetPromises = /* @__PURE__ */ Object.create(null);
+    var COLD_SHEET_LIMIT = 2;
     ensureStyle();
 
+    function makeCanvas() {
+      var c = document.createElement("canvas");
+      c.width = 300;
+      c.height = 252;
+      c.className = "dsh-closure-video";
+      stage.appendChild(c);
+      return { el: c, ctx: c.getContext("2d"), fadeTimer: 0 };
+    }
+    var canvases = [makeCanvas(), makeCanvas()];
+    var canvasCursor = 0;
+
+    function nowMs() {
+      return typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+    }
+    function currentElapsedMs(st) {
+      if (!st) return 0;
+      if (paused || st.pausedAt !== null) return st.elapsedMs;
+      return st.elapsedMs + Math.max(0, nowMs() - st.startedAt) * st.speed;
+    }
+    function paintSheetFrame(st, frame) {
+      var cv = st.canvas.el;
+      var ctx = st.canvas.ctx;
+      var fw = st.sheet.fw, fh = st.sheet.fh;
+      if (cv.width !== fw || cv.height !== fh) {
+        cv.width = fw;
+        cv.height = fh;
+      }
+      ctx.clearRect(0, 0, fw, fh);
+      ctx.drawImage(st.sheet.img, frame % st.sheet.cols * fw, Math.floor(frame / st.sheet.cols) * fh, fw, fh, 0, 0, fw, fh);
+      st.lastFrame = frame;
+    }
     function drawFrame() {
       raf = null;
       if (!current || current.nativeLoop) return;
-      var elapsed = Math.floor((current.animation.currentTime || 0) * fps / 1000);
-      var count = current.end - current.first;
-      var frame = current.first + (current.loop ? elapsed % count : Math.min(elapsed, count - 1));
-      if (frame !== current.lastFrame) {
-        var w = current.host.width, h = current.host.height;
-        current.ctx.clearRect(0, 0, w, h);
-        current.ctx.drawImage(current.img, frame % current.cols * w, Math.floor(frame / current.cols) * h, w, h, 0, 0, w, h);
-        current.lastFrame = frame;
+      var elapsedMs = currentElapsedMs(current);
+      var elapsedFrames = Math.floor(elapsedMs * fps / 1e3);
+      var count = Math.max(1, current.end - current.first);
+      var finished = !current.loop && elapsedFrames >= count;
+      var frame = current.first + (current.loop ? elapsedFrames % count : Math.min(elapsedFrames, count - 1));
+      if (frame !== current.lastFrame) paintSheetFrame(current, frame);
+      if (finished) {
+        var cb = current.onEnded;
+        var doneName = current.name;
+        current.onEnded = null;
+        if (cb) cb(doneName);
+        return;
       }
-      if (!paused && current.animation.playState !== "finished") raf = requestAnimationFrame(drawFrame);
+      if (!paused) raf = requestAnimationFrame(drawFrame);
     }
     function cancelDraw() {
       if (raf !== null) cancelAnimationFrame(raf);
       raf = null;
     }
-
-    function removeLayer(layer) {
-      if (!layer) return;
-      layer.animation.onfinish = null;
-      layer.animation.cancel();
-      layer.host.remove();
+    function hideHost(hostEl, fadeMs) {
+      if (!hostEl) return;
+      clearTimeout(hostEl._fadeTimer);
+      hostEl.classList.remove("is-front");
+      if (fadeMs > 0) {
+        hostEl.classList.add("is-fading");
+        hostEl._fadeTimer = setTimeout(function() {
+          hostEl._fadeTimer = 0;
+          hostEl.classList.remove("is-fading");
+        }, fadeMs + 20);
+      } else {
+        hostEl.classList.remove("is-fading");
+      }
     }
-    function clearOutgoing() {
-      clearTimeout(fadeTimer);
-      removeLayer(outgoing);
-      outgoing = null;
+    function loadLoopImg(name, clip) {
+      if (loopImgs[name]) return Promise.resolve(loopImgs[name]);
+      if (loopPromises[name]) return loopPromises[name];
+      var img = new Image();
+      img.className = "dsh-closure-video";
+      img.src = deps.baseUrl + "sprites/" + clip.src.replace(/\.webm$/, ".loop.webp");
+      var p = img.decode().then(function() {
+        stage.appendChild(img);
+        loopImgs[name] = img;
+        return img;
+      }).finally(function() {
+        delete loopPromises[name];
+      });
+      loopPromises[name] = p;
+      return p;
+    }
+    function rememberSheet(name, entry) {
+      sheets[name] = entry;
+      if (!HOT_CLIPS[name]) {
+        var idx = sheetOrder.indexOf(name);
+        if (idx >= 0) sheetOrder.splice(idx, 1);
+        sheetOrder.push(name);
+        while (sheetOrder.length > COLD_SHEET_LIMIT) {
+          var oldest = sheetOrder.shift();
+          if (current && current.name === oldest) {
+            sheetOrder.push(oldest);
+            break;
+          }
+          delete sheets[oldest];
+        }
+      }
+    }
+    function loadSheet(name, clip) {
+      if (sheets[name]) return Promise.resolve(sheets[name]);
+      if (sheetPromises[name]) return sheetPromises[name];
+      var total = Math.round(clip.duration * fps);
+      var img = new Image();
+      img.src = deps.baseUrl + "sprites/" + clip.src.replace(/\.webm$/, ".webp");
+      var p = img.decode().then(function() {
+        var cols = Math.ceil(Math.sqrt(total));
+        var rows = Math.ceil(total / cols);
+        var fw = Math.round(img.naturalWidth / cols);
+        var fh = Math.round(img.naturalHeight / rows);
+        var entry = { img, cols, rows, fw, fh, total };
+        rememberSheet(name, entry);
+        // 预热首帧纹理，避免首次点击时主线程上传大图集卡顿
+        if (HOT_CLIPS[name] && (!current || current.canvas !== canvases[1])) {
+          try {
+            canvases[1].ctx.drawImage(img, 0, 0, 1, 1, 0, 0, 1, 1);
+            canvases[1].ctx.clearRect(0, 0, 1, 1);
+          } catch (e) {}
+        }
+        return entry;
+      }).finally(function() {
+        delete sheetPromises[name];
+      });
+      sheetPromises[name] = p;
+      return p;
+    }
+    function schedulePrewarm() {
+      if (prewarmed) return;
+      prewarmed = true;
+      prewarmTimer = setTimeout(function() {
+        prewarmTimer = 0;
+        loadSheet("Interact_1", CLIPS.Interact_1).then(function() {
+          return loadSheet("Interact_2", CLIPS.Interact_2);
+        }).catch(function() {});
+      }, 80);
+    }
+    function activateLoop(name, img, fade, onEnded) {
+      cancelDraw();
+      stage.style.setProperty("--dsh-fade", fade + "ms");
+      var prevHost = current ? current.host : null;
+      clearTimeout(img._fadeTimer);
+      img.classList.remove("is-fading");
+      img.style.visibility = paused ? "hidden" : "";
+      img.classList.add("is-front");
+      if (prevHost && prevHost !== img) hideHost(prevHost, fade);
+      current = {
+        name,
+        nativeLoop: true,
+        loop: true,
+        first: 0,
+        end: Math.round(CLIPS[name].duration * fps),
+        duration: CLIPS[name].duration * 1e3,
+        speed: 1,
+        host: img,
+        startedAt: nowMs(),
+        elapsedMs: 0,
+        pausedAt: paused ? nowMs() : null,
+        onEnded
+      };
+      schedulePrewarm();
+    }
+    function activateSheet(name, sheet, first, end, loop, speed, fade, onEnded) {
+      cancelDraw();
+      stage.style.setProperty("--dsh-fade", fade + "ms");
+      var prevHost = current ? current.host : null;
+      canvasCursor = current && current.canvas === canvases[0] ? 1 : 0;
+      var slot = canvases[canvasCursor];
+      clearTimeout(slot.el._fadeTimer);
+      slot.el.classList.remove("is-fading");
+      var st = {
+        name,
+        nativeLoop: false,
+        sheet,
+        canvas: slot,
+        host: slot.el,
+        first,
+        end,
+        loop,
+        speed,
+        duration: (end - first) * 1e3 / fps,
+        startedAt: nowMs(),
+        elapsedMs: 0,
+        pausedAt: paused ? nowMs() : null,
+        lastFrame: -1,
+        onEnded
+      };
+      paintSheetFrame(st, first);
+      slot.el.classList.add("is-front");
+      if (prevHost && prevHost !== slot.el) hideHost(prevHost, fade);
+      current = st;
+      if (!paused) raf = requestAnimationFrame(drawFrame);
     }
     function stop() {
       pending++;
       cancelDraw();
-      clearOutgoing();
-      removeLayer(current);
+      if (prewarmTimer) {
+        clearTimeout(prewarmTimer);
+        prewarmTimer = 0;
+      }
+      if (current && current.host) {
+        clearTimeout(current.host._fadeTimer);
+        current.host.classList.remove("is-front", "is-fading");
+      }
       current = null;
       if (fallback) fallback.stop();
     }
@@ -3634,66 +4050,48 @@
       opts = opts || {};
       var clip = CLIPS[name];
       if (!clip) return false;
-      var token = ++pending;
       var total = Math.round(clip.duration * fps);
       var first = opts.range ? Math.round(opts.range.from * fps) : 0;
       var end = opts.range ? Math.min(total, Math.round(opts.range.to * fps)) : total;
-      var loop = opts.loop === undefined ? !!clip.loop : opts.loop;
+      var loop = opts.loop === void 0 ? !!clip.loop : !!opts.loop;
       var speed = opts.speed || 1;
+      var fade = opts.fade === void 0 ? CLIP_FADE_MS : opts.fade;
       if (current && current.name === name && current.first === first && current.end === end &&
-          current.loop === loop && current.animation.playbackRate === speed && !opts.restart) {
+          current.loop === loop && current.speed === speed && loop && !opts.restart) {
         current.onEnded = opts.onEnded;
-        if (!paused && current.animation.playState === "finished") {
-          current.animation.play();
-          if (raf === null) drawFrame();
-        }
         return true;
       }
-      var img = new Image();
+      var token = ++pending;
       var nativeLoop = !!clip.loop && loop && !opts.range && speed === 1;
       if (clip.loop && !nativeLoop) {
         stop();
         fallback = createCanvasAlphaPlayer(deps);
         return fallback.play(name, opts);
       }
-      var suffix = nativeLoop ? ".loop.webp" : ".webp";
-      img.src = deps.baseUrl + "sprites/" + clip.src.replace(/\.webm$/, suffix);
-      img.decode().then(function() {
+      if (nativeLoop) {
+        if (loopImgs[name]) {
+          activateLoop(name, loopImgs[name], fade, opts.onEnded);
+          return true;
+        }
+        loadLoopImg(name, clip).then(function(img) {
+          if (token !== pending) return;
+          activateLoop(name, img, fade, opts.onEnded);
+        }).catch(function() {
+          if (token !== pending) return;
+          stop();
+          fallback = createCanvasAlphaPlayer(deps);
+          fallback.play(name, opts);
+          if (paused) fallback.pause();
+        });
+        return true;
+      }
+      if (sheets[name]) {
+        activateSheet(name, sheets[name], first, end, loop, speed, fade, opts.onEnded);
+        return true;
+      }
+      loadSheet(name, clip).then(function(sheet) {
         if (token !== pending) return;
-        var cols = Math.ceil(Math.sqrt(total));
-        var rows = Math.ceil(total / cols);
-        var host = nativeLoop ? img : document.createElement("canvas");
-        var ctx = null;
-        if (!nativeLoop) {
-          host.width = img.naturalWidth / cols;
-          host.height = img.naturalHeight / rows;
-          ctx = host.getContext("2d");
-        }
-        host.className = "dsh-closure-video is-front";
-        if (paused && nativeLoop) host.style.visibility = "hidden";
-        stage.appendChild(host);
-        var duration = (end - first) * 1000 / fps;
-        // 共用动画时钟处理暂停、倍速、循环与结束事件。
-        var animation = host.animate([], { duration: duration, fill: "both", iterations: loop ? Infinity : 1 });
-        animation.playbackRate = speed;
-        if (paused) animation.pause();
-        clearOutgoing();
-        outgoing = current;
-        var fade = opts.fade === undefined ? CLIP_FADE_MS : opts.fade;
-        stage.style.setProperty("--dsh-fade", fade + "ms");
-        if (outgoing) {
-          outgoing.animation.onfinish = null;
-          outgoing.animation.pause();
-          outgoing.host.classList.remove("is-front");
-          if (fade) fadeTimer = setTimeout(clearOutgoing, fade);
-          else clearOutgoing();
-        }
-        cancelDraw();
-        current = { name, first, end, loop, host, animation, duration, nativeLoop, img, ctx, cols, lastFrame: -1, onEnded: opts.onEnded };
-        drawFrame();
-        animation.onfinish = function() {
-          if (current && current.animation === animation && current.onEnded) current.onEnded(name);
-        };
+        activateSheet(name, sheet, first, end, loop, speed, fade, opts.onEnded);
       }).catch(function() {
         if (token !== pending) return;
         stop();
@@ -3706,34 +4104,46 @@
     return {
       play,
       pause: function() {
+        if (paused) return;
+        if (current && !current.nativeLoop) current.elapsedMs = currentElapsedMs(current);
         paused = true;
+        if (current) current.pausedAt = nowMs();
         cancelDraw();
         if (fallback) fallback.pause();
-        else if (current) {
-          current.animation.pause();
-          if (current.nativeLoop) current.host.style.visibility = "hidden";
-        }
+        else if (current && current.nativeLoop) current.host.style.visibility = "hidden";
       },
       resume: function() {
+        if (!paused) return;
         paused = false;
         if (fallback) fallback.resume();
-        else if (current && current.animation.playState === "paused") {
+        else if (current) {
+          current.pausedAt = null;
+          current.startedAt = nowMs();
           if (current.nativeLoop) current.host.style.visibility = "";
-          current.animation.play();
-          if (raf === null) drawFrame();
+          else if (raf === null) raf = requestAnimationFrame(drawFrame);
         }
       },
       current: function() { return fallback ? fallback.current() : current && current.name; },
       currentTime: function() {
         if (fallback) return fallback.currentTime();
         if (!current) return 0;
-        var time = current.animation.currentTime || 0;
-        return current.first / fps + (current.loop ? time % current.duration : time) / 1000;
+        var time = currentElapsedMs(current);
+        return current.first / fps + (current.loop ? time % current.duration : Math.min(time, current.duration)) / 1e3;
       },
       isPaused: function() { return fallback ? fallback.isPaused() : paused; },
       stop,
       dispose: function() {
         stop();
+        Object.keys(loopImgs).forEach(function(k) {
+          if (loopImgs[k] && loopImgs[k].parentNode) loopImgs[k].parentNode.removeChild(loopImgs[k]);
+        });
+        loopImgs = /* @__PURE__ */ Object.create(null);
+        sheets = /* @__PURE__ */ Object.create(null);
+        sheetOrder.length = 0;
+        for (var i = 0; i < canvases.length; i++) {
+          clearTimeout(canvases[i].el._fadeTimer);
+          if (canvases[i].el.parentNode) canvases[i].el.parentNode.removeChild(canvases[i].el);
+        }
         if (fallback) fallback.dispose();
       }
     };
@@ -3750,30 +4160,68 @@
     var log2 = deps.log || function() {
     };
     ensureStyle();
-    var videos = [];
-    for (var i = 0; i < 2; i++) {
+    function makeVideo() {
       var el = document.createElement("video");
       el.className = "dsh-closure-video";
       el.muted = true;
       el.defaultMuted = true;
       el.playsInline = true;
-      el.autoplay = true;
+      el.autoplay = false;
       el.preload = "auto";
       el.setAttribute("muted", "");
       el.setAttribute("playsinline", "");
+      el._loadedName = null;
+      el._loadingName = null;
+      el._loadPromise = null;
+      el._fadeOutTimer = 0;
       stage.appendChild(el);
-      videos.push(el);
+      return el;
     }
-    videos[0].classList.add("is-front");
-    var front = 0;
+    var pinnedEls = /* @__PURE__ */ Object.create(null);
+    var coldEls = [makeVideo(), makeVideo()];
+    var coldCursor = 0;
+    function getPinnedEl(name) {
+      if (!pinnedEls[name]) pinnedEls[name] = makeVideo();
+      return pinnedEls[name];
+    }
+    function allVideos() {
+      var list = coldEls.slice();
+      for (var k in pinnedEls) list.push(pinnedEls[k]);
+      return list;
+    }
+    function pickTargetEl(name) {
+      if (HOT_CLIPS[name]) return getPinnedEl(name);
+      for (var i = 0; i < coldEls.length; i++) {
+        if (coldEls[i]._loadedName === name && coldEls[i] !== currentEl) return coldEls[i];
+      }
+      if (coldEls[0] === currentEl) {
+        coldCursor = 1;
+        return coldEls[1];
+      }
+      if (coldEls[1] === currentEl) {
+        coldCursor = 0;
+        return coldEls[0];
+      }
+      coldCursor = coldCursor === 0 ? 1 : 0;
+      return coldEls[coldCursor];
+    }
     var gen = 0;
     var currentName = null;
     var currentEl = null;
     var endedHandler = null;
     var paused = false;
+    var prewarmed = false;
+    var prewarmTimer = 0;
     var cache = /* @__PURE__ */ Object.create(null);
     var cacheOrder = [];
     var inflight = /* @__PURE__ */ Object.create(null);
+    function isBlobInUse(blobUrl) {
+      var list = allVideos();
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].src === blobUrl) return true;
+      }
+      return false;
+    }
     function remember(url, objectUrl) {
       cache[url] = objectUrl;
       cacheOrder.push(url);
@@ -3781,20 +4229,17 @@
         var oldest = cacheOrder.shift();
         if (oldest === url) continue;
         var stale = cache[oldest];
-        if (stale && stale !== currentElSrc()) {
+        if (stale && !isBlobInUse(stale)) {
           URL.revokeObjectURL(stale);
           delete cache[oldest];
         }
       }
     }
-    function currentElSrc() {
-      return currentEl && currentEl.src ? currentEl.src : "";
-    }
     function loadClip(src) {
       var url = baseUrl + src;
       if (cache[url]) return Promise.resolve(cache[url]);
       if (inflight[url]) return inflight[url];
-      var task = fetch(url, { cache: "no-store" }).then(function(r) {
+      var task = fetch(url, { cache: "force-cache" }).then(function(r) {
         if (!r.ok) throw new Error("video HTTP " + r.status + " " + url);
         return r.blob();
       }).then(function(blob) {
@@ -3807,6 +4252,66 @@
       inflight[url] = task;
       return task;
     }
+    function prepareVideo(el, name, clip) {
+      if (el._loadedName === name && el.readyState >= 2) return Promise.resolve(el);
+      if (el._loadingName === name && el._loadPromise) return el._loadPromise;
+      el._loadedName = null;
+      el._loadingName = name;
+      var p = loadClip(clip.src).then(function(src) {
+        if (el._loadingName !== name) return el;
+        return new Promise(function(resolve, reject) {
+          var done = false;
+          var finish = function(err) {
+            if (done) return;
+            done = true;
+            el.removeEventListener("loadeddata", onReady);
+            el.removeEventListener("error", onErr);
+            if (err) reject(err);
+            else {
+              if (el._loadingName === name) {
+                el._loadedName = name;
+                el._loadingName = null;
+              }
+              resolve(el);
+            }
+          };
+          var onReady = function() { finish(null); };
+          var onErr = function() { finish(new Error("video decode error " + name)); };
+          el.addEventListener("loadeddata", onReady);
+          el.addEventListener("error", onErr);
+          if (el.src !== src) {
+            el.src = src;
+            el.load();
+          }
+          if (el.readyState >= 2) finish(null);
+        });
+      }).finally(function() {
+        if (el._loadPromise === p) el._loadPromise = null;
+      });
+      el._loadPromise = p;
+      return p;
+    }
+    function schedulePrewarm() {
+      if (prewarmed) return;
+      prewarmed = true;
+      prewarmTimer = setTimeout(function() {
+        prewarmTimer = 0;
+        var v1 = getPinnedEl("Interact_1");
+        var v2 = getPinnedEl("Interact_2");
+        prepareVideo(v1, "Interact_1", CLIPS.Interact_1).then(function() {
+          if (currentEl !== v1) {
+            v1.pause();
+            try { v1.currentTime = 0; } catch (e) {}
+          }
+          return prepareVideo(v2, "Interact_2", CLIPS.Interact_2);
+        }).then(function() {
+          if (currentEl !== v2) {
+            v2.pause();
+            try { v2.currentTime = 0; } catch (e) {}
+          }
+        }).catch(function() {});
+      }, 80);
+    }
     function setFade(ms) {
       stage.style.setProperty("--dsh-fade", (ms === void 0 ? CLIP_FADE_MS : ms) + "ms");
     }
@@ -3817,37 +4322,51 @@
       rangeHandler = null;
       rangeEnd = null;
     }
-    function markReady(back, name, clip, token, onEnded, opts) {
-      if (token !== gen) return;
-      var old = videos[front];
-      clearRange();
-      back.classList.add("is-front");
-      if (old && old !== back) {
-        old.classList.remove("is-front");
-        old.onended = null;
+    function parkOldVideo(old, fadeMs) {
+      if (!old) return;
+      old.onended = null;
+      old.classList.remove("is-front");
+      clearTimeout(old._fadeOutTimer);
+      var resetPinned = function() {
+        old.classList.remove("is-fading");
+        if (currentEl === old) return;
         old.pause();
+        if (HOT_CLIPS[old._loadedName] && CLIPS[old._loadedName] && !CLIPS[old._loadedName].loop) {
+          try { old.currentTime = 0; } catch (e) {}
+        }
+      };
+      if (fadeMs > 0) {
+        old.classList.add("is-fading");
+        old._fadeOutTimer = setTimeout(function() {
+          old._fadeOutTimer = 0;
+          resetPinned();
+        }, fadeMs + 20);
+      } else {
+        resetPinned();
       }
-      front = front === 0 ? 1 : 0;
-      currentName = name;
-      currentEl = back;
+    }
+    function activate(back, name, clip, token, onEnded, opts) {
+      if (token !== gen) return;
+      var old = currentEl;
+      var fadeMs = opts.fade === void 0 ? CLIP_FADE_MS : opts.fade;
+      setFade(fadeMs);
+      clearRange();
+      clearTimeout(back._fadeOutTimer);
+      back._fadeOutTimer = 0;
+      back.classList.remove("is-fading");
+      var loop = opts.loop === void 0 ? !!clip.loop : !!opts.loop;
+      back.loop = loop;
+      back.playbackRate = opts && opts.speed ? opts.speed : 1;
       endedHandler = typeof onEnded === "function" ? onEnded : null;
       var ended = function() {
         var cb = endedHandler;
         if (cb) cb(name);
       };
-      back.onended = clip.loop ? function() {
-        try {
-          back.currentTime = 0;
-          back.play();
-        } catch (err) {
-        }
-      } : ended;
-      paused = false;
-      back.playbackRate = opts && opts.speed ? opts.speed : 1;
+      back.onended = loop ? null : ended;
       var range = opts && opts.range;
       if (range && range.from !== void 0 && range.to !== void 0) {
         rangeEnd = Number(range.to);
-        back.currentTime = Number(range.from) || 0;
+        try { back.currentTime = Number(range.from) || 0; } catch (e) {}
         rangeHandler = function() {
           if (rangeEnd === null) return;
           if (back.currentTime >= rangeEnd - 0.01) {
@@ -3857,10 +4376,22 @@
           }
         };
         back.addEventListener("timeupdate", rangeHandler);
+      } else if (!loop || opts.restart || back.ended) {
+        if (back.currentTime > 0.02) {
+          try { back.currentTime = 0; } catch (e) {}
+        }
       }
-      back.play().catch(function(err) {
-        log2("\u89C6\u9891\u64AD\u653E\u88AB\u62D2\u7EDD", name, err && err.message);
-      });
+      back.classList.add("is-front");
+      if (old && old !== back) parkOldVideo(old, fadeMs);
+      currentName = name;
+      currentEl = back;
+      paused = false;
+      if (!document.hidden) {
+        back.play().catch(function(err) {
+          log2("\u89C6\u9891\u64AD\u653E\u88AB\u62D2\u7EDD", name, err && err.message);
+        });
+      }
+      if (name === "Idle") schedulePrewarm();
     }
     function play(name, opts) {
       opts = opts || {};
@@ -3869,31 +4400,32 @@
         log2("\u672A\u77E5\u52A8\u753B\u7247\u6BB5", name);
         return false;
       }
-      if (currentName === name && !opts.restart) {
+      var loop = opts.loop === void 0 ? !!clip.loop : !!opts.loop;
+      if (currentName === name && currentEl && loop && !opts.restart && !opts.range) {
         if (typeof opts.onEnded === "function") endedHandler = opts.onEnded;
-        if (currentEl && !paused) {
-          if (currentEl.ended) currentEl.currentTime = 0;
+        if (!paused) {
+          if (currentEl.ended) {
+            try { currentEl.currentTime = 0; } catch (e) {}
+          }
           if (currentEl.paused) currentEl.play().catch(function() {
           });
         }
         return true;
       }
       var token = ++gen;
-      var back = videos[front === 0 ? 1 : 0];
-      back.loop = !!clip.loop;
-      back.onended = null;
-      setFade(opts.fade);
-      loadClip(clip.src).then(function(src) {
+      if (currentName === name && currentEl && currentEl._loadedName === name && currentEl.readyState >= 2) {
+        activate(currentEl, name, clip, token, opts.onEnded, opts);
+        return true;
+      }
+      var back = pickTargetEl(name);
+      // 热片段已就绪时同步零延迟切入，不走异步微任务或重新 load 解码器
+      if (back._loadedName === name && back.readyState >= 2) {
+        activate(back, name, clip, token, opts.onEnded, opts);
+        return true;
+      }
+      prepareVideo(back, name, clip).then(function() {
         if (token !== gen) return;
-        var onReady = function() {
-          back.removeEventListener("loadeddata", onReady);
-          if (token !== gen) return;
-          markReady(back, name, clip, token, opts.onEnded, opts);
-        };
-        back.addEventListener("loadeddata", onReady);
-        back.src = src;
-        back.load();
-        if (back.readyState >= 2) onReady();
+        activate(back, name, clip, token, opts.onEnded, opts);
       }).catch(function(err) {
         if (token !== gen) return;
         log2("\u89C6\u9891\u52A0\u8F7D\u5931\u8D25", name, err && err.message);
@@ -3914,7 +4446,8 @@
     }
     function pause() {
       paused = true;
-      for (var i2 = 0; i2 < videos.length; i2++) videos[i2].pause();
+      var list = allVideos();
+      for (var i2 = 0; i2 < list.length; i2++) list[i2].pause();
     }
     function resume() {
       paused = false;
@@ -3925,15 +4458,21 @@
     }
     function stop() {
       gen++;
+      if (prewarmTimer) {
+        clearTimeout(prewarmTimer);
+        prewarmTimer = 0;
+      }
+      clearRange();
       currentName = null;
       endedHandler = null;
-      for (var i2 = 0; i2 < videos.length; i2++) {
-        videos[i2].onended = null;
-        videos[i2].pause();
+      var list = allVideos();
+      for (var i2 = 0; i2 < list.length; i2++) {
+        clearTimeout(list[i2]._fadeOutTimer);
+        list[i2].onended = null;
+        list[i2].pause();
       }
     }
     function dispose() {
-      clearRange();
       stop();
       for (var key in cache) {
         try {
@@ -3942,10 +4481,12 @@
         }
       }
       cache = /* @__PURE__ */ Object.create(null);
-      for (var i2 = 0; i2 < videos.length; i2++) {
-        if (videos[i2].parentNode) videos[i2].parentNode.removeChild(videos[i2]);
+      var list = allVideos();
+      for (var i2 = 0; i2 < list.length; i2++) {
+        if (list[i2].parentNode) list[i2].parentNode.removeChild(list[i2]);
       }
-      videos = [];
+      pinnedEls = /* @__PURE__ */ Object.create(null);
+      coldEls = [];
       currentEl = null;
     }
     return {
@@ -4051,7 +4592,7 @@
     }
     function startPolling() {
       pollState();
-      setPollInterval(1e3);
+      setPollInterval(15e3);
     }
     function setPollInterval(ms) {
       if (pollTimer && pollTimerMs === ms) return;
@@ -4122,7 +4663,7 @@
     var current2 = null;
     function loadManifest() {
       if (manifestPromise) return manifestPromise;
-      manifestPromise = fetch(PREFIX + "/assets/voice/manifest.json", { cache: "no-store" }).then(function(r) {
+      manifestPromise = fetch(PREFIX + "/assets/voice/manifest.json", { cache: "force-cache" }).then(function(r) {
         return r.ok ? r.json() : null;
       }).then(function(json) {
         manifest = json && typeof json === "object" ? json : {};
@@ -4213,14 +4754,6 @@
 
   // dsh-closure-pet/assets/src/main.js
   var configDialogues = dialogues_default;
-  function loadDialogueConfig() {
-    fetch(PREFIX + "/assets/src/config/dialogues.json", { cache: "no-store" }).then(function(r) {
-      return r.ok ? r.json() : null;
-    }).then(function(json) {
-      if (json && typeof json === "object") configDialogues = json;
-    }).catch(function() {
-    });
-  }
   function startPet(mountContainer) {
     if (window.__dshClosurePet) {
       try {
@@ -4250,6 +4783,8 @@
     var stage = document.createElement("div");
     stage.id = "dsh-closure-pet-stage";
     host.appendChild(stage);
+    var hitLayer = buildHitSvg();
+    if (hitLayer) stage.appendChild(hitLayer);
     var note = document.createElement("div");
     note.style.cssText = 'display:none;font:11px/1.4 ui-sans-serif,system-ui,"Microsoft YaHei",sans-serif;color:#ff8f8f;text-align:center;max-width:280px';
     host.appendChild(note);
@@ -4276,6 +4811,9 @@
       think: null,
       interactDuration: 5.933,
       flipped: false,
+      settling: false,
+      cssW: 0,
+      cssH: 0,
       pos: null,
       anchor: null
     };
@@ -4287,6 +4825,8 @@
     function layout() {
       var cssW = Math.round(CANVAS_W * colaPetSize(settings.size));
       var cssH = Math.round(cssW * (FRAME.h / FRAME.w));
+      pet.cssW = cssW;
+      pet.cssH = cssH;
       host.style.width = cssW + "px";
       host.style.height = cssH + "px";
       applyPosition();
@@ -4319,10 +4859,23 @@
     var hitMask = null;
     function hitTest(clientX, clientY) {
       if (!hitMask) hitMask = buildHitMask();
-      var rect = stage.getBoundingClientRect();
-      if (!rect.width || !rect.height) return false;
-      var nx = (clientX - rect.left) / rect.width;
-      var ny = (clientY - rect.top) / rect.height;
+      var left, top, w, h;
+      if (pet.pos && pet.cssW && pet.cssH && !pet.settling) {
+        left = pet.pos.x;
+        top = pet.pos.y;
+        w = pet.cssW;
+        h = pet.cssH;
+      } else {
+        var rect = stage.getBoundingClientRect();
+        left = rect.left;
+        top = rect.top;
+        w = rect.width;
+        h = rect.height;
+      }
+      if (!w || !h) return false;
+      if (clientX < left || clientX >= left + w || clientY < top || clientY >= top + h) return false;
+      var nx = (clientX - left) / w;
+      var ny = (clientY - top) / h;
       if (pet.flipped) nx = 1 - nx;
       return maskHit(hitMask, nx, ny);
     }
@@ -4378,6 +4931,10 @@
       if (startupTimer) {
         clearTimeout(startupTimer);
         startupTimer = 0;
+      }
+      if (warmupTimer) {
+        clearTimeout(warmupTimer);
+        warmupTimer = 0;
       }
       if (resizeTimer) {
         clearTimeout(resizeTimer);
@@ -4453,6 +5010,7 @@
       if (window.__dshClosurePet.phase !== "running") return;
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(function() {
+        invalidateColaBounds();
         layout();
         repositionForAnchor();
       }, 200);
@@ -4463,10 +5021,10 @@
       if (document.hidden) {
         if (dragApi) dragApi.cancelDrag();
         stop();
-        setPollInterval(5e3);
+        setPollInterval(6e4);
       } else {
         resumeAnimation();
-        setPollInterval(1e3);
+        setPollInterval(15e3);
         pollState();
       }
     }
@@ -4474,7 +5032,11 @@
     function resetPosition() {
       pet.pos = defaultPos();
       pet.anchor = { h: "right", v: "bottom" };
-      host.style.transition = "left .22s ease, top .22s ease, opacity .35s ease";
+      pet.settling = true;
+      setTimeout(function() {
+        pet.settling = false;
+      }, 240);
+      host.style.transition = "transform .22s ease, opacity .35s ease";
       resolveFlip();
       applyPosition();
       savePos();
@@ -4596,8 +5158,11 @@
         return !!(bubbleApi && bubbleApi.isShown());
       }
     });
+    var warmupTimer = 0;
     dragApi = createDrag({
       hitTest,
+      hitLayer,
+      ensureAudio: audioEnsure,
       pet,
       host,
       clampPos,
@@ -4625,8 +5190,12 @@
         start();
         startPolling();
         loadHostConfig();
-        loadDialogueConfig();
         loadSounds();
+        warmupTimer = setTimeout(function() {
+          warmupTimer = 0;
+          if (bubbleApi && bubbleApi.warmup) bubbleApi.warmup();
+          if (stickerApi && stickerApi.warmup) stickerApi.warmup();
+        }, 120);
         log("\u542F\u52A8\u5B8C\u6210", ANIMATION_NAMES.length, "animations \xB7 size", settings.size, "\xB7 mirror", settings.mirror);
         window.__dshClosurePet = {
           phase: "running",
@@ -4787,13 +5356,26 @@
   var origFetch = window.fetch.bind(window);
   var periodRequest = null;
   var periodRefreshAt = 0;
+  var periodBoundaryTimer = 0;
   var lastKnownPeriod = null;
+  function schedulePeriodBoundary(delayMs) {
+    if (periodBoundaryTimer) {
+      clearTimeout(periodBoundaryTimer);
+      periodBoundaryTimer = 0;
+    }
+    if (!Number.isFinite(delayMs) || delayMs <= 0) return;
+    periodBoundaryTimer = setTimeout(function() {
+      periodBoundaryTimer = 0;
+      syncPricingPeriod();
+    }, Math.min(2147483e3, Math.max(50, delayMs + 50)));
+  }
   function syncPricingPeriod() {
     var now = Date.now();
     if (petState.periodNextChangeAt && now >= petState.periodNextChangeAt) {
       petState.period = null;
       petState.periodNextChangeAt = null;
       periodRefreshAt = 0;
+      pushState();
     }
     if (document.hidden || periodRequest || now < periodRefreshAt) return;
     periodRequest = origFetch("/api/pricing-period", { cache: "no-store" }).then(function(response) {
@@ -4804,7 +5386,8 @@
           !Number.isFinite(info.nextChangeAt) || !Number.isFinite(info.serverTime) ||
           info.nextChangeAt <= info.serverTime) throw new Error("invalid pricing period");
       // 使用服务端返回的剩余时间，设备时区或时钟偏差不会改变峰谷判断。
-      var expires = now + (info.nextChangeAt - info.serverTime);
+      var remain = info.nextChangeAt - info.serverTime;
+      var expires = now + remain;
       if (expires <= Date.now()) return;
       if (lastKnownPeriod && lastKnownPeriod !== info.period) {
         petState.periodSeq++;
@@ -4813,9 +5396,11 @@
       lastKnownPeriod = petState.period = info.period;
       petState.periodNextChangeAt = expires;
       periodRefreshAt = Math.min(expires, now + 15 * 60 * 1000);
+      schedulePeriodBoundary(Math.min(remain, 15 * 60 * 1000));
       pushState();
     }).catch(function() {
       periodRefreshAt = Date.now() + 30000;
+      schedulePeriodBoundary(30000);
     }).finally(function() {
       periodRequest = null;
     });
@@ -4835,7 +5420,23 @@
     return origFetch(input, init);
   };
   function cloneState() {
-    return JSON.parse(JSON.stringify(petState));
+    return {
+      schemaVersion: petState.schemaVersion,
+      seq: petState.seq,
+      period: petState.period,
+      periodSeq: petState.periodSeq,
+      periodChangedAt: petState.periodChangedAt,
+      periodNextChangeAt: petState.periodNextChangeAt,
+      work: petState.work ? { mode: petState.work.mode, since: petState.work.since } : { mode: "idle", since: 0 },
+      tools: petState.tools ? { ok: petState.tools.ok, fail: petState.tools.fail, lastFailName: petState.tools.lastFailName } : { ok: 0, fail: 0 },
+      errors: petState.errors ? { count: petState.errors.count, message: petState.errors.message } : { count: 0, message: "" },
+      turnEndSeq: petState.turnEndSeq,
+      turnEnd: petState.turnEnd ? { seq: petState.turnEnd.seq, kind: petState.turnEnd.kind } : null,
+      topUpSeq: petState.topUpSeq,
+      balance: petState.balance,
+      spend: petState.spend,
+      tokRate: petState.tokRate ? { label: petState.tokRate.label, approx: petState.tokRate.approx } : null
+    };
   }
   function pushState() {
     var api = window.__dshClosurePet;
@@ -4877,6 +5478,10 @@
   function syncWorkFromPage() {
     setWork(window.chatWorkMode || "idle");
   }
+  var cachedBounds = null;
+  function invalidateColaBounds() {
+    cachedBounds = null;
+  }
   function viewport() {
     var vv = window.visualViewport;
     return {
@@ -4890,6 +5495,7 @@
     function consider(id) {
       var el = document.getElementById(id);
       if (!el) return;
+      if (id === "chatTsWrap" && el.classList && el.classList.contains("ts-hide")) return;
       var r = el.getBoundingClientRect();
       if (!r.height) return;
       try {
@@ -4903,48 +5509,116 @@
     consider("inputBar");
     return top;
   }
+  function colaBounds() {
+    if (cachedBounds) return cachedBounds;
+    var v = viewport();
+    cachedBounds = { vw: v.w, vh: v.h, barTop: colaBottomTop() };
+    return cachedBounds;
+  }
   function colaNarrow() {
-    return viewport().w <= 520;
+    return colaBounds().vw <= 520;
   }
   function colaPetSize(size) {
     var s = Number(size);
     if (!isFinite(s) || s <= 0) s = 0.7;
-    if (!colaNarrow()) return s;
-    var maxW = Math.min(148, Math.round(viewport().w * 0.36));
+    var vw = colaBounds().vw;
+    if (vw > 520) return s;
+    var maxW = Math.min(148, Math.round(vw * 0.36));
     return Math.min(s, Math.max(0.38, maxW / CANVAS_W));
   }
   function clampPet() {
+    invalidateColaBounds();
     var host = document.getElementById("dsh-closure-pet");
     if (!host) return;
-    var r = host.getBoundingClientRect();
-    if (!r.width) return;
-    var v = viewport();
-    var barTop = colaBottomTop();
-    var maxX = Math.max(0, v.w - r.width - 8);
-    var maxY = Math.max(0, barTop - r.height - 4);
-    var nx = Math.min(Math.max(0, r.left), maxX);
-    var ny = Math.min(Math.max(0, r.top), maxY);
-    if (Math.abs(nx - r.left) > 1 || Math.abs(ny - r.top) > 1) {
-      host.style.left = Math.round(nx) + "px";
-      host.style.top = Math.round(ny) + "px";
-      try {
-        var api = window.__dshClosurePet;
-        if (api && typeof api.syncPos === "function") api.syncPos(nx, ny);
-      } catch (e0) {
+    var api = window.__dshClosurePet;
+    var pos = api && api.position;
+    var dbg = api && api.debug;
+    var rw = dbg && dbg.cssW || host.offsetWidth || 0;
+    var rh = dbg && dbg.cssH || host.offsetHeight || 0;
+    if (!rw || !rh) return;
+    var curX = pos ? pos.x : 0;
+    var curY = pos ? pos.y : 0;
+    var b = colaBounds();
+    var maxX = Math.max(0, b.vw - rw - 8);
+    var maxY = Math.max(0, Math.min(b.vh, b.barTop) - rh - 4);
+    var nx = Math.min(Math.max(0, curX), maxX);
+    var ny = Math.min(Math.max(0, curY), maxY);
+    if (Math.abs(nx - curX) > 1 || Math.abs(ny - curY) > 1) {
+      if (api && typeof api.syncPos === "function") {
+        try {
+          api.syncPos(nx, ny);
+        } catch (e0) {
+        }
+      } else {
+        host.style.transform = "translate3d(" + Math.round(nx) + "px," + Math.round(ny) + "px,0)";
       }
       try {
-        localStorage.setItem("dshcl-pos", JSON.stringify({ x: Math.round(nx), y: Math.round(ny), h: "right" }));
+        var prevSaved = JSON.parse(localStorage.getItem("dshcl-pos") || "{}") || {};
+        prevSaved.x = Math.round(nx);
+        prevSaved.y = Math.round(ny);
+        if (!prevSaved.h) prevSaved.h = "right";
+        localStorage.setItem("dshcl-pos", JSON.stringify(prevSaved));
       } catch (e) {
       }
     }
+  }
+  var audioUnlockBound = false;
+  function removeUnlockListeners() {
+    if (!audioUnlockBound) return;
+    audioUnlockBound = false;
+    document.removeEventListener("pointerdown", unlockAudio, true);
+    document.removeEventListener("keydown", unlockAudio, true);
+    document.removeEventListener("touchstart", unlockAudio, true);
   }
   function unlockAudio() {
     var api = window.__dshClosurePet;
     if (!api || typeof api.playSound !== "function") return;
     try {
       api.playSound("__unlock");
+      var st = api.sounds;
+      if (st && st.ctx === "running") removeUnlockListeners();
     } catch (e) {
     }
+  }
+  function bindColaBridge(api) {
+    try {
+      api.cancelStartup();
+    } catch (e) {
+    }
+    var sz = api.settings && Number(api.settings.size);
+    if (!isFinite(sz) || sz === 1 || sz === 0.6) {
+      try {
+        api.setSettings({ size: 0.7 }, true);
+      } catch (e) {
+      }
+    }
+    if (api.settings && api.settings.sound !== false && Number(api.settings.volume) <= 0) {
+      try {
+        api.setSettings({ volume: 0.7 }, true);
+      } catch (e) {
+      }
+    }
+    unlockAudio();
+    if (!api.sounds || api.sounds.ctx !== "running") {
+      audioUnlockBound = true;
+      document.addEventListener("pointerdown", unlockAudio, true);
+      document.addEventListener("keydown", unlockAudio, true);
+      document.addEventListener("touchstart", unlockAudio, true);
+    }
+    clampPet();
+    window.addEventListener("cola-chat-work", syncWorkFromPage);
+    window.addEventListener("cola-tok-rate", syncTokRateFromPage);
+    syncWorkFromPage();
+    syncTokRateFromPage();
+    if (window.ResizeObserver) {
+      var boundsObserver = new ResizeObserver(clampPet);
+      var ib = document.getElementById("inputBar");
+      var ts = document.getElementById("chatTsWrap");
+      if (ib) boundsObserver.observe(ib);
+      if (ts) boundsObserver.observe(ts);
+    }
+    if (window.visualViewport) window.visualViewport.addEventListener("resize", clampPet);
+    window.addEventListener("resize", clampPet);
   }
   function boot() {
     var mount = document.createElement("div");
@@ -4953,45 +5627,18 @@
     document.body.appendChild(mount);
     startPet(mount);
     document.documentElement.classList.add("cl-has-pet");
+    var immediate = window.__dshClosurePet;
+    if (immediate && immediate.phase === "running") {
+      bindColaBridge(immediate);
+      return;
+    }
     var n = 0;
     var iv = setInterval(function() {
       n++;
       var api = window.__dshClosurePet;
       if (api && api.phase === "running") {
         clearInterval(iv);
-        try {
-          api.cancelStartup();
-        } catch (e) {
-        }
-        var sz = api.settings && Number(api.settings.size);
-        if (!isFinite(sz) || sz === 1 || sz === 0.6) {
-          try {
-            api.setSettings({ size: 0.7 }, true);
-          } catch (e) {
-          }
-        }
-        if (api.settings && api.settings.sound !== false && Number(api.settings.volume) <= 0) {
-          try {
-            api.setSettings({ volume: 0.7 }, true);
-          } catch (e) {
-          }
-        }
-        unlockAudio();
-        document.addEventListener("pointerdown", unlockAudio, true);
-        document.addEventListener("keydown", unlockAudio, true);
-        document.addEventListener("touchstart", unlockAudio, true);
-        clampPet();
-        window.addEventListener("cola-chat-work", syncWorkFromPage);
-        window.addEventListener("cola-tok-rate", syncTokRateFromPage);
-        syncWorkFromPage();
-        syncTokRateFromPage();
-        if (window.ResizeObserver) {
-          var boundsObserver = new ResizeObserver(clampPet);
-          boundsObserver.observe(document.getElementById("inputBar"));
-          boundsObserver.observe(document.getElementById("chatTsWrap"));
-        }
-        if (window.visualViewport) window.visualViewport.addEventListener("resize", clampPet);
-        window.addEventListener("resize", clampPet);
+        bindColaBridge(api);
       } else if (api && api.phase === "failed") {
         clearInterval(iv);
         console.warn("[cola-pet]", api.error);

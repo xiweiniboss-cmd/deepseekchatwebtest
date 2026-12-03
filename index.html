@@ -753,13 +753,14 @@ async function doSend(){
       bodyDiv.innerHTML = md(bodyText);
       bodyDirty = false;
     }
-    updateLiveRate();
     $('chat').scrollTop = $('chat').scrollHeight;
   }
   function flushReply(){
-    if (renderFrame === null) return;
-    cancelAnimationFrame(renderFrame);
-    renderReply();
+    if (renderFrame !== null) {
+      cancelAnimationFrame(renderFrame);
+      renderReply();
+    }
+    updateLiveRate();
   }
   aborter = new AbortController();
   try {
@@ -1300,7 +1301,7 @@ else{ showLogin(); }
   } catch (e) {}
 })();
 </script>
-<script src="/dsh-closure-pet.web.js"></script>
+<script src="/dsh-closure-pet.web.js?v=20261203b"></script>
 
 </body>
 </html>
