@@ -117,10 +117,17 @@ html.cl-on-cola header .hrow {
 html.cl-on-cola header .dot {
   display: none;
 }
-html.cl-on-cola header h1,
+html.cl-on-cola header .htitle,
 html.cl-on-cola #modelSel,
 html.cl-on-cola header .hact {
   grid-row: 1;
+}
+html.cl-on-cola header .htitle {
+  grid-column: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
 }
 html.cl-on-cola header h1 {
   font-family: var(--cl-font);
@@ -242,6 +249,20 @@ html.cl-on-cola #userBadge {
   color: #cbbbe8 !important;
 }
 
+html.cl-on-cola #tokRateBar {
+  flex: none;
+  color: var(--cl-cyan);
+  font-family: var(--cl-font-mono) !important;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-shadow: 0 0 8px rgba(53, 224, 208, 0.28);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+html.cl-on-cola #tokRateBar.approx {
+  opacity: 0.82;
+}
+
 @media (max-width: 720px) {
   html.cl-on-cola header {
     display: flex !important;
@@ -255,7 +276,14 @@ html.cl-on-cola #userBadge {
     gap: 8px;
     min-width: 0;
   }
-  html.cl-on-cola header h1 { flex: 1; min-width: 0; }
+  html.cl-on-cola header .htitle {
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  html.cl-on-cola header h1 { flex: none; min-width: 0; }
   html.cl-on-cola header .h1sub { display: none; }
   html.cl-on-cola #userBadge { padding: 0 8px !important; max-width: 40px; }
   html.cl-on-cola header .hact { margin-left: auto; }
@@ -311,6 +339,15 @@ html.cl-on-cola .msg .think {
 }
 html.cl-on-cola .msg .think .think-head {
   color: var(--cl-cyan) !important;
+}
+html.cl-on-cola .msg .mtime {
+  color: #8a7ea3;
+  opacity: 0.9;
+}
+html.cl-on-cola .msg .mspeed {
+  color: var(--cl-cyan);
+  font-family: var(--cl-font-mono) !important;
+  opacity: 0.95;
 }
 
 /* ---------- 输入区 ---------- */

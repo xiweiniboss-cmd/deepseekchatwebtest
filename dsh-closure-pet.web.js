@@ -1393,8 +1393,6 @@
         if (hint) rows.push({ text: hint, size: BUBBLE_SIZE, color: "#c0392b" });
       } else if (b && b.signedOut) {
         rows.push({ text: "\u535A\u58EB\u8FD8\u6CA1\u6709\u767B\u5F55CLSR\u54E6", size: BUBBLE_SIZE });
-      } else {
-        rows.push({ text: "\u55EF\u2026\u2026\u4F59\u989D\u6570\u636E\u8FD8\u6CA1\u540C\u6B65", size: BUBBLE_SIZE });
       }
       if (s) {
         var sp = s.spend;
@@ -1404,6 +1402,13 @@
           rows.push({ text: parts.join(" \xB7 "), size: BUBBLE_SIZE });
           var foot = sourceFootnote(sp);
           if (foot) rows.push({ text: foot, size: BUBBLE_SIZE, color: "#6b7280" });
+        }
+        if (s.tokRate && s.tokRate.label) {
+          rows.push({
+            text: String(s.tokRate.label),
+            size: BUBBLE_SIZE,
+            color: "#35e0d0"
+          });
         }
         if (s.period !== "peak" && s.period !== "valley") {
           rows.push({ text: "计费时段待同步", size: BUBBLE_SIZE });
@@ -4762,7 +4767,8 @@
     turnEndSeq: 0,
     turnEnd: null,
     topUpSeq: 0,
-    balance: null
+    balance: null,
+    tokRate: null
   };
   function pathOf(input) {
     try {
@@ -4839,6 +4845,24 @@
       } catch (e) {
       }
     }
+  }
+  function setTokRate(info) {
+    var next = null;
+    if (info && info.label) {
+      next = { label: String(info.label), approx: !!info.approx };
+    }
+    var prev = petState.tokRate;
+    if (prev && next && prev.label === next.label && !!prev.approx === next.approx) return;
+    if (!prev && !next) return;
+    petState.tokRate = next;
+    petState.seq = Date.now();
+    pushState();
+  }
+  function syncTokRateFromPage(ev) {
+    var info = ev && ev.detail !== undefined
+      ? ev.detail
+      : (typeof window.colaTokRate === "function" ? window.colaTokRate() : null);
+    setTokRate(info);
   }
   function setWork(mode) {
     if (petState.work.mode === mode) return;
@@ -4958,7 +4982,9 @@
         document.addEventListener("touchstart", unlockAudio, true);
         clampPet();
         window.addEventListener("cola-chat-work", syncWorkFromPage);
+        window.addEventListener("cola-tok-rate", syncTokRateFromPage);
         syncWorkFromPage();
+        syncTokRateFromPage();
         if (window.ResizeObserver) {
           var boundsObserver = new ResizeObserver(clampPet);
           boundsObserver.observe(document.getElementById("inputBar"));

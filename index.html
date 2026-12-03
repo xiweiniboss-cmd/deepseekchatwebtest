@@ -23,8 +23,11 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 .msg.ai code{ font-family:ui-monospace,Menlo,monospace; font-size:13px; }
 .msg .think{ color:var(--muted); font-size:13px; border-left:3px solid #2c2c36; padding-left:10px; margin-bottom:8px; white-space:pre-wrap; }
 .msg .think.done{ font-size:12px; cursor:pointer; }
-.msg .mtime{ font-size:11px; color:var(--muted); margin-top:6px; opacity:.7; }
-.msg.user .mtime{ text-align:right; }
+.msg .mtime{ display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; font-size:11px; color:var(--muted); margin-top:6px; opacity:.7; }
+.msg.user .mtime{ justify-content:flex-end; }
+.msg .mspeed{ font-variant-numeric:tabular-nums; letter-spacing:.02em; }
+#tokRateBar{ flex:none; font-size:12px; line-height:1.2; color:var(--muted); font-variant-numeric:tabular-nums; letter-spacing:.04em; white-space:nowrap; }
+#tokRateBar[hidden]{ display:none !important; }
 .msg .think .think-head{ color:var(--acc); user-select:none; }
 .msg .think .think-body{ display:none; margin-top:6px; color:var(--muted); }
 .msg .think.open .think-body{ display:block; }
@@ -136,6 +139,7 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 /* ===== 界面排版优化 V1.1（背景不变） ===== */
 header{ flex-direction:column; align-items:stretch; gap:8px; padding:10px 14px 10px; padding-top:calc(10px + env(safe-area-inset-top)); background:rgba(15,15,19,.82); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); border-bottom:1px solid rgba(255,255,255,.06); }
 header .hrow{ display:flex; align-items:center; gap:8px; min-width:0; }
+header .htitle{ display:flex; align-items:baseline; gap:8px; min-width:0; flex:1; }
 header h1{ font-size:17px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
 header h1 .h1sub{ color:var(--acc); }
 header .dot{ flex:none; box-shadow:0 0 8px rgba(61,220,132,.7); }
@@ -249,7 +253,10 @@ body::after{content:"";position:fixed;inset:0;background:var(--bgimg,url('/bg.jp
 <header>
   <div class="hrow">
     <span class="dot"></span>
-    <h1>可乐站<span class="h1sub">·DeepSeek</span></h1>
+    <div class="htitle">
+      <h1>可乐站<span class="h1sub">·DeepSeek</span></h1>
+      <div id="tokRateBar" hidden title="最近一次回复的生成速度"></div>
+    </div>
     <div class="hact">
       <button id="noticeBtn" class="hbtn" title="查看公告">📢</button>
       <button id="histBtn" class="hbtn" title="历史对话">🕐</button>
@@ -378,17 +385,87 @@ function md(t){
   esc = esc.replace(/`([^`\n]+)`/g, '<code style="background:#101016;padding:2px 6px;border-radius:6px">$1</code>');
   return esc;
 }
-function addMsg(role, html, ts, msgIdx){
+function fmtTokRate(toks, ms){
+  toks = Number(toks); ms = Number(ms);
+  if (!isFinite(toks) || !isFinite(ms) || toks <= 0 || ms < 50) return '';
+  var r = toks / (ms / 1000);
+  if (!isFinite(r) || r <= 0) return '';
+  var label = (r >= 100 ? String(Math.round(r)) : r >= 10 ? r.toFixed(1) : r.toFixed(2)) + ' tok/s';
+  return label;
+}
+var lastTokRateDetail = null;
+function publishTokRate(detail){
+  lastTokRateDetail = detail || null;
+  try { window.dispatchEvent(new CustomEvent('cola-tok-rate', { detail: lastTokRateDetail })); } catch(e){}
+}
+function colaTokRate(){ return lastTokRateDetail; }
+function setDialogRate(toks, ms, approx){
+  var bar = document.getElementById('tokRateBar');
+  if (!bar) return;
+  var label = fmtTokRate(toks, ms);
+  if (!label) {
+    bar.hidden = true;
+    bar.textContent = '';
+    bar.classList.remove('approx');
+    publishTokRate(null);
+    return;
+  }
+  bar.hidden = false;
+  bar.classList.toggle('approx', !!approx);
+  var text = (approx ? '约 ' : '速率 ') + label;
+  bar.textContent = text;
+  bar.title = approx ? '生成中，按已输出字数估算' : '最近一次回复的生成速度';
+  publishTokRate({ label: text, approx: !!approx });
+}
+function refreshDialogRate(){
+  for (var i = messages.length - 1; i >= 0; i--) {
+    var m = messages[i];
+    if (m && m.role === 'assistant' && m.toks && m.ms && fmtTokRate(m.toks, m.ms)) {
+      setDialogRate(m.toks, m.ms);
+      return;
+    }
+  }
+  setDialogRate();
+}
+function setMsgSpeed(div, toks, ms){
+  if (!div) return;
+  var label = fmtTokRate(toks, ms);
+  if (!label) return;
+  var tm = div.querySelector('.mtime');
+  if (!tm) return;
+  var el = tm.querySelector('.mspeed');
+  if (!el) {
+    el = document.createElement('span');
+    el.className = 'mspeed';
+    el.title = '生成速度';
+    tm.appendChild(el);
+  }
+  el.textContent = label;
+  setDialogRate(toks, ms);
+}
+function pinMsgFooter(div){
+  if (!div) return;
+  var tm = div.querySelector('.mtime');
+  if (tm) div.appendChild(tm);
+  var act = div.querySelector('.msg-actions');
+  if (act) div.appendChild(act);
+}
+function addMsg(role, html, ts, msgIdx, speed){
   var d = document.createElement('div');
   d.className = 'msg ' + role;
   if (html) d.innerHTML = html;
   if (ts) {
     var tm = document.createElement('div');
     tm.className = 'mtime';
-    tm.textContent = fmtTime(ts);
+    var clock = document.createElement('span');
+    clock.className = 'mclock';
+    clock.textContent = fmtTime(ts);
+    tm.appendChild(clock);
     d.appendChild(tm);
   }
   if (role === 'ai' && typeof msgIdx === 'number') attachActions(d, msgIdx);
+  if (speed) setMsgSpeed(d, speed.toks, speed.ms);
+  pinMsgFooter(d);
   $('chat').appendChild(d);
   $('chat').scrollTop = $('chat').scrollHeight;
   return d;
@@ -641,6 +718,7 @@ async function doSend(){
   var hint = document.querySelector('.hint');
   if (hint) hint.remove();
   sending = true;
+  var usageToks = 0, genMs = 0;
   setChatWorkMode('thinking');
   var btn = $('sendBtn'); btn.classList.add('stop'); btn.setAttribute('aria-label', '停止'); btn.setAttribute('title', '停止');
   var aiTs = Date.now();
@@ -654,6 +732,17 @@ async function doSend(){
   var thinkDiv = null, bodyDiv = null;
   var thinkText = '', bodyText = '';
   var renderFrame = null, thinkDirty = false, bodyDirty = false;
+  var tGen0 = 0, liveRateTimer = null;
+  function updateLiveRate(){
+    if (!tGen0) return;
+    var ms = Date.now() - tGen0;
+    if (usageToks && fmtTokRate(usageToks, ms)) { setDialogRate(usageToks, ms); return; }
+    var chars = thinkText.length + bodyText.length;
+    if (fmtTokRate(chars, ms)) setDialogRate(chars, ms, true);
+  }
+  function stopLiveRate(){
+    if (liveRateTimer) { clearInterval(liveRateTimer); liveRateTimer = null; }
+  }
   function renderReply(){
     renderFrame = null;
     if (thinkDirty) {
@@ -664,6 +753,7 @@ async function doSend(){
       bodyDiv.innerHTML = md(bodyText);
       bodyDirty = false;
     }
+    updateLiveRate();
     $('chat').scrollTop = $('chat').scrollHeight;
   }
   function flushReply(){
@@ -691,6 +781,42 @@ async function doSend(){
     var reader = resp.body.getReader();
     var dec = new TextDecoder();
     var buf = '';
+    usageToks = 0;
+    tGen0 = Date.now();
+    liveRateTimer = setInterval(updateLiveRate, 200);
+    function takeUsage(j){
+      if (!j || !j.usage) return;
+      var ct = Number(j.usage.completion_tokens);
+      if (isFinite(ct) && ct > 0) usageToks = ct;
+    }
+    function parseSseLine(line){
+      line = line.trim();
+      if (!line || line.indexOf('data:') !== 0) return false;
+      var payload = line.slice(5).trim();
+      if (payload === '[DONE]') return;
+      try {
+        var j = JSON.parse(payload);
+        takeUsage(j);
+        var delta = (((j.choices||[])[0]||{}).delta) || {};
+        if (delta.reasoning_content) {
+          thinkText += delta.reasoning_content;
+          if (!thinkDiv) {
+            thinkDiv = document.createElement('div');
+            thinkDiv.className = 'think';
+            thinkDiv.innerHTML = '<div class="think-head">💭 思考中…</div><div class="think-body"></div>';
+            aiDiv.appendChild(thinkDiv);
+          }
+          thinkDirty = true;
+        }
+        if (delta.content) {
+          bodyText += delta.content;
+          if (!bodyDiv) { bodyDiv = document.createElement('div'); aiDiv.appendChild(bodyDiv); }
+          bodyDirty = true;
+          if (chatWorkMode === 'thinking' && /\S/.test(delta.content)) setChatWorkMode('outputting');
+        }
+      } catch(e){}
+      return false;
+    }
     aiDiv.classList.add('cursor');
     while (true) {
       var r = await reader.read();
@@ -699,33 +825,13 @@ async function doSend(){
       var lines = buf.split('\n');
       buf = lines.pop();
       for (var i = 0; i < lines.length; i++) {
-        var line = lines[i].trim();
-        if (!line || line.indexOf('data:') !== 0) continue;
-        var payload = line.slice(5).trim();
-        if (payload === '[DONE]') break;
-        try {
-          var j = JSON.parse(payload);
-          var delta = (((j.choices||[])[0]||{}).delta) || {};
-          if (delta.reasoning_content) {
-            thinkText += delta.reasoning_content;
-            if (!thinkDiv) {
-              thinkDiv = document.createElement('div');
-              thinkDiv.className = 'think';
-              thinkDiv.innerHTML = '<div class="think-head">💭 思考中…</div><div class="think-body"></div>';
-              aiDiv.appendChild(thinkDiv);
-            }
-            thinkDirty = true;
-          }
-          if (delta.content) {
-            bodyText += delta.content;
-            if (!bodyDiv) { bodyDiv = document.createElement('div'); aiDiv.appendChild(bodyDiv); }
-            bodyDirty = true;
-            if (chatWorkMode === 'thinking' && /\S/.test(delta.content)) setChatWorkMode('outputting');
-          }
-        } catch(e){}
+        parseSseLine(lines[i]);
       }
       if ((thinkDirty || bodyDirty) && renderFrame === null) renderFrame = requestAnimationFrame(renderReply);
     }
+    if (buf) parseSseLine(buf);
+    genMs = Date.now() - tGen0;
+    stopLiveRate();
     flushReply();
     if (thinkDiv) {
       thinkDiv.className = 'think done';
@@ -736,13 +842,25 @@ async function doSend(){
       };
     }
     aiDiv.classList.remove('cursor');
-    messages.push({ role:'assistant', content: bodyText, t: Date.now() });
+    var aiMsg = { role:'assistant', content: bodyText, t: Date.now() };
+    if (usageToks && genMs) { aiMsg.toks = usageToks; aiMsg.ms = genMs; setMsgSpeed(aiDiv, usageToks, genMs); }
+    messages.push(aiMsg);
     attachActions(aiDiv, messages.length - 1);
+    pinMsgFooter(aiDiv);
   } catch(e) {
+    if (tGen0) genMs = Date.now() - tGen0;
+    stopLiveRate();
     flushReply();
     aiDiv.classList.remove('cursor');
     if (e.name === 'AbortError') {
-      if (bodyText) { messages.push({ role:'assistant', content: bodyText, t: Date.now() }); attachActions(aiDiv, messages.length - 1); }
+      if (bodyText) {
+        var stopMsg = { role:'assistant', content: bodyText, t: Date.now() };
+        if (usageToks && genMs) { stopMsg.toks = usageToks; stopMsg.ms = genMs; setMsgSpeed(aiDiv, usageToks, genMs); }
+        else if (genMs) updateLiveRate();
+        messages.push(stopMsg);
+        attachActions(aiDiv, messages.length - 1);
+        pinMsgFooter(aiDiv);
+      }
       else aiDiv.remove();
     } else {
       aiDiv.remove();
@@ -932,6 +1050,7 @@ function doLogout(){
   authToken=null; authUser=null;
   try{ localStorage.removeItem('ds_token'); localStorage.removeItem('ds_user'); }catch(e){}
   messages=[]; document.getElementById('chat').innerHTML='';
+  refreshDialogRate();
   var ub=document.getElementById('userBadge'); if(ub) ub.textContent='👤';
   showLogin();
 }
@@ -1020,10 +1139,11 @@ function newConversation(){
   closeHist();
   curConvId=null; messages=[]; curThink=''; curWeb=false;
   document.getElementById('chat').innerHTML=welcomeHtml();
+  refreshDialogRate();
 }
 function renderMessages(){
   var chat=document.getElementById('chat'); chat.innerHTML='';
-  if(!messages.length){ chat.innerHTML=welcomeHtml(); return; }
+  if(!messages.length){ chat.innerHTML=welcomeHtml(); refreshDialogRate(); return; }
   messages.forEach(function(m, i){
     var html;
     if(Array.isArray(m.content)){
@@ -1032,8 +1152,9 @@ function renderMessages(){
         return md(String(p.text||''));
       }).join('');
     }else html=md(String(m.content||''));
-    addMsg(m.role==='assistant'?'ai':'user',html,m.t, m.role==='assistant' ? i : null);
+    addMsg(m.role==='assistant'?'ai':'user',html,m.t, m.role==='assistant' ? i : null, (m.toks && m.ms) ? { toks:m.toks, ms:m.ms } : null);
   });
+  refreshDialogRate();
 }
 async function loadHistory(){
   if(!authToken) return;
