@@ -353,3 +353,28 @@ test('整个流程不碰账号 / 会话 / 聊天键', async () => {
   const touched = env.FEEDBACK_KV.log.map((x) => x[1]).filter((k) => /^(sess_|conv_)/.test(k));
   assert.deepEqual(touched, []);
 });
+
+test('桌宠计费时段使用北京时间、后台节假日与精确的切换边界', async (t) => {
+  const env = makeEnv();
+  env.FEEDBACK_KV.m.set('pricing2', JSON.stringify({ holidays: ['2026-12-07'] }));
+  const bj = stamp => Date.parse(stamp + '+08:00');
+  let now;
+  t.mock.method(Date, 'now', () => now);
+  const cases = [
+    ['2026-12-03T08:59:59', 'valley', '2026-12-03T09:00:00'],
+    ['2026-12-03T09:00:00', 'peak',   '2026-12-03T12:00:00'],
+    ['2026-12-03T12:00:00', 'valley', '2026-12-03T14:00:00'],
+    ['2026-12-03T14:00:00', 'peak',   '2026-12-03T18:00:00'],
+    ['2026-12-03T18:00:00', 'valley', '2026-12-04T09:00:00'],
+    ['2026-12-04T18:00:00', 'valley', '2026-12-08T09:00:00'],
+    ['2026-12-05T10:00:00', 'valley', '2026-12-08T09:00:00'],
+    ['2026-12-07T15:00:00', 'valley', '2026-12-08T09:00:00'],
+  ];
+  for (const [stamp, period, boundary] of cases) {
+    now = bj(stamp);
+    const response = await call(env, '/api/pricing-period');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await response.json(), { period, serverTime: bj(stamp), nextChangeAt: bj(boundary) });
+  }
+});
