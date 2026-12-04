@@ -245,7 +245,8 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 @media (max-width:480px){ .ds-welcome{ gap:14px; } .ds-welcome .ds-wl-logo{ width:54px; } .ds-welcome .ds-wl-line{ font-size:19px; height:30px; line-height:30px; } }
 @media (prefers-reduced-motion: reduce){ .ds-welcome{ animation:none; } .ds-welcome .ds-wl-caret{ display:none; } }
 body::after{content:"";position:fixed;inset:0;background:url('/bg-closure-v2.jpg') center/cover no-repeat;opacity:.17;pointer-events:none;z-index:2147483647}
-@media (max-width: 600px) and (orientation: portrait){body::after{background-position:74% center;}}
+html.cl-on-cola:root::before{background:url('/bg-closure-v2.jpg') center/cover no-repeat;opacity:.17;}
+@media (max-width: 600px) and (orientation: portrait){body::after,html.cl-on-cola:root::before{background-position:74% center;}}
 </style>
 
 <link rel="stylesheet" href="closure-on-cola.css">
