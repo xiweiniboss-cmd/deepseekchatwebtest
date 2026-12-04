@@ -320,13 +320,12 @@ body::after{content:"";position:fixed;inset:0;background:var(--bgimg,url('/bg.jp
   <div class="card">
     <h3>📢 公告</h3>
     <ol>
-      <li>本站为可乐的DeepSeek站，为防止账号丢失请先注册，用户名和密码需要自行记住，本站无法找回</li>
-      <li>如有bug欢迎使用反馈系统反馈</li>
-      <li>更新了推理强度：关闭为默认，小难梁最低、梁子中等、梁圣最高，拖动输入框上方滑杆切换</li>
+      <li>已更新可露希尔主题</li>
+      <li>优化了许多运行逻辑，运行更加流畅</li>
     </ol>
     <label class="nrow"><input type="checkbox" id="noticeHide"> 下次不再显示</label>
     <button class="btn-ok" id="noticeOk">我知道了</button>
-    <div style="text-align:center;margin-top:10px;font-size:12px;color:var(--muted);">当前网站版本：V1.1</div>
+    <div style="text-align:center;margin-top:10px;font-size:12px;color:var(--muted);">当前网站版本：V2.0</div>
   </div>
 </div>
 <div id="loginWrap">
@@ -1251,7 +1250,7 @@ var welcomeTw = (function(){
 })();
 bindLogin();
 // ---------- 进站公告 ----------
-var NOTICE_VER = '20261023-0809'; // 每次更新公告改这个版本号，所有人都会再看到一次
+var NOTICE_VER = 'V2.0'; // 每次更新公告改这个版本号，所有人都会再看到一次
 function openNotice(){ var w = document.getElementById('noticeWrap'); if (w) w.classList.add('show'); }
 (function(){
   var seen = '';
