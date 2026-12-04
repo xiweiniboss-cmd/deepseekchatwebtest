@@ -246,7 +246,8 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 @media (prefers-reduced-motion: reduce){ .ds-welcome{ animation:none; } .ds-welcome .ds-wl-caret{ display:none; } }
 body::after{content:"";position:fixed;inset:0;background:url('/bg-closure-v2.jpg') center/cover no-repeat;opacity:.17;pointer-events:none;z-index:2147483647}
 html.cl-on-cola:root::before{background:url('/bg-closure-v2.jpg') center/cover no-repeat;opacity:.17;}
-@media (max-width: 600px) and (orientation: portrait){body::after,html.cl-on-cola:root::before{background-position:74% center;}}
+html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rgba(10,11,22,.83)) center/cover no-repeat,url('/bg-closure-v2.jpg') center/cover no-repeat #0a0b16 !important;}
+@media (max-width: 600px) and (orientation: portrait){body::after,html.cl-on-cola:root::before{background-position:74% center;}html.cl-on-cola:root #loginWrap{background-position:center,74% center !important;}}
 </style>
 
 <link rel="stylesheet" href="closure-on-cola.css">
