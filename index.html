@@ -1012,14 +1012,28 @@ async function send(){
   $('input').value = ''; $('input').style.height = 'auto';
   doSend();
 }
-async function doSend(){
+async function doSend(sendOpts){
   if (sending) return;
-  if (!requireChatTs(doSend)) return;
+  if (!requireChatTs(function(){ doSend(sendOpts); })) return;
+  sendOpts = sendOpts || null;
+  var reqEffortIdx = (sendOpts && typeof sendOpts.effortIdx === 'number') ? sendOpts.effortIdx : effortIdx;
+  if (reqEffortIdx < 0 || reqEffortIdx >= EFFORTS.length) reqEffortIdx = effortIdx;
+  var reqMessages = messages;
+  if (sendOpts && sendOpts.resumeThink) {
+    var tip = '\n\n【已完成的思考过程（直接基于以下结论输出最终正文或完整代码，不要重复长篇思考）】\n' + String(sendOpts.resumeThink).slice(-12000);
+    reqMessages = messages.map(function(m, idx){
+      if (idx !== messages.length - 1 || m.role !== 'user') return m;
+      if (Array.isArray(m.content)) {
+        return { role: m.role, content: m.content.concat([{ type: 'text', text: tip }]) };
+      }
+      return { role: m.role, content: String(m.content || '') + tip };
+    });
+  }
   var hint = document.querySelector('.hint');
   if (hint) hint.remove();
   sending = true;
   var usageToks = 0, genMs = 0;
-  setChatWorkMode('thinking');
+  setChatWorkMode(reqEffortIdx > 0 ? 'thinking' : 'outputting');
   var btn = $('sendBtn'); btn.classList.add('stop'); btn.setAttribute('aria-label', '停止'); btn.setAttribute('title', '停止');
   var aiTs = Date.now();
   var aiDiv = addMsg('ai', '', aiTs);
@@ -1066,12 +1080,12 @@ async function doSend(){
   try {
     var tsToken = '';
     try { if (chatTsId !== null && window.turnstile) tsToken = turnstile.getResponse(chatTsId); } catch(e){}
-    if (effortIdx > 0) curThink = EFFORTS[effortIdx].n;
+    if (reqEffortIdx > 0) curThink = EFFORTS[reqEffortIdx].n;
     if (webOn) curWeb = true;
     var resp = await fetch('/api/chat', {
       method:'POST',
       headers: authHeaders(),
-      body: JSON.stringify({ model: $('modelSel').value, messages: messages, turnstile: tsToken, websearch: webOn, effort: EFFORTS[effortIdx].k }),
+      body: JSON.stringify({ model: $('modelSel').value, messages: reqMessages, turnstile: tsToken, websearch: webOn, effort: EFFORTS[reqEffortIdx].k }),
       signal: aborter.signal,
     });
     if (!resp.ok) {
@@ -1091,13 +1105,41 @@ async function doSend(){
       var ct = Number(j.usage.completion_tokens);
       if (isFinite(ct) && ct > 0) usageToks = ct;
     }
-    function appendRetryNote(msgText, showRetry){
+    function appendRetryNote(msgText, retryOpts){
       var note = document.createElement('div');
       note.style.cssText = 'margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(229,72,77,.12);border:1px solid rgba(229,72,77,.35);color:#ff8ba0;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap';
       var sp = document.createElement('span');
       sp.textContent = msgText;
       note.appendChild(sp);
-      if (showRetry) {
+      if (retryOpts) {
+        var acts = document.createElement('div');
+        acts.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
+        if (retryOpts.resumeThink) {
+          var ab = document.createElement('button');
+          ab.type = 'button';
+          ab.className = 'act-btn';
+          ab.textContent = '✨ 按思路直接答';
+          ab.onclick = function(ev){
+            ev.stopPropagation();
+            if (sending) return;
+            aiDiv.remove();
+            doSend({ effortIdx: 0, resumeThink: retryOpts.resumeThink });
+          };
+          acts.appendChild(ab);
+        }
+        if (typeof retryOpts.lowerEffortIdx === 'number') {
+          var lb = document.createElement('button');
+          lb.type = 'button';
+          lb.className = 'act-btn';
+          lb.textContent = '⚡ 用「' + EFFORTS[retryOpts.lowerEffortIdx].n + '」档重试';
+          lb.onclick = function(ev){
+            ev.stopPropagation();
+            if (sending) return;
+            aiDiv.remove();
+            doSend({ effortIdx: retryOpts.lowerEffortIdx });
+          };
+          acts.appendChild(lb);
+        }
         var rb = document.createElement('button');
         rb.type = 'button';
         rb.className = 'act-btn';
@@ -1108,7 +1150,8 @@ async function doSend(){
           aiDiv.remove();
           doSend();
         };
-        note.appendChild(rb);
+        acts.appendChild(rb);
+        note.appendChild(acts);
       }
       aiDiv.appendChild(note);
       pinMsgFooter(aiDiv);
@@ -1170,13 +1213,14 @@ async function doSend(){
     if (bodyDiv) bodyDiv.innerHTML = md(bodyText, { asFiles: true });
     aiDiv.classList.remove('cursor');
     if (!bodyText.trim()) {
+      var statInfo = usageToks ? ('，已用 ' + usageToks + ' tokens') : (thinkText ? ('，已思考 ' + thinkText.length + ' 字') : '');
       var reason = sseError
         ? sseError
         : (finishReason === 'length'
-          ? '思考达到长度上限，未生成正文（可调低推理强度后重试）'
+          ? '思考达到长度上限' + statInfo + '，未生成正文'
           : (finishReason === 'content_filter'
             ? '内容触发安全过滤，未生成回复'
-            : (!gotDone ? '思考中途连接断开，未收到正文回复' : '模型未返回正文内容')));
+            : (!gotDone ? '思考中途连接断开' + statInfo + '，未收到正文回复' : '模型未返回正文内容')));
       if (thinkDiv) {
         thinkDiv.className = 'think done open';
         thinkDiv.innerHTML = '<div class="think-head">💭 思考过程（已中断）▾ 点击收起</div><div class="think-body">' + escHtml(thinkText) + '</div>';
@@ -1184,7 +1228,9 @@ async function doSend(){
           var open = this.classList.toggle('open');
           this.querySelector('.think-head').textContent = open ? '💭 思考过程（已中断）▾ 点击收起' : '💭 思考过程（已中断）▸ 点击展开';
         };
-        appendRetryNote('⚠️ ' + reason, true);
+        var rOpts = { resumeThink: thinkText || '' };
+        if (reqEffortIdx > 0) rOpts.lowerEffortIdx = reqEffortIdx - 1;
+        appendRetryNote('⚠️ ' + reason, rOpts);
       } else {
         aiDiv.remove();
         showErr(reason);

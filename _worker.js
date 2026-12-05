@@ -1102,13 +1102,27 @@ async function handleChat(request, env, ctx) {
   if (hasImage && model === 'deepseek-v4-flash') { thinking = { type: 'disabled' }; reasoningEffort = null; }
 
   try {
-    const dsBody = { model, messages: finalMessages, stream: true, stream_options: { include_usage: true }, thinking };
+    const maxTokens = thinking.type === 'disabled'
+      ? 32768
+      : (reasoningEffort === 'max' ? 262144 : (reasoningEffort === 'low' ? 65536 : 131072));
+    const dsBody = { model, messages: finalMessages, stream: true, stream_options: { include_usage: true }, thinking, max_tokens: maxTokens };
     if (reasoningEffort) dsBody.reasoning_effort = reasoningEffort;
-    const r = await fetch('https://api.deepseek.com/chat/completions', {
+    let r = await fetch('https://api.deepseek.com/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
       body: JSON.stringify(dsBody),
     });
+    if (!r.ok && r.status === 400) {
+      const t400 = await r.clone().text().catch(function(){ return ''; });
+      if (/max_tokens/i.test(t400)) {
+        delete dsBody.max_tokens;
+        r = await fetch('https://api.deepseek.com/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
+          body: JSON.stringify(dsBody),
+        });
+      }
+    }
     if (!r.ok || !r.body) {
       const t = await r.text().catch(function(){ return ''; });
       let msg = 'DeepSeek 接口错误(' + r.status + ')';
