@@ -302,7 +302,7 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
     <div id="thinkBox" role="dialog" aria-label="推理等级">
       <div id="thinkHead"><span>推理等级</span><span id="effortName">关闭</span></div>
       <div id="effortRail"><span class="ds-stars" aria-hidden="true"><i class="l0" style="--y:57.6%;--s:1.6px;--d:2.15s;--dl:-1.45s;--o:0.41"></i><i class="l0" style="--y:33.1%;--s:1.2px;--d:2.08s;--dl:-0.59s;--o:0.4"></i><i class="l0" style="--y:72.7%;--s:1.4px;--d:2.11s;--dl:-1.98s;--o:0.44"></i><i class="l0" style="--y:48.2%;--s:1.3px;--d:2.01s;--dl:-1.2s;--o:0.49"></i><i class="l0" style="--y:23.8%;--s:1.4px;--d:2.14s;--dl:-0.22s;--o:0.36"></i><i class="l0" style="--y:63.3%;--s:1.5px;--d:2.13s;--dl:-1.55s;--o:0.37"></i><i class="l0" style="--y:38.9%;--s:1.3px;--d:2.08s;--dl:-0.91s;--o:0.48"></i><i class="l1" style="--y:78.4%;--s:1.9px;--d:2.18s;--dl:-0.14s;--o:0.64"></i><i class="l1" style="--y:54.0%;--s:2.0px;--d:2.27s;--dl:-1.52s;--o:0.62"></i><i class="l1" style="--y:29.5%;--s:2.2px;--d:2.23s;--dl:-0.67s;--o:0.64"></i><i class="l1" style="--y:69.1%;--s:2.1px;--d:2.21s;--dl:-1.99s;--o:0.62"></i><i class="l1" style="--y:44.7%;--s:1.9px;--d:2.17s;--dl:-1.0s;--o:0.55"></i><i class="l1" style="--y:20.2%;--s:2.2px;--d:2.3s;--dl:-0.26s;--o:0.59"></i><i class="l2" style="--y:59.8%;--s:2.8px;--d:2.41s;--dl:-1.67s;--o:0.7"></i><i class="l2" style="--y:35.3%;--s:2.6px;--d:2.55s;--dl:-0.93s;--o:0.76"></i><i class="l2" style="--y:74.9%;--s:2.9px;--d:2.55s;--dl:-2.51s;--o:0.76"></i><i class="l2" style="--y:50.4%;--s:2.6px;--d:2.44s;--dl:-1.44s;--o:0.75"></i><i class="l2" style="--y:26.0%;--s:2.7px;--d:2.45s;--dl:-0.57s;--o:0.77"></i><i class="l2" style="--y:65.5%;--s:2.6px;--d:2.45s;--dl:-2.1s;--o:0.78"></i><i class="l3" style="--y:41.1%;--s:3.7px;--d:2.58s;--dl:-1.06s;--o:0.91"></i><i class="l3" style="--y:80.6%;--s:3.5px;--d:2.71s;--dl:-0.21s;--o:0.96"></i><i class="l3" style="--y:56.2%;--s:3.6px;--d:2.56s;--dl:-1.82s;--o:0.98"></i><i class="l3" style="--y:31.7%;--s:3.5px;--d:2.75s;--dl:-0.7s;--o:0.9"></i><i class="l3" style="--y:71.3%;--s:3.3px;--d:2.62s;--dl:-2.51s;--o:0.99"></i></span><input type="range" id="effortSlider" min="0" max="3" step="1" value="0" aria-label="推理等级"></div>
-      <div id="effortTicks"><span>关闭</span><span>小难梁</span><span>梁子</span><span>梁圣</span></div>
+      <div id="effortTicks"><span>关闭</span><span>低</span><span>高</span><span>最高</span></div>
     </div>
     </div>
     <div id="webBox"><span class="webLabel">联网搜索</span><span id="webSwitch" class="switch"><span class="knob"></span></span></div>
@@ -569,9 +569,9 @@ $('input').addEventListener('keydown', function(e){
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
 });
 $('sendBtn').onclick = function(){ sending ? stopGen() : send(); };
-// 推理等级滑杆：关闭 / 小梁(low) / 梁子(high) / 梁圣(max)，默认梁子
+// 推理等级滑杆：关闭 / 低(low) / 高(high) / 最高(max)
 // 联网搜索：右侧小开关。两者集中在同一控制区。
-var EFFORTS = [{k:'off',n:'关闭'},{k:'low',n:'小难梁'},{k:'high',n:'梁子'},{k:'max',n:'梁圣'}];
+var EFFORTS = [{k:'off',n:'关闭'},{k:'low',n:'低'},{k:'high',n:'高'},{k:'max',n:'最高'}];
 // 模型与推理等级相互独立：下拉框选模型（存 ds_model），滑杆选推理等级（存 ds_effort），互不联动
 var MODELS = ['deepseek-v4-flash', 'deepseek-v4-pro'];
 var effortIdx = 0, webOn = false, curModel = 'deepseek-v4-flash';
@@ -1091,7 +1091,7 @@ function bindLogin(){
 }
 var saveTimer=null;
 var curConvId=null, convListCache=[];
-var curThink='', curWeb=false; // 当前对话用过的推理等级（''/小梁/梁子/梁圣）/联网
+var curThink='', curWeb=false; // 当前对话用过的推理等级（''/低/高/最高）/联网
 function saveHistory(){
   if(!authToken) return;
   clearTimeout(saveTimer);
