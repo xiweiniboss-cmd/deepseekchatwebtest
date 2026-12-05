@@ -353,11 +353,32 @@ html.cl-on-cola .cf-btn {
   color: #d5c6f2 !important;
   font-family: var(--cl-font) !important;
 }
+html.cl-on-cola .cf-btn.cf-run {
+  border: 1px solid rgba(53, 224, 208, 0.65) !important;
+  background: rgba(53, 224, 208, 0.14) !important;
+  color: var(--cl-cyan) !important;
+}
 html.cl-on-cola .cf-btn.cf-dl {
   border: 1px solid rgba(53, 224, 208, 0.55) !important;
   background: linear-gradient(180deg, #3b2f7a, #241c52) !important;
   color: #d9fdf7 !important;
   box-shadow: 0 0 10px rgba(126, 14, 228, 0.25);
+}
+html.cl-on-cola .code-file-preview {
+  border-top: 1px solid rgba(126, 14, 228, 0.35) !important;
+  background: #07081a !important;
+}
+html.cl-on-cola .code-file-pbar {
+  background: rgba(22, 24, 52, 0.85) !important;
+  border-bottom: 1px solid rgba(126, 14, 228, 0.3) !important;
+  color: #a99cc0 !important;
+}
+html.cl-on-cola .code-file-pbar button {
+  border: 1px solid var(--cl-px-line) !important;
+  border-radius: 4px !important;
+  background: rgba(16, 18, 40, 0.9) !important;
+  color: #d5c6f2 !important;
+  font-family: var(--cl-font) !important;
 }
 html.cl-on-cola .code-file-body {
   border-top: 1px solid rgba(126, 14, 228, 0.35) !important;

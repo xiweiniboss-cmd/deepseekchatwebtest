@@ -236,7 +236,8 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 #sendBtn:active, #imgBtn:active{ transform:scale(.94); }
 .act-btn{ border-radius:999px; padding:4px 11px; }
 /* ===== 代码文件卡片（AI 代码以附件文件形式呈现） ===== */
-.code-file{ margin:8px 0; border-radius:12px; border:1px solid rgba(255,255,255,.10); background:rgba(16,16,24,.92); overflow:hidden; white-space:normal; }
+.code-file{ margin:8px 0; width:100%; border-radius:12px; border:1px solid rgba(255,255,255,.10); background:rgba(16,16,24,.92); overflow:hidden; white-space:normal; }
+.msg.ai:has(.code-file){ width:100%; }
 .code-file-head{ display:flex; align-items:center; gap:10px; padding:10px 12px; flex-wrap:wrap; }
 .code-file-badge{ flex:none; min-width:38px; height:38px; padding:0 6px; border-radius:9px; background:rgba(77,107,254,.18); border:1px solid rgba(77,107,254,.38); color:#8fa2ff; font-family:ui-monospace,Menlo,monospace; font-size:11px; font-weight:700; display:grid; place-items:center; letter-spacing:.04em; text-transform:uppercase; }
 .code-file-info{ flex:1; min-width:120px; cursor:pointer; }
@@ -245,12 +246,21 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 .code-file-btns{ display:flex; align-items:center; gap:6px; flex:none; margin-left:auto; }
 .cf-btn{ height:30px; padding:0 10px; border-radius:8px; border:1px solid rgba(255,255,255,.12); background:rgba(255,255,255,.06); color:var(--text); font-size:12px; font-family:inherit; cursor:pointer; white-space:nowrap; transition:background .15s, border-color .15s, transform .1s; }
 .cf-btn:active{ transform:scale(.95); }
+.cf-btn.cf-run{ background:rgba(61,220,132,.16); border-color:rgba(61,220,132,.42); color:#7ef3b0; font-weight:600; }
 .cf-btn.cf-dl{ background:var(--acc); border-color:transparent; color:#fff; font-weight:600; }
 .cf-btn:disabled{ opacity:.45; cursor:default; }
 .code-file-body{ display:none; border-top:1px solid rgba(255,255,255,.08); }
 .code-file.open .code-file-body{ display:block; }
 .code-file-body pre{ margin:0; padding:12px; border-radius:0; background:#0d0d14; overflow-x:auto; max-height:420px; overflow-y:auto; white-space:pre; font-size:12.5px; line-height:1.55; }
 .code-file-body code{ font-family:ui-monospace,Menlo,monospace; font-size:12.5px; color:#e6e6f0; }
+.code-file-preview{ display:none; border-top:1px solid rgba(255,255,255,.08); background:#0d0d14; }
+.code-file.preview-open .code-file-preview{ display:block; }
+.code-file-pbar{ display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px; background:rgba(255,255,255,.04); border-bottom:1px solid rgba(255,255,255,.07); font-size:11.5px; color:var(--muted); }
+.code-file-pbar .pbar-acts{ display:flex; align-items:center; gap:6px; }
+.code-file-pbar button{ height:24px; padding:0 8px; border-radius:6px; border:1px solid rgba(255,255,255,.12); background:rgba(255,255,255,.05); color:var(--text); font-size:11.5px; font-family:inherit; cursor:pointer; }
+.code-file-pbar button:active{ transform:scale(.95); }
+.code-file-frame{ display:block; width:100%; height:380px; border:0; background:#fff; }
+.code-file.preview-tall .code-file-frame{ height:72vh; }
 .code-file.generating .code-file-badge{ animation:cf-pulse 1.4s ease-in-out infinite; }
 @keyframes cf-pulse{ 50%{ opacity:.55; } }
 /* ===== 新对话欢迎区：鲸鱼标志 + 打字机（仅空对话显示） ===== */
@@ -514,19 +524,43 @@ function renderCodeFileCard(info, rawCode, beforeText, usedNames, generating){
   var byteSize = 0;
   try { byteSize = new Blob([clean]).size; } catch(e) { byteSize = clean.length; }
   var sub = meta.langLabel + ' · ' + lineCount + ' 行 · ' + fmtFileSize(byteSize) + (generating ? ' · 生成中…' : '');
-  return '<div class="code-file' + (generating ? ' generating' : '') + '" data-filename="' + escAttr(meta.name) + '">' +
+  var isSvg = /\.svg$/i.test(meta.name) || meta.badge === 'SVG';
+  var isHtml = !isSvg && (/\.html?$/i.test(meta.name) || meta.badge === 'HTML' || meta.badge === 'HTM');
+  var previewKind = isHtml ? 'html' : (isSvg ? 'svg' : '');
+  var infoAct = previewKind && !generating ? 'preview' : 'toggle';
+  var infoTitle = previewKind ? '点击预览网页内容' : '点击预览或收起代码';
+  var dis = generating ? ' disabled' : '';
+  var btns = previewKind
+    ? '<button type="button" class="cf-btn cf-run" data-cf-act="preview"' + dis + '>预览网页</button>' +
+      '<button type="button" class="cf-btn" data-cf-act="toggle">源码</button>' +
+      '<button type="button" class="cf-btn" data-cf-act="copy"' + dis + '>复制</button>' +
+      '<button type="button" class="cf-btn cf-dl" data-cf-act="download"' + dis + '>下载</button>'
+    : '<button type="button" class="cf-btn" data-cf-act="toggle">预览</button>' +
+      '<button type="button" class="cf-btn" data-cf-act="copy"' + dis + '>复制</button>' +
+      '<button type="button" class="cf-btn cf-dl" data-cf-act="download"' + dis + '>下载</button>';
+  var previewHtml = previewKind
+    ? '<div class="code-file-preview">' +
+        '<div class="code-file-pbar">' +
+          '<span>' + (isSvg ? 'SVG 预览' : '网页预览') + '（沙箱隔离）</span>' +
+          '<div class="pbar-acts">' +
+            '<button type="button" data-cf-act="refresh">刷新</button>' +
+            '<button type="button" data-cf-act="expand">放大</button>' +
+            '<button type="button" data-cf-act="preview">收起</button>' +
+          '</div>' +
+        '</div>' +
+        '<iframe class="code-file-frame" sandbox="allow-scripts allow-forms allow-modals allow-popups" referrerpolicy="no-referrer"></iframe>' +
+      '</div>'
+    : '';
+  return '<div class="code-file' + (generating ? ' generating' : '') + '" data-filename="' + escAttr(meta.name) + '"' + (previewKind ? ' data-preview-kind="' + previewKind + '"' : '') + '>' +
     '<div class="code-file-head">' +
       '<div class="code-file-badge">' + escHtml(meta.badge) + '</div>' +
-      '<div class="code-file-info" data-cf-act="toggle" title="点击预览或收起代码">' +
+      '<div class="code-file-info" data-cf-act="' + infoAct + '" title="' + infoTitle + '">' +
         '<div class="code-file-name">' + escHtml(meta.name) + '</div>' +
         '<div class="code-file-meta">' + escHtml(sub) + '</div>' +
       '</div>' +
-      '<div class="code-file-btns">' +
-        '<button type="button" class="cf-btn" data-cf-act="toggle">预览</button>' +
-        '<button type="button" class="cf-btn" data-cf-act="copy"' + (generating ? ' disabled' : '') + '>复制</button>' +
-        '<button type="button" class="cf-btn cf-dl" data-cf-act="download"' + (generating ? ' disabled' : '') + '>下载</button>' +
-      '</div>' +
+      '<div class="code-file-btns">' + btns + '</div>' +
     '</div>' +
+    previewHtml +
     '<div class="code-file-body"><pre><code>' + escHtml(clean) + '</code></pre></div>' +
   '</div>';
 }
@@ -589,6 +623,12 @@ function md(t, opts){
   esc = esc.replace(/\u0000CB(\d+)\u0000/g, function(m, idx){ return blocks[Number(idx)] || ''; });
   return esc;
 }
+function buildPreviewDoc(kind, code){
+  if (kind === 'svg') {
+    return '<!DOCTYPE html><html><head><meta charset="UTF-8"><style>html,body{margin:0;height:100%;display:grid;place-items:center;background:#12131c;overflow:auto}svg{max-width:100%;max-height:100%}</style></head><body>' + code + '</body></html>';
+  }
+  return code;
+}
 $('chat').addEventListener('click', function(e){
   var actEl = e.target && e.target.closest ? e.target.closest('[data-cf-act]') : null;
   if (!actEl) return;
@@ -599,10 +639,39 @@ $('chat').addEventListener('click', function(e){
   var codeEl = card.querySelector('.code-file-body code');
   var code = codeEl ? codeEl.textContent : '';
   var fname = card.getAttribute('data-filename') || 'code.txt';
+  var kind = card.getAttribute('data-preview-kind') || '';
+  var frame = card.querySelector('.code-file-frame');
+  var tbtn = card.querySelector('button[data-cf-act="toggle"]');
+  var pbtn = card.querySelector('.code-file-btns button[data-cf-act="preview"]');
   if (act === 'toggle') {
+    if (card.classList.contains('preview-open')) {
+      card.classList.remove('preview-open');
+      if (frame) frame.removeAttribute('srcdoc');
+      if (pbtn) pbtn.textContent = '预览网页';
+    }
     var open = card.classList.toggle('open');
-    var tbtn = card.querySelector('button[data-cf-act="toggle"]');
-    if (tbtn) tbtn.textContent = open ? '收起' : '预览';
+    if (tbtn) tbtn.textContent = open ? '收起' : (kind ? '源码' : '预览');
+  } else if (act === 'preview') {
+    if (!kind || !frame || card.classList.contains('generating')) return;
+    if (card.classList.contains('open')) {
+      card.classList.remove('open');
+      if (tbtn) tbtn.textContent = '源码';
+    }
+    var popen = card.classList.toggle('preview-open');
+    if (popen) {
+      frame.srcdoc = buildPreviewDoc(kind, code);
+      if (pbtn) pbtn.textContent = '收起预览';
+    } else {
+      frame.removeAttribute('srcdoc');
+      if (pbtn) pbtn.textContent = '预览网页';
+    }
+  } else if (act === 'refresh') {
+    if (kind && frame && card.classList.contains('preview-open')) {
+      frame.srcdoc = buildPreviewDoc(kind, code);
+    }
+  } else if (act === 'expand') {
+    var tall = card.classList.toggle('preview-tall');
+    actEl.textContent = tall ? '还原' : '放大';
   } else if (act === 'copy') {
     copyPlainText(code, actEl);
   } else if (act === 'download') {
