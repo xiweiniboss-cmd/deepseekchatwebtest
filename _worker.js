@@ -1075,6 +1075,9 @@ async function handleChat(request, env, ctx) {
       return { role, content: parts.length ? parts : [{ type: 'text', text: '(空)' }] };
     }
     return { role, content: String(m.content || '').slice(0, 20000) };
+  }).filter(function(m){
+    if (m.role === 'assistant' && typeof m.content === 'string' && !m.content.trim()) return false;
+    return true;
   });
   // 预设系统提示词（后台可配，所有对话生效）
   let sysPrompt = '';
@@ -1137,28 +1140,45 @@ async function handleChat(request, env, ctx) {
     const writer = tsOut.writable.getWriter();
     writer.closed.catch(function(){ clientGone = true; });
     const reader = r.body.getReader();
+    const enc = new TextEncoder();
     const pump = (async function(){
       try {
         while (true) {
           const rd = await reader.read();
           if (rd.done) break;
           if (!clientGone) {
-            // 背压：客户端读得慢就等一等，但最多等 15 秒；超时当作断线，继续把上游读完好记账
+            // 背压：客户端读得慢就等一等，最多等 60 秒；超时当作断线，继续把上游读完好记账
             let tm = null;
             const rdy = await Promise.race([
               writer.ready.then(function(){ return 1; }, function(){ return 0; }),
-              new Promise(function(res){ tm = setTimeout(function(){ res(2); }, 15000); }),
+              new Promise(function(res){ tm = setTimeout(function(){ res(2); }, 60000); }),
             ]);
             clearTimeout(tm);
             if (rdy !== 1) { clientGone = true; if (rdy === 2) writer.abort().catch(function(){}); }
-            if (!clientGone) writer.write(rd.value).catch(function(){ clientGone = true; });
+            if (!clientGone) {
+              let wtm = null;
+              const wok = await Promise.race([
+                writer.write(rd.value).then(function(){ return 1; }, function(){ return 0; }),
+                new Promise(function(res){ wtm = setTimeout(function(){ res(2); }, 60000); }),
+              ]);
+              clearTimeout(wtm);
+              if (wok !== 1) { clientGone = true; if (wok === 2) writer.abort().catch(function(){}); }
+            }
           }
           try { scan(dec.decode(rd.value, { stream: true })); } catch(e){}
         }
         try { scan(dec.decode() + '\n'); } catch(e){}
         if (!clientGone) await writer.close().catch(function(){});
       } catch(e){
-        try { await writer.abort(e); } catch(e2){}
+        if (!clientGone) {
+          try {
+            const errMsg = (e && e.message) ? String(e.message).slice(0, 200) : '上游连接中断';
+            await writer.write(enc.encode('data: ' + JSON.stringify({ error: { message: '流式传输中断：' + errMsg } }) + '\n\n'));
+            await writer.close();
+          } catch(e2){
+            try { await writer.abort(e); } catch(e3){}
+          }
+        }
       } finally {
         if (!usageDone) await bill('nousage');
       }

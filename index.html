@@ -1082,6 +1082,7 @@ async function doSend(){
     var reader = resp.body.getReader();
     var dec = new TextDecoder();
     var buf = '';
+    var sseError = '', finishReason = '', gotDone = false;
     usageToks = 0;
     tGen0 = Date.now();
     liveRateTimer = setInterval(updateLiveRate, 200);
@@ -1090,21 +1091,53 @@ async function doSend(){
       var ct = Number(j.usage.completion_tokens);
       if (isFinite(ct) && ct > 0) usageToks = ct;
     }
+    function appendRetryNote(msgText, showRetry){
+      var note = document.createElement('div');
+      note.style.cssText = 'margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(229,72,77,.12);border:1px solid rgba(229,72,77,.35);color:#ff8ba0;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap';
+      var sp = document.createElement('span');
+      sp.textContent = msgText;
+      note.appendChild(sp);
+      if (showRetry) {
+        var rb = document.createElement('button');
+        rb.type = 'button';
+        rb.className = 'act-btn';
+        rb.textContent = '🔄 重试';
+        rb.onclick = function(ev){
+          ev.stopPropagation();
+          if (sending) return;
+          aiDiv.remove();
+          doSend();
+        };
+        note.appendChild(rb);
+      }
+      aiDiv.appendChild(note);
+      pinMsgFooter(aiDiv);
+    }
     function parseSseLine(line){
       line = line.trim();
       if (!line || line.indexOf('data:') !== 0) return false;
       var payload = line.slice(5).trim();
-      if (payload === '[DONE]') return;
+      if (payload === '[DONE]') { gotDone = true; return; }
       try {
         var j = JSON.parse(payload);
+        if (j && j.error) {
+          sseError = (typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error))) || '上游返回错误';
+        }
         takeUsage(j);
-        var delta = (((j.choices||[])[0]||{}).delta) || {};
+        var ch = (j.choices || [])[0] || {};
+        if (ch.finish_reason) finishReason = String(ch.finish_reason);
+        var delta = ch.delta || {};
         if (delta.reasoning_content) {
           thinkText += delta.reasoning_content;
           if (!thinkDiv) {
             thinkDiv = document.createElement('div');
             thinkDiv.className = 'think';
-            thinkDiv.innerHTML = '<div class="think-head">💭 思考中…</div><div class="think-body"></div>';
+            thinkDiv.innerHTML = '<div class="think-head">💭 思考中… ▸ 点击展开</div><div class="think-body"></div>';
+            thinkDiv.onclick = function(){
+              var open = this.classList.toggle('open');
+              var hd = this.querySelector('.think-head');
+              if (hd && !this.classList.contains('done')) hd.textContent = open ? '💭 思考中… ▾ 点击收起' : '💭 思考中… ▸ 点击展开';
+            };
             aiDiv.appendChild(thinkDiv);
           }
           thinkDirty = true;
@@ -1135,39 +1168,104 @@ async function doSend(){
     stopLiveRate();
     flushReply();
     if (bodyDiv) bodyDiv.innerHTML = md(bodyText, { asFiles: true });
-    if (thinkDiv) {
-      thinkDiv.className = 'think done';
-      thinkDiv.innerHTML = '<div class="think-head">💭 思考过程 ▸ 点击展开</div><div class="think-body">' + escHtml(thinkText) + '</div>';
-      thinkDiv.onclick = function(){
-        var open = this.classList.toggle('open');
-        this.querySelector('.think-head').textContent = open ? '💭 思考过程 ▾ 点击收起' : '💭 思考过程 ▸ 点击展开';
-      };
-    }
     aiDiv.classList.remove('cursor');
-    var aiMsg = { role:'assistant', content: bodyText, t: Date.now() };
-    if (usageToks && genMs) { aiMsg.toks = usageToks; aiMsg.ms = genMs; setMsgSpeed(aiDiv, usageToks, genMs); }
-    messages.push(aiMsg);
-    attachActions(aiDiv, messages.length - 1);
-    pinMsgFooter(aiDiv);
+    if (!bodyText.trim()) {
+      var reason = sseError
+        ? sseError
+        : (finishReason === 'length'
+          ? '思考达到长度上限，未生成正文（可调低推理强度后重试）'
+          : (finishReason === 'content_filter'
+            ? '内容触发安全过滤，未生成回复'
+            : (!gotDone ? '思考中途连接断开，未收到正文回复' : '模型未返回正文内容')));
+      if (thinkDiv) {
+        thinkDiv.className = 'think done open';
+        thinkDiv.innerHTML = '<div class="think-head">💭 思考过程（已中断）▾ 点击收起</div><div class="think-body">' + escHtml(thinkText) + '</div>';
+        thinkDiv.onclick = function(){
+          var open = this.classList.toggle('open');
+          this.querySelector('.think-head').textContent = open ? '💭 思考过程（已中断）▾ 点击收起' : '💭 思考过程（已中断）▸ 点击展开';
+        };
+        appendRetryNote('⚠️ ' + reason, true);
+      } else {
+        aiDiv.remove();
+        showErr(reason);
+      }
+    } else {
+      if (thinkDiv) {
+        thinkDiv.className = 'think done';
+        thinkDiv.innerHTML = '<div class="think-head">💭 思考过程 ▸ 点击展开</div><div class="think-body">' + escHtml(thinkText) + '</div>';
+        thinkDiv.onclick = function(){
+          var open = this.classList.toggle('open');
+          this.querySelector('.think-head').textContent = open ? '💭 思考过程 ▾ 点击收起' : '💭 思考过程 ▸ 点击展开';
+        };
+      }
+      if (sseError) appendRetryNote('⚠️ 生成中途异常：' + sseError, false);
+      else if (finishReason === 'length') appendRetryNote('⚠️ 回复达到长度上限，内容可能未完整输出', false);
+      var aiMsg = { role:'assistant', content: bodyText, t: Date.now() };
+      if (usageToks && genMs) { aiMsg.toks = usageToks; aiMsg.ms = genMs; setMsgSpeed(aiDiv, usageToks, genMs); }
+      messages.push(aiMsg);
+      attachActions(aiDiv, messages.length - 1);
+      pinMsgFooter(aiDiv);
+    }
   } catch(e) {
     if (tGen0) genMs = Date.now() - tGen0;
     stopLiveRate();
     flushReply();
     aiDiv.classList.remove('cursor');
     if (e.name === 'AbortError') {
-      if (bodyText) {
+      if (bodyText && bodyText.trim()) {
         if (bodyDiv) bodyDiv.innerHTML = md(bodyText, { asFiles: true });
+        if (thinkDiv) {
+          thinkDiv.className = 'think done';
+          thinkDiv.innerHTML = '<div class="think-head">💭 思考过程 ▸ 点击展开</div><div class="think-body">' + escHtml(thinkText) + '</div>';
+          thinkDiv.onclick = function(){
+            var open = this.classList.toggle('open');
+            this.querySelector('.think-head').textContent = open ? '💭 思考过程 ▾ 点击收起' : '💭 思考过程 ▸ 点击展开';
+          };
+        }
         var stopMsg = { role:'assistant', content: bodyText, t: Date.now() };
         if (usageToks && genMs) { stopMsg.toks = usageToks; stopMsg.ms = genMs; setMsgSpeed(aiDiv, usageToks, genMs); }
         else if (genMs) updateLiveRate();
         messages.push(stopMsg);
         attachActions(aiDiv, messages.length - 1);
         pinMsgFooter(aiDiv);
+      } else if (thinkDiv) {
+        thinkDiv.className = 'think done';
+        thinkDiv.innerHTML = '<div class="think-head">💭 思考过程（已停止）▸ 点击展开</div><div class="think-body">' + escHtml(thinkText) + '</div>';
+        thinkDiv.onclick = function(){
+          var open = this.classList.toggle('open');
+          this.querySelector('.think-head').textContent = open ? '💭 思考过程（已停止）▾ 点击收起' : '💭 思考过程（已停止）▸ 点击展开';
+        };
+      } else {
+        aiDiv.remove();
       }
-      else aiDiv.remove();
     } else {
-      aiDiv.remove();
-      showErr(e.message || '请求失败');
+      if (bodyText && bodyText.trim()) {
+        if (bodyDiv) bodyDiv.innerHTML = md(bodyText, { asFiles: true });
+        var partMsg = { role:'assistant', content: bodyText, t: Date.now() };
+        messages.push(partMsg);
+        attachActions(aiDiv, messages.length - 1);
+        pinMsgFooter(aiDiv);
+        showErr('连接中断（已保留部分回复）：' + (e.message || '请求失败'));
+      } else if (thinkDiv) {
+        thinkDiv.className = 'think done open';
+        thinkDiv.innerHTML = '<div class="think-head">💭 思考过程（连接中断）▾ 点击收起</div><div class="think-body">' + escHtml(thinkText) + '</div>';
+        thinkDiv.onclick = function(){
+          var open = this.classList.toggle('open');
+          this.querySelector('.think-head').textContent = open ? '💭 思考过程（连接中断）▾ 点击收起' : '💭 思考过程（连接中断）▸ 点击展开';
+        };
+        var errNote = document.createElement('div');
+        errNote.style.cssText = 'margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(229,72,77,.12);border:1px solid rgba(229,72,77,.35);color:#ff8ba0;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap';
+        errNote.innerHTML = '<span>⚠️ 连接中断：' + escHtml(e.message || '请求失败') + '</span>';
+        var rb2 = document.createElement('button');
+        rb2.type = 'button'; rb2.className = 'act-btn'; rb2.textContent = '🔄 重试';
+        rb2.onclick = function(ev){ ev.stopPropagation(); if (sending) return; aiDiv.remove(); doSend(); };
+        errNote.appendChild(rb2);
+        aiDiv.appendChild(errNote);
+        pinMsgFooter(aiDiv);
+      } else {
+        aiDiv.remove();
+        showErr(e.message || '请求失败');
+      }
     }
   }
   sending = false;
