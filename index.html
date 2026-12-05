@@ -1044,7 +1044,7 @@ async function doSend(sendOpts){
     aiDiv.appendChild(wb);
   }
   var thinkDiv = null, bodyDiv = null;
-  var thinkText = '', bodyText = '';
+  var thinkText = '', bodyText = '', earlyAnswerThink = '';
   var renderFrame = null, thinkDirty = false, bodyDirty = false;
   var tGen0 = 0, liveRateTimer = null;
   function updateLiveRate(){
@@ -1057,14 +1057,24 @@ async function doSend(sendOpts){
   function stopLiveRate(){
     if (liveRateTimer) { clearInterval(liveRateTimer); liveRateTimer = null; }
   }
+  function updateThinkHead(){
+    if (!thinkDiv || thinkDiv.classList.contains('done')) return;
+    var open = thinkDiv.classList.contains('open');
+    var lbl = thinkDiv.querySelector('.think-label');
+    if (lbl) lbl.textContent = '💭 思考中…（' + thinkText.length + ' 字）' + (open ? '▾ 点击收起' : '▸ 点击展开');
+    var skipBtn = thinkDiv.querySelector('.think-skip');
+    if (skipBtn) skipBtn.style.display = (!bodyText && thinkText.length >= 1500) ? 'inline-block' : 'none';
+  }
   function renderReply(){
     renderFrame = null;
     if (thinkDirty) {
       thinkDiv.querySelector('.think-body').textContent = thinkText.slice(-2000);
+      updateThinkHead();
       thinkDirty = false;
     }
     if (bodyDirty) {
       bodyDiv.innerHTML = md(bodyText, { asFiles: true, streaming: true });
+      updateThinkHead();
       bodyDirty = false;
     }
     $('chat').scrollTop = $('chat').scrollHeight;
@@ -1175,11 +1185,19 @@ async function doSend(sendOpts){
           if (!thinkDiv) {
             thinkDiv = document.createElement('div');
             thinkDiv.className = 'think';
-            thinkDiv.innerHTML = '<div class="think-head">💭 思考中… ▸ 点击展开</div><div class="think-body"></div>';
+            thinkDiv.innerHTML = '<div class="think-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="think-label">💭 思考中… ▸ 点击展开</span><button type="button" class="act-btn think-skip" style="display:none;padding:2px 8px;font-size:11.5px">⚡ 直接作答</button></div><div class="think-body"></div>';
+            var sbtn = thinkDiv.querySelector('.think-skip');
+            if (sbtn) {
+              sbtn.onclick = function(ev){
+                ev.stopPropagation();
+                if (!sending || bodyText) return;
+                earlyAnswerThink = thinkText || ' ';
+                if (aborter) aborter.abort();
+              };
+            }
             thinkDiv.onclick = function(){
-              var open = this.classList.toggle('open');
-              var hd = this.querySelector('.think-head');
-              if (hd && !this.classList.contains('done')) hd.textContent = open ? '💭 思考中… ▾ 点击收起' : '💭 思考中… ▸ 点击展开';
+              this.classList.toggle('open');
+              updateThinkHead();
             };
             aiDiv.appendChild(thinkDiv);
           }
@@ -1258,7 +1276,9 @@ async function doSend(sendOpts){
     flushReply();
     aiDiv.classList.remove('cursor');
     if (e.name === 'AbortError') {
-      if (bodyText && bodyText.trim()) {
+      if (earlyAnswerThink) {
+        aiDiv.remove();
+      } else if (bodyText && bodyText.trim()) {
         if (bodyDiv) bodyDiv.innerHTML = md(bodyText, { asFiles: true });
         if (thinkDiv) {
           thinkDiv.className = 'think done';
@@ -1322,6 +1342,10 @@ async function doSend(sendOpts){
   if (chatTsHasKey) setChatTsVisible(false);
   chatTsResume = null;
   saveHistory();
+  if (earlyAnswerThink) {
+    var carriedThink = earlyAnswerThink;
+    setTimeout(function(){ doSend({ effortIdx: 0, resumeThink: carriedThink }); }, 0);
+  }
 }
 
 // ---------- 反馈 ----------

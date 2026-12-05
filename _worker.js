@@ -1105,7 +1105,16 @@ async function handleChat(request, env, ctx) {
     const maxTokens = thinking.type === 'disabled'
       ? 32768
       : (reasoningEffort === 'max' ? 262144 : (reasoningEffort === 'low' ? 65536 : 131072));
-    const dsBody = { model, messages: finalMessages, stream: true, stream_options: { include_usage: true }, thinking, max_tokens: maxTokens };
+    let sendMessages = finalMessages;
+    if (thinking.type === 'enabled') {
+      const thinkGuard = '思考过程请保持精炼高效，只需梳理核心思路与结构，切勿在思考中反复草拟或重写大段完整代码，确定方案后尽快结束思考并直接输出最终回答。';
+      if (sendMessages.length && sendMessages[0].role === 'system') {
+        sendMessages = [{ role: 'system', content: sendMessages[0].content + '\n\n' + thinkGuard }].concat(sendMessages.slice(1));
+      } else {
+        sendMessages = [{ role: 'system', content: thinkGuard }].concat(sendMessages);
+      }
+    }
+    const dsBody = { model, messages: sendMessages, stream: true, stream_options: { include_usage: true }, thinking, max_tokens: maxTokens };
     if (reasoningEffort) dsBody.reasoning_effort = reasoningEffort;
     let r = await fetch('https://api.deepseek.com/chat/completions', {
       method: 'POST',
