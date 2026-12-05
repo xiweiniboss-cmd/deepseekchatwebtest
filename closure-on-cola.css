@@ -323,6 +323,49 @@ html.cl-on-cola .msg.ai code {
   font-family: var(--cl-font-mono) !important;
   color: #d9fdf7;
 }
+html.cl-on-cola .code-file {
+  border: 1px solid var(--cl-px-line) !important;
+  border-radius: 7px !important;
+  corner-shape: bevel;
+  background: rgba(10, 12, 30, 0.92) !important;
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.35);
+}
+html.cl-on-cola .code-file-badge {
+  border-radius: 5px !important;
+  corner-shape: bevel;
+  background: rgba(53, 224, 208, 0.12) !important;
+  border: 1px solid rgba(53, 224, 208, 0.45) !important;
+  color: var(--cl-cyan) !important;
+  font-family: var(--cl-font-mono) !important;
+}
+html.cl-on-cola .code-file-name {
+  font-family: var(--cl-font);
+  color: #f6f0ff;
+}
+html.cl-on-cola .code-file-meta {
+  color: #9e91ba;
+}
+html.cl-on-cola .cf-btn {
+  border: 1px solid var(--cl-px-line) !important;
+  border-radius: 5px !important;
+  corner-shape: bevel;
+  background: rgba(22, 24, 52, 0.85) !important;
+  color: #d5c6f2 !important;
+  font-family: var(--cl-font) !important;
+}
+html.cl-on-cola .cf-btn.cf-dl {
+  border: 1px solid rgba(53, 224, 208, 0.55) !important;
+  background: linear-gradient(180deg, #3b2f7a, #241c52) !important;
+  color: #d9fdf7 !important;
+  box-shadow: 0 0 10px rgba(126, 14, 228, 0.25);
+}
+html.cl-on-cola .code-file-body {
+  border-top: 1px solid rgba(126, 14, 228, 0.35) !important;
+}
+html.cl-on-cola .code-file-body pre {
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
 html.cl-on-cola .msg .think {
   border-left: 2px solid var(--cl-cyan);
   color: #8fe9f0;
