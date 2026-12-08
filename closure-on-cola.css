@@ -503,7 +503,8 @@ html.cl-on-cola #webBox {
   box-shadow: none !important;
 }
 html.cl-on-cola #thinkBox,
-html.cl-on-cola #thinkBox.open {
+html.cl-on-cola #thinkBox.open,
+html.cl-on-cola #siteLoadPanel {
   border: 1px solid var(--cl-px-line) !important;
   border-radius: 8px !important;
   corner-shape: bevel;
@@ -553,16 +554,6 @@ html.cl-on-cola .switch .knob,
 html.cl-on-cola #webBox .switch .knob {
   border-radius: 1px !important;
   background: #e6dcff !important;
-}
-
-html.cl-on-cola #fbBtn {
-  border: 1px solid var(--cl-px-line) !important;
-  border-radius: 6px !important;
-  corner-shape: bevel;
-  background: rgba(22, 24, 52, 0.85) !important;
-  color: #cbbbe8 !important;
-  box-shadow: none !important;
-  opacity: 0.8;
 }
 
 /* ---------- 历史 ---------- */
@@ -622,8 +613,7 @@ html.cl-on-cola #loginWrap {
 }
 html.cl-on-cola #loginBox,
 html.cl-on-cola #noticeWrap .card,
-html.cl-on-cola #userModal .card,
-html.cl-on-cola #fbWrap .sheet {
+html.cl-on-cola #userModal .card {
   border: 2px solid var(--cl-px-line) !important;
   border-radius: 10px !important;
   corner-shape: bevel;
@@ -637,9 +627,7 @@ html.cl-on-cola #loginBox h2 {
   color: #f6f0ff;
   text-shadow: 0 0 12px rgba(126, 14, 228, 0.4);
 }
-html.cl-on-cola #loginBox input,
-html.cl-on-cola #fbText,
-html.cl-on-cola #fbContact {
+html.cl-on-cola #loginBox input {
   background: rgba(10, 12, 28, 0.95) !important;
   border: 1px solid var(--cl-px-line) !important;
   border-radius: 6px !important;
@@ -650,7 +638,6 @@ html.cl-on-cola #fbContact {
 }
 html.cl-on-cola .lbtn,
 html.cl-on-cola .btn-ok,
-html.cl-on-cola .btn-send,
 html.cl-on-cola .btn-out {
   border: 1px solid var(--cl-px-line) !important;
   border-radius: 6px !important;
@@ -664,7 +651,6 @@ html.cl-on-cola .l-reg {
 }
 html.cl-on-cola .l-login,
 html.cl-on-cola .btn-ok,
-html.cl-on-cola .btn-send,
 html.cl-on-cola .btn-out {
   border: 2px solid var(--cl-px-line) !important;
   background:
@@ -679,8 +665,7 @@ html.cl-on-cola .act-btn {
   background: transparent !important;
 }
 html.cl-on-cola #noticeWrap .backdrop,
-html.cl-on-cola #userModal .backdrop,
-html.cl-on-cola #fbWrap .backdrop {
+html.cl-on-cola #userModal .backdrop {
   background: rgba(6, 7, 15, 0.72) !important;
 }
 html.cl-on-cola .hist-item .del {
