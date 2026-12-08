@@ -233,6 +233,7 @@ async function runPetHarness({ safariSprite = false } = {}) {
     Response,
     Request,
     Headers,
+    Event,
     Blob,
     Math,
     Date,
@@ -290,6 +291,7 @@ async function runPetHarness({ safariSprite = false } = {}) {
     listeners.get(type).push(fn);
   };
   sandbox.window.removeEventListener = () => {};
+  sandbox.window.dispatchEvent = e => { for (const fn of listeners.get(e.type) || []) fn(e); };
 
   vm.runInNewContext(code, sandbox);
   const settleAsync = async () => {
@@ -409,4 +411,23 @@ test('Safari/iOS WebP 图集桌宠：预热后点击与回待机均复用已解�
   emit('pointerup', { target: firstShape, clientX: posBefore.x + 60, clientY: posBefore.y + 60 });
   assert.notEqual(api.animation, firstClip);
   assert.equal(getDecodeCalls(), decodesAfterPrewarm, '连续点击不应重新解码 WebP 图集');
+});
+
+test('桌宠只在第三次完整轻点时邀请反馈，取消、拖动和点空白均中断连击', async () => {
+  const { document, listeners } = await runPetHarness();
+  const shape = document.getElementById('dsh-closure-pet-hit').children[0].children[0];
+  let invites = 0;
+  listeners.set('cola-pet-feedback', [() => invites++]);
+  function pointer(type, target = shape, x = 50) {
+    const event = { type, target, pointerId:1, button:0, clientX:x, clientY:50, stopImmediatePropagation() {} };
+    for (const fn of listeners.get(type) || []) fn(event);
+  }
+  function tap() { pointer('pointerdown'); pointer('pointerup'); }
+  tap(); tap(); pointer('pointerdown', document.body);
+  tap(); tap(); pointer('pointerdown'); pointer('pointercancel');
+  tap(); tap(); pointer('pointerdown'); pointer('pointermove', shape, 90); pointer('pointerup', shape, 90);
+  tap(); tap();
+  assert.equal(invites, 0);
+  tap();
+  assert.equal(invites, 1);
 });
