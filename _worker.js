@@ -969,7 +969,94 @@ function resolveModelEffort(body) {
 }
 // MODEL_EFFORT_END
 
+const CHAT_ONLINE_MS = 90000;
+const CHAT_TASK_LEASE_MS = 120000;
+const CHAT_ACCOUNT_CACHE_MS = 5 * 60 * 1000;
+const chatLoadReady = new WeakSet();
+
+async function chatLoadDb(db) {
+  if (!chatLoadReady.has(db)) {
+    await db.batch([
+      db.prepare(`CREATE TABLE IF NOT EXISTS chat_load (
+        kind TEXT NOT NULL, id TEXT NOT NULL, username TEXT NOT NULL,
+        expires_at INTEGER NOT NULL, PRIMARY KEY (kind, id)
+      )`),
+      db.prepare('CREATE INDEX IF NOT EXISTS chat_load_expiry ON chat_load (expires_at)'),
+      db.prepare(`CREATE TABLE IF NOT EXISTS chat_account_count (
+        id INTEGER PRIMARY KEY, total INTEGER NOT NULL, sampled_at INTEGER NOT NULL
+      )`),
+    ]);
+    chatLoadReady.add(db);
+  }
+  return db;
+}
+
+async function registeredChatUsers(db, kv, snapshot, now) {
+  if (snapshot && snapshot.sampled_at > now - CHAT_ACCOUNT_CACHE_MS) return snapshot.total;
+  let total = 0;
+  let cursor;
+  do {
+    const page = await kv.list({ prefix: 'user_', cursor });
+    total += page.keys.length;
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  await db.prepare(`INSERT INTO chat_account_count (id, total, sampled_at) VALUES (1, ?, ?)
+    ON CONFLICT (id) DO UPDATE SET total = excluded.total, sampled_at = excluded.sampled_at
+    WHERE excluded.sampled_at >= chat_account_count.sampled_at`).bind(total, now).run();
+  return total;
+}
+
+async function handleChatLoad(request, env) {
+  let response;
+  try {
+    const username = await getUserByToken(request, env);
+    if (!username) {
+      response = json({ ok: false, error: '请先登录' }, 401);
+    } else if (env.DB) {
+      const db = await chatLoadDb(env.DB);
+      const now = Date.now();
+      const [, , counts, accounts] = await db.batch([
+        db.prepare(`INSERT INTO chat_load (kind, id, username, expires_at) VALUES ('online', ?, ?, ?)
+          ON CONFLICT (kind, id) DO UPDATE SET expires_at = excluded.expires_at
+          WHERE chat_load.expires_at <= excluded.expires_at - 40000`).bind(username, username, now + CHAT_ONLINE_MS),
+        db.prepare('DELETE FROM chat_load WHERE expires_at <= ?').bind(now),
+        db.prepare(`SELECT
+          COUNT(CASE WHEN kind = 'online' THEN 1 END) AS online,
+          COUNT(DISTINCT CASE WHEN kind = 'task' THEN username END) AS working
+          FROM chat_load WHERE expires_at > ?`).bind(now),
+        db.prepare('SELECT total, sampled_at FROM chat_account_count WHERE id = 1'),
+      ]);
+      const registered = await registeredChatUsers(db, env.FEEDBACK_KV, accounts.results[0], now);
+      response = json({ ok: true, registered, ...counts.results[0] });
+    }
+  } catch (e) {
+    // 统计存储故障时返回不可用，避免把失败显示成 0 人。
+  }
+  if (!response) response = json({ ok: false, error: '统计暂不可用' }, 503);
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
+}
+
+function trackChatTask(binding, username) {
+  const id = crypto.randomUUID();
+  const db = chatLoadDb(binding);
+  const renew = async function() {
+    await (await db).prepare(`INSERT INTO chat_load (kind, id, username, expires_at) VALUES ('task', ?, ?, ?)
+      ON CONFLICT (kind, id) DO UPDATE SET expires_at = excluded.expires_at`)
+      .bind(id, username, Date.now() + CHAT_TASK_LEASE_MS).run();
+  };
+  let write = renew().catch(function(){});
+  const timer = setInterval(function() { write = write.then(renew).catch(function(){}); }, 30000);
+  return function finish() {
+    clearInterval(timer);
+    return write.then(async function() {
+      await (await db).prepare("DELETE FROM chat_load WHERE kind = 'task' AND id = ?").bind(id).run();
+    }).catch(function(){});
+  };
+}
+
 async function handleChat(request, env, ctx) {
+ let finishTask, streamOwnsTask = false;
  try {
   const bl = await isBlacklisted(request, env);
   if (bl) return json({ ok: false, error: blackMsg(bl) }, 403);
@@ -1034,6 +1121,7 @@ async function handleChat(request, env, ctx) {
     }
     if (brakeHasSensitive(lastText)) return json({ ok: false, error: '消息包含敏感词，请修改后重试' }, 400);
   }
+  if (env.DB) finishTask = trackChatTask(env.DB, username);
   // 联网搜索：用 DeepSeek 官方搜索搜最新信息，注入到最后一条用户消息（与对话共用 DEEPSEEK_API_KEY）
   if (body.websearch === true) {
     let q = '';
@@ -1203,9 +1291,11 @@ async function handleChat(request, env, ctx) {
           }
         }
       } finally {
+        if (finishTask) await finishTask();
         if (!usageDone) await bill('nousage');
       }
     })();
+    streamOwnsTask = true;
     if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(pump);
     const piped = tsOut.readable;
     return new Response(piped, {
@@ -1222,6 +1312,12 @@ async function handleChat(request, env, ctx) {
   }
  } catch (e) {
    return json({ ok: false, error: '服务器内部错误: ' + (e && e.message || '未知') }, 500);
+ } finally {
+   if (finishTask && !streamOwnsTask) {
+     const cleanup = finishTask();
+     if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(cleanup);
+     else await cleanup;
+   }
  }
 }
 
@@ -2594,6 +2690,7 @@ export default {
 async function routeRequest(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === '/api/chat' && request.method === 'POST') return handleChat(request, env, ctx);
+    if (url.pathname === '/api/chat-load' && request.method === 'POST') return handleChatLoad(request, env);
     if (url.pathname === '/api/auth' && request.method === 'POST') return handleAuth(request, env);
     if (url.pathname === '/api/convs' && request.method === 'GET') return handleConvsList(request, env);
     if (url.pathname === '/api/conv' && request.method === 'GET') return handleConvGet(request, env);

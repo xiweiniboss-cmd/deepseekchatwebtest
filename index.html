@@ -53,6 +53,13 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 .switch.on{ background:#4a9eff; }
 .switch .knob{ position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; transition:left .2s; }
 .switch.on .knob{ left:23px; }
+#siteLoad{ max-width:760px; margin:0 auto 8px; padding:6px 10px; display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; border:1px solid #2c2c36; border-radius:10px; background:#1a1a21; color:var(--muted); font-size:12px; }
+#siteLoad[hidden]{ display:none; }
+#siteLoad strong{ color:var(--text); font-weight:600; font-variant-numeric:tabular-nums; }
+#siteLoad .load-title{ color:var(--text); font-weight:600; }
+#siteLoad .load-title::before{ content:''; display:inline-block; width:6px; height:6px; border-radius:50%; margin:0 6px 2px 0; background:currentColor; opacity:.4; }
+#siteLoad[data-state="live"] .load-title::before{ background:#63d7a4; opacity:1; }
+#siteLoad span{ white-space:nowrap; }
 #inputWrap{ max-width:760px; margin:0 auto; display:flex; gap:8px; align-items:flex-end; }
 #input{ flex:1; background:#1a1a21; border:1px solid #2c2c36; border-radius:14px; color:var(--text); font-size:16px; padding:12px 14px; outline:none; resize:none; max-height:120px; font-family:inherit; }
 #input:focus{ border-color:var(--acc); }
@@ -334,6 +341,13 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
     </div>
     </div>
     <div id="webBox"><span class="webLabel">联网搜索</span><span id="webSwitch" class="switch"><span class="knob"></span></span></div>
+  </div>
+  <div id="siteLoad" role="group" aria-labelledby="siteLoadTitle" hidden>
+    <span id="siteLoadTitle" class="load-title">实时负载</span>
+    <span title="站点现有注册账号">注册 <strong id="loadRegistered">—</strong></span>
+    <span title="最近 90 秒上报过心跳的账号">在线 <strong id="loadOnline">—</strong></span>
+    <span title="正在搜索或生成回复的账号，同一账号只算一次">执行中 <strong id="loadWorking">—</strong></span>
+    <span id="siteLoadStatus" role="status"></span>
   </div>
   <div id="inputWrap">
     <button type="button" id="imgBtn" title="上传图片（仅 Flash 可看图）" aria-label="上传图片"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -1485,6 +1499,47 @@ var authToken = null, authUser = null;
 try { authToken = localStorage.getItem('ds_token'); authUser = localStorage.getItem('ds_user'); } catch(e){}
 function getDeviceId(){ try { var d = localStorage.getItem('ds_dev'); if(!d){ d = 'd'+Date.now().toString(36)+Math.random().toString(36).slice(2,9); localStorage.setItem('ds_dev', d); } return d; } catch(e){ return ''; } }
 function authHeaders(){ return { 'Content-Type':'application/json', 'Authorization':'Bearer ' + (authToken||''), 'X-Device-Id': getDeviceId() }; }
+var siteLoadTimer = null, siteLoadRequest = null;
+function renderSiteLoad(data, status){
+  $('siteLoad').dataset.state = data ? 'live' : 'idle';
+  $('loadRegistered').textContent = data ? data.registered.toLocaleString() : '—';
+  $('loadOnline').textContent = data ? data.online.toLocaleString() : '—';
+  $('loadWorking').textContent = data ? data.working.toLocaleString() : '—';
+  if ($('siteLoadStatus').textContent !== status) $('siteLoadStatus').textContent = status;
+}
+async function pollSiteLoad(){
+  var request = new AbortController();
+  siteLoadRequest = request;
+  var timeout = setTimeout(function(){ request.abort(); }, 8000);
+  var retry = true;
+  try {
+    var response = await fetch('/api/chat-load', { method:'POST', headers:authHeaders(), signal:request.signal });
+    retry = response.status !== 401;
+    if (!response.ok) throw new Error('统计请求失败');
+    var data = await response.json();
+    if (!data.ok || ![data.registered, data.online, data.working].every(Number.isFinite)) throw new Error('统计数据无效');
+    if (siteLoadRequest === request) renderSiteLoad(data, '');
+  } catch(e) {
+    if (siteLoadRequest === request) renderSiteLoad(null, retry ? '暂不可用' : '请重新登录');
+  } finally {
+    clearTimeout(timeout);
+    if (siteLoadRequest === request) {
+      siteLoadRequest = null;
+      if (retry) siteLoadTimer = setTimeout(pollSiteLoad, 12000);
+    }
+  }
+}
+function syncSiteLoad(){
+  clearTimeout(siteLoadTimer);
+  if (siteLoadRequest) siteLoadRequest.abort();
+  siteLoadRequest = null;
+  $('siteLoad').hidden = !authToken;
+  if (authToken && !document.hidden) {
+    renderSiteLoad(null, '更新中…');
+    pollSiteLoad();
+  }
+}
+document.addEventListener('visibilitychange', syncSiteLoad);
 function showLogin(){ var w=document.getElementById('loginWrap'); if(w) w.classList.remove('hide'); ; ensureLoginTs(); }
 function hideLogin(){ var w=document.getElementById('loginWrap'); if(w) w.classList.add('hide'); }
 function loginErr(m){ var e=document.getElementById('loginErr'); if(e){ e.textContent=m; e.style.display='block'; } }
@@ -1508,6 +1563,7 @@ async function doAuth(action){
     try{ localStorage.setItem('ds_token',authToken); localStorage.setItem('ds_user',authUser); }catch(e2){}
     hideLogin();
     var b=document.getElementById('userBadge'); if(b) b.textContent='👤 '+authUser;
+    syncSiteLoad();
     loadHistory();
   }catch(err){ loginErr('网络错误: '+(err&&err.message||'')); var e2=document.getElementById('loginErr'); if(e2) e2.style.color='#ff8ba0'; }
 }
@@ -1519,6 +1575,7 @@ function closeUserModal(){ var m=document.getElementById('userModal'); if(m) m.c
 function doLogout(){
   closeUserModal();
   authToken=null; authUser=null;
+  syncSiteLoad();
   try{ localStorage.removeItem('ds_token'); localStorage.removeItem('ds_user'); }catch(e){}
   messages=[]; document.getElementById('chat').innerHTML='';
   refreshDialogRate();
@@ -1729,6 +1786,7 @@ function openNotice(){ var w = document.getElementById('noticeWrap'); if (w) w.c
 ensureChatTs();
 if(authToken&&authUser){ hideLogin(); var _b=document.getElementById('userBadge'); if(_b) _b.textContent='👤 '+authUser; loadHistory(); }
 else{ showLogin(); }
+syncSiteLoad();
 </script>
 
 <script>
