@@ -398,6 +398,11 @@ html.cl-on-cola .msg .mtime {
   color: #8a7ea3;
   opacity: 0.9;
 }
+html.cl-on-cola .musage {
+  border-color: var(--cl-px-line);
+  border-radius: 6px;
+  corner-shape: bevel;
+}
 html.cl-on-cola .msg .mspeed {
   color: var(--cl-cyan);
   font-family: var(--cl-font-mono) !important;
