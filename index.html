@@ -65,26 +65,6 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 .act-btn:active{ background:#2a2a34; }
 .hint{ text-align:center; color:var(--muted); font-size:12px; padding:20px; line-height:2; }
 .err{ align-self:center; background:rgba(229,72,77,.12); border:1px solid rgba(229,72,77,.4); color:#ff8ba0; font-size:13px; border-radius:12px; padding:10px 16px; max-width:88%; }
-#fbBtn{ position:fixed; top:64px; right:14px; width:52px; height:52px;
-        border-radius:50%; border:none; font-size:24px; background:var(--acc);
-        box-shadow:0 4px 14px rgba(77,107,254,.45); cursor:pointer; z-index:60;
-        touch-action:none; user-select:none; -webkit-user-select:none; }
-#fbWrap{ display:none; position:fixed; inset:0; z-index:70; }
-#fbWrap.show{ display:block; }
-#fbWrap .backdrop{ position:absolute; inset:0; background:rgba(0,0,0,.65); }
-#fbWrap .sheet{ position:absolute; left:0; right:0; bottom:0; background:var(--card); border:1px solid #2c2c36;
-                border-bottom:none; border-radius:18px 18px 0 0; padding:18px 18px calc(20px + env(safe-area-inset-bottom));
-                max-width:520px; margin:0 auto; max-height:88vh; overflow-y:auto; }
-#fbWrap .sheet h3{ font-size:17px; margin:0 0 6px; }
-#fbWrap .sheet p{ font-size:13px; color:var(--muted); line-height:1.7; margin:0 0 12px; }
-#fbWrap textarea{ width:100%; min-height:90px; background:#101016; border:1px solid #2c2c36; border-radius:12px;
-                  color:var(--text); font-size:16px; padding:12px; outline:none; resize:vertical; font-family:inherit; }
-#fbWrap input[type=text]{ width:100%; background:#101016; border:1px solid #2c2c36; border-radius:12px;
-                          color:var(--text); font-size:16px; padding:12px; outline:none; margin-top:10px; }
-#fbWrap .row{ display:flex; gap:10px; margin-top:14px; }
-#fbWrap .btn-ghost{ flex:1; background:#2a2a34; border:none; border-radius:12px; font-size:15px; padding:13px 0; color:var(--text); cursor:pointer; }
-#fbWrap .btn-send{ flex:1; background:var(--acc); border:none; border-radius:12px; font-size:15px; padding:13px 0; color:#fff; cursor:pointer; font-weight:600; }
-#fbErr{ display:none; color:#ff8ba0; font-size:13px; margin-top:10px; }
 #fbToast{ display:none; position:fixed; left:50%; bottom:100px; transform:translateX(-50%); background:rgba(0,0,0,.85); color:#fff; font-size:13px; padding:10px 18px; border-radius:20px; z-index:99; }
 #noticeWrap{ display:none; position:fixed; inset:0; z-index:120; align-items:center; justify-content:center; padding:24px; }
 #noticeWrap.show{ display:flex; }
@@ -153,7 +133,6 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 #chat{ padding-top:14px; }
 .msg{ box-shadow:0 4px 14px rgba(0,0,0,.18); }
 .msg.ai{ border:1px solid rgba(255,255,255,.05); }
-#fbBtn{ top:auto; bottom:calc(210px + env(safe-area-inset-bottom)); right:12px; width:44px; height:44px; font-size:20px; opacity:.88; box-shadow:0 6px 16px rgba(77,107,254,.4); }
 #inputBar{ padding:8px 12px calc(10px + env(safe-area-inset-bottom)); background:rgba(15,15,19,.85); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); border-top:1px solid rgba(255,255,255,.06); }
 #toolRow{ gap:8px; margin-bottom:8px; align-items:center; }
 #thinkBox{ padding:6px 12px 4px; border-radius:12px; background:rgba(255,255,255,.05); border-color:rgba(255,255,255,.08); }
@@ -167,14 +146,29 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 #effortTicks{ font-size:10.5px; }
 /* ===== 推理等级 V3：底部小按钮 + 弹出卡片（仿 ChatGPT），粗胶囊滑条，梁圣蓝紫流动（纯 CSS） ===== */
 #toolRow{ position:relative; justify-content:flex-start; align-items:center; flex-wrap:wrap; gap:8px; }
-#inputBar{ position:relative; z-index:61; } /* 让弹出卡片盖在右下角反馈按钮之上 */
+#inputBar{ position:relative; z-index:61; }
 .ds-chip{ height:34px; display:inline-flex; align-items:center; gap:6px; padding:0 12px; border-radius:999px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.09); color:var(--muted); font-size:13px; font-family:inherit; white-space:nowrap; cursor:pointer; transition:background .15s, border-color .15s, color .15s; }
 .ds-chip:hover{ background:rgba(255,255,255,.09); }
-#siteLoad{ max-width:760px; margin:0 auto 8px; color:var(--muted); font-size:13px; line-height:1.4; }
-#siteLoadMetrics{ display:flex; flex-wrap:wrap; gap:4px 16px; margin:0; }
-#siteLoadMetrics > div{ display:flex; align-items:baseline; gap:6px; }
-#siteLoadMetrics dd{ margin:0; color:var(--text); font-weight:600; font-variant-numeric:tabular-nums; }
-#siteLoadStatus:not(:empty){ display:block; margin-top:4px; }
+#siteLoad{ --load-focus:var(--cl-cyan, #8fa2ff); margin-inline-start:auto; }
+#siteLoadToggle{ min-width:44px; height:44px; gap:8px; padding-inline:12px; color:var(--text); }
+#siteLoadToggle svg{ flex:none; color:var(--load-focus); }
+#siteLoadToggle[aria-expanded="true"], #siteLoadToggle:active{ background:var(--user); }
+#siteLoadToggle:focus-visible{ outline:2px solid var(--load-focus); outline-offset:2px; }
+#siteLoadPanel{ position:absolute; inset-inline-end:0; bottom:calc(100% + 8px); width:min(100%, 360px); z-index:55; padding:16px; border:1px solid var(--user); border-radius:16px; background:var(--card); box-shadow:0 12px 32px rgba(0,0,0,.36); }
+#siteLoadPanel:not([hidden]){ animation:site-load-open .16s ease-out; }
+.site-load-heading{ display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px 8px; padding-bottom:12px; border-bottom:1px solid var(--user); }
+#siteLoadTitle{ margin:0; font-size:16px; font-weight:600; }
+#siteLoadStatus{ color:var(--muted); font-size:13px; }
+.site-load-metrics{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:12px 0 0; }
+.site-load-metrics > div + div{ border-inline-start:1px solid var(--user); padding-inline-start:12px; }
+.site-load-metrics dt{ color:var(--muted); font-size:13px; }
+.site-load-metrics dd{ margin:4px 0 0; color:var(--text); font-size:clamp(20px, 6vw, 28px); line-height:1.1; font-weight:650; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+/* 查看负载时把桌宠放到输入区下层，以免遮住数字。 */
+body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-sticker{ z-index:60 !important; }
+@keyframes site-load-open{ from{ transform:translateY(4px); opacity:0; } to{ transform:none; opacity:1; } }
+@media (max-width:420px){ #siteLoadToggle{ padding-inline:8px; justify-content:center; } #siteLoadToggle svg{ display:none; } }
+@media (max-width:375px){ #toolRow #webBox{ gap:4px; padding-inline-start:6px; } }
+@media (prefers-reduced-motion:reduce){ #siteLoadPanel:not([hidden]){ animation:none; } #siteLoadToggle{ transition:none; } }
 #effortWrap{ flex:none; }
 #effortBtn svg{ flex:none; }
 #effortBtn .ds-chev{ opacity:.6; transition:transform .2s; }
@@ -300,7 +294,7 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
     lastT = now; lastX = x; lastY = y;
     if (!close) return;
     var el = e.target;
-    if (el && el.closest && el.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (el && el.closest && el.closest('input, textarea, select, [contenteditable="true"], #siteLoadToggle')) return;
     e.preventDefault();
   }, { passive: false, capture: true });
 })();
@@ -339,15 +333,24 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
     </div>
     </div>
     <div id="webBox"><span class="webLabel">联网搜索</span><span id="webSwitch" class="switch"><span class="knob"></span></span></div>
+    <div id="siteLoad" hidden>
+      <button id="siteLoadToggle" class="ds-chip" type="button" aria-label="实时负载" aria-expanded="false" aria-controls="siteLoadPanel">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-7 4 14 3-7h5"/></svg>
+        <span>负载</span>
+      </button>
+      <section id="siteLoadPanel" aria-labelledby="siteLoadTitle" hidden>
+        <div class="site-load-heading">
+          <h2 id="siteLoadTitle">实时负载</h2>
+          <span id="siteLoadStatus" role="status"></span>
+        </div>
+        <dl class="site-load-metrics">
+          <div><dt>注册账号</dt><dd id="loadRegistered">—</dd></div>
+          <div title="最近 90 秒上报过心跳的账号"><dt>在线用户</dt><dd id="loadOnline">—</dd></div>
+          <div title="正在搜索或生成回复的账号，同一账号只算一次"><dt>执行中</dt><dd id="loadWorking">—</dd></div>
+        </dl>
+      </section>
+    </div>
   </div>
-  <section id="siteLoad" aria-label="站点负载" hidden>
-    <dl id="siteLoadMetrics">
-      <div><dt>注册</dt><dd id="loadRegistered">—</dd></div>
-      <div title="最近 90 秒上报过心跳的账号"><dt>在线</dt><dd id="loadOnline">—</dd></div>
-      <div title="正在搜索或生成回复的账号，同一账号只算一次"><dt>执行中</dt><dd id="loadWorking">—</dd></div>
-    </dl>
-    <span id="siteLoadStatus" role="status"></span>
-  </section>
   <div id="inputWrap">
     <button type="button" id="imgBtn" title="上传图片（仅 Flash 可看图）" aria-label="上传图片"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M12 5v14M5 12h14"/></svg></button>
     <textarea id="input" rows="1" placeholder="输入消息…"></textarea>
@@ -386,23 +389,6 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
   </div>
 </div>
 
-<button id="fbBtn">💬</button>
-<div id="fbWrap">
-  <div class="backdrop"></div>
-  <div class="sheet">
-    <h3>💬 问题反馈</h3>
-    <p>遇到 bug 或有建议？告诉我吧，可附图（最多3张，20MB内）</p>
-    <textarea id="fbText" placeholder="描述你遇到的问题…"></textarea>
-    <input type="text" id="fbContact" placeholder="联系方式（选填）">
-    <input type="file" id="fbFiles" accept="image/*,video/*" multiple style="margin-top:10px;font-size:13px;color:var(--muted)">
-    <div id="fbTs" style="margin-top:12px"></div>
-    <div id="fbErr"></div>
-    <div class="row">
-      <button class="btn-ghost" id="fbCancel">取消</button>
-      <button class="btn-send" id="fbSend">提交反馈</button>
-    </div>
-  </div>
-</div>
 <div id="fbToast"></div>
 
   </div>
@@ -1361,68 +1347,7 @@ async function doSend(sendOpts){
   }
 }
 
-// ---------- 反馈 ----------
-var fbTsId = null;
 function fbToast(m){ var t=$('fbToast'); t.textContent=m; t.style.display='block'; clearTimeout(t._t); t._t=setTimeout(function(){t.style.display='none'},2200); }
-function fbShowErr(m){ var e=$('fbErr'); e.textContent=m; e.style.display='block'; }
-// 反馈按钮可拖动（松手后记住位置）
-var fbDragMoved = false;
-(function(){
-  var btn = $('fbBtn');
-  try {
-    var p = JSON.parse(localStorage.getItem('ds_fbPos') || 'null');
-    if (p && typeof p.top === 'number' && typeof p.left === 'number') {
-      btn.style.top = p.top + 'px'; btn.style.left = p.left + 'px';
-      btn.style.right = 'auto'; btn.style.bottom = 'auto';
-    }
-  } catch(e){}
-  var sx, sy, ox, oy, dragging = false;
-  btn.addEventListener('pointerdown', function(e){
-    sx = e.clientX; sy = e.clientY;
-    var r = btn.getBoundingClientRect(); ox = r.left; oy = r.top;
-    dragging = false;
-    try { btn.setPointerCapture(e.pointerId); } catch(e2){}
-  });
-  btn.addEventListener('pointermove', function(e){
-    if (sx === undefined) return;
-    var dx = e.clientX - sx, dy = e.clientY - sy;
-    if (!dragging && Math.abs(dx) + Math.abs(dy) > 10) dragging = true;
-    if (!dragging) return;
-    var nl = Math.min(Math.max(0, ox + dx), window.innerWidth - btn.offsetWidth);
-    var nt = Math.min(Math.max(0, oy + dy), window.innerHeight - btn.offsetHeight);
-    btn.style.left = nl + 'px'; btn.style.top = nt + 'px';
-    btn.style.right = 'auto'; btn.style.bottom = 'auto';
-  });
-  function endDrag(){
-    if (dragging) {
-      fbDragMoved = true;
-      var r = btn.getBoundingClientRect();
-      try { localStorage.setItem('ds_fbPos', JSON.stringify({top: Math.round(r.top), left: Math.round(r.left)})); } catch(e){}
-    }
-    sx = undefined; dragging = false;
-  }
-  btn.addEventListener('pointerup', endDrag);
-  btn.addEventListener('pointercancel', function(){ sx = undefined; dragging = false; });
-})();
-$('fbBtn').onclick = function(){
-  if (fbDragMoved) { fbDragMoved = false; return; }
-  $('fbWrap').classList.add('show');
-  $('fbErr').style.display='none';
-  // 加载 Turnstile
-  if (!window.turnstile) {
-    var sc = document.createElement('script');
-    sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
-    sc.onload = renderFbTs;
-    document.head.appendChild(sc);
-  } else renderFbTs();
-};
-function renderFbTs(){
-  fetch('/api/turnstile-key').then(function(r){return r.json()}).then(function(j){
-    if (j.siteKey && $('fbTs').children.length === 0) {
-      fbTsId = turnstile.render('#fbTs', { sitekey: j.siteKey, theme: 'dark' });
-    }
-  }).catch(function(){});
-}
 var chatTsId = null;
 var chatTsHasKey = false;
 var chatTsResume = null;
@@ -1465,40 +1390,33 @@ function ensureChatTs(){
     document.head.appendChild(sc);
   } else renderChatTs();
 }
-$('fbCancel').onclick = function(){ $('fbWrap').classList.remove('show'); };
-document.querySelector('#fbWrap .backdrop').onclick = function(){ $('fbWrap').classList.remove('show'); };
-$('fbSend').onclick = async function(){
-  var text = $('fbText').value.trim();
-  if (!text) { fbShowErr('请填写反馈内容'); return; }
-  var btn = $('fbSend'); btn.disabled = true; btn.textContent = '提交中…';
-  $('fbErr').style.display = 'none';
-  try {
-    var fd = new FormData();
-    fd.append('text', text);
-    fd.append('contact', $('fbContact').value.trim());
-    var tsToken = '';
-    try { tsToken = turnstile.getResponse(fbTsId); } catch(e){}
-    fd.append('turnstile', tsToken);
-    var files = $('fbFiles').files;
-    for (var i=0; i<Math.min(files.length,3); i++) fd.append('files', files[i]);
-    var r = await fetch('/api/feedback', { method:'POST', body: fd });
-    var j = await r.json();
-    if (j.ok) {
-      $('fbWrap').classList.remove('show');
-      $('fbText').value=''; $('fbContact').value=''; $('fbFiles').value='';
-      fbToast('反馈已提交，谢谢！');
-    } else fbShowErr(j.error || '提交失败');
-  } catch(e){ fbShowErr('网络错误，请稍后重试'); }
-  try { turnstile.reset(fbTsId); } catch(e){}
-  btn.disabled = false; btn.textContent = '提交反馈';
-};
-
 // ---------- 登录 + 云端历史 ----------
 var authToken = null, authUser = null;
 try { authToken = localStorage.getItem('ds_token'); authUser = localStorage.getItem('ds_user'); } catch(e){}
 function getDeviceId(){ try { var d = localStorage.getItem('ds_dev'); if(!d){ d = 'd'+Date.now().toString(36)+Math.random().toString(36).slice(2,9); localStorage.setItem('ds_dev', d); } return d; } catch(e){ return ''; } }
 function authHeaders(){ return { 'Content-Type':'application/json', 'Authorization':'Bearer ' + (authToken||''), 'X-Device-Id': getDeviceId() }; }
 var siteLoadTimer = null, siteLoadRequest = null;
+var siteLoadToggle = $('siteLoadToggle'), siteLoadPanel = $('siteLoadPanel');
+function setSiteLoadOpen(open){
+  siteLoadPanel.hidden = !open;
+  siteLoadToggle.setAttribute('aria-expanded', String(open));
+  document.body.classList.toggle('site-load-open', open);
+}
+siteLoadToggle.addEventListener('click', function(){
+  if ($('thinkBox').classList.contains('open')) setEffortCard(false);
+  setSiteLoadOpen(siteLoadPanel.hidden);
+});
+function dismissSiteLoadOutside(event){
+  if (!siteLoadPanel.hidden && !$('siteLoad').contains(event.target)) setSiteLoadOpen(false);
+}
+document.addEventListener('pointerdown', dismissSiteLoadOutside, true);
+document.addEventListener('focusin', dismissSiteLoadOutside);
+document.addEventListener('keydown', function(event){
+  if (event.key !== 'Escape' || event.defaultPrevented || siteLoadPanel.hidden) return;
+  event.preventDefault();
+  setSiteLoadOpen(false);
+  siteLoadToggle.focus();
+});
 function renderSiteLoad(data, status){
   $('loadRegistered').textContent = data ? data.registered.toLocaleString() : '—';
   $('loadOnline').textContent = data ? data.online.toLocaleString() : '—';
@@ -1516,7 +1434,7 @@ async function pollSiteLoad(){
     if (!response.ok) throw new Error('统计请求失败');
     var data = await response.json();
     if (!data.ok || ![data.registered, data.online, data.working].every(Number.isFinite)) throw new Error('统计数据无效');
-    if (siteLoadRequest === request) renderSiteLoad(data, '');
+    if (siteLoadRequest === request) renderSiteLoad(data, '每分钟更新');
   } catch(e) {
     if (siteLoadRequest === request) renderSiteLoad(null, retry ? '暂不可用' : '请重新登录');
   } finally {
@@ -1532,6 +1450,7 @@ function syncSiteLoad(){
   if (siteLoadRequest) siteLoadRequest.abort();
   siteLoadRequest = null;
   $('siteLoad').hidden = !authToken;
+  if (!authToken) setSiteLoadOpen(false);
   if (authToken && !document.hidden) {
     renderSiteLoad(null, '更新中…');
     pollSiteLoad();
