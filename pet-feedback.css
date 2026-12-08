@@ -80,3 +80,10 @@
 #clChatWrap .cl-msg .cl-bub{background:#fff;color:#29232d;border-color:#e8e1eb;}
 #clChatWrap .cl-online-tag.on{color:#a6f3c4;}
 #clImgZoom,#clToast{z-index:2147482800;}
+
+/* 反馈邀请打开时压掉桌宠气泡，避免 tok/s / 余额对话叠在提示上 */
+body.cl-pet-feedback-open #dsh-closure-pet-bubble{
+  opacity:0 !important;
+  visibility:hidden !important;
+  pointer-events:none !important;
+}
