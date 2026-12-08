@@ -533,15 +533,39 @@
       stopFollowPrompt();
       function tick() {
         followRaf = 0;
-        if (promptBox.hidden) return;
+        if (promptBox.hidden) {
+          document.body.classList.remove('cl-pet-feedback-open');
+          return;
+        }
         placePrompt();
         followRaf = requestAnimationFrame(tick);
       }
       followRaf = requestAnimationFrame(tick);
     }
+    function forceHidePetBubble() {
+      try { window.__dshClosurePet && window.__dshClosurePet.hideBubble && window.__dshClosurePet.hideBubble(); } catch (e) {}
+      var bubble = document.getElementById('dsh-closure-pet-bubble');
+      if (bubble) {
+        try { bubble.getAnimations().forEach(function (a) { a.cancel(); }); } catch (e) {}
+        bubble.style.opacity = '0';
+        bubble.style.visibility = 'hidden';
+        bubble.style.transform = '';
+      }
+    }
+    function setPromptOpen(open) {
+      document.body.classList.toggle('cl-pet-feedback-open', !!open);
+      if (open) {
+        forceHidePetBubble();
+        startFollowPrompt();
+      } else {
+        stopFollowPrompt();
+      }
+    }
     function hidePrompt() {
+      if (promptBox.hidden) return;
       promptBox.hidden = true;
-      stopFollowPrompt();
+      setPromptOpen(false);
+      try { window.__dshPetBubbleMuteUntil = 0; } catch (e) {}
     }
     function placePrompt() {
       var pet = document.getElementById('dsh-closure-pet');
@@ -554,25 +578,15 @@
       petWrap.style.left = Math.max(8, Math.min(innerWidth - width - 8, left)) + 'px';
       petWrap.style.top = Math.max(8, Math.min(innerHeight - height - 8, below ? rect.bottom + 6 : rect.top - height - 6)) + 'px';
     }
-    function forceHidePetBubble() {
-      try { window.__dshClosurePet && window.__dshClosurePet.hideBubble && window.__dshClosurePet.hideBubble(); } catch (e) {}
-      var bubble = document.getElementById('dsh-closure-pet-bubble');
-      if (bubble) {
-        try { bubble.getAnimations().forEach(function (a) { a.cancel(); }); } catch (e) {}
-        bubble.style.opacity = '0';
-        bubble.style.transform = '';
-      }
-    }
     var inviteTimer;
     function invite(text) {
       if (chatOpen) return;
-      forceHidePetBubble();
       promptText.textContent = text;
       promptBox.hidden = false;
+      setPromptOpen(true);
       var action = $c('clOpenChatBtn');
       action.style.visibility = 'hidden';
       placePrompt();
-      startFollowPrompt();
       clearTimeout(inviteTimer);
       inviteTimer = setTimeout(function () {
         forceHidePetBubble();
@@ -587,12 +601,15 @@
     });
     window.addEventListener('resize', placePrompt);
     window.addEventListener('scroll', placePrompt, true);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', placePrompt);
     document.addEventListener('pointerdown', function (event) {
       if (promptBox.hidden) return;
       if (petWrap.contains(event.target)) return;
       // 点在桌宠上：不关邀请，跟着拖；点别处才收起
       var pet = document.getElementById('dsh-closure-pet');
+      var hit = document.getElementById('dsh-closure-pet-hit');
       if (pet && (event.target === pet || pet.contains(event.target))) return;
+      if (hit && hit.contains(event.target)) return;
       hidePrompt();
     }, true);
     function startStatusPoll() {

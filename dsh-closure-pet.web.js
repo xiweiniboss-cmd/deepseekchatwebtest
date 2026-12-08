@@ -866,6 +866,7 @@
         } catch (err) {
         }
         bubbleEl.style.opacity = "0";
+        bubbleEl.style.visibility = "hidden";
         bubbleEl.style.transform = "";
       }
     }
@@ -1341,6 +1342,7 @@
     }
     function refreshBubble() {
       if (!pet.pos) return;
+      if (bubbleSuppressed()) return;
       ensureFont();
       ensureBubble();
       var changed = layoutBubbleContent(bubbleLines());
@@ -1377,6 +1379,7 @@
     var bubbleShown = false;
     function popBubbleIn() {
       if (!bubbleEl) return;
+      bubbleEl.style.visibility = "visible";
       bubbleEl.style.opacity = "1";
       bubbleEl.style.transform = "";
       try {
@@ -1440,8 +1443,20 @@
       var byChars = chars > 0 ? chars * BUBBLE_CHAR_MS : 0;
       return Math.max(BUBBLE_MIN_MS, byChars);
     }
+    function feedbackPromptOpen() {
+      try {
+        var el = document.getElementById("clPetPrompt");
+        return !!(el && !el.hidden) || !!(document.body && document.body.classList.contains("cl-pet-feedback-open"));
+      } catch (err) {
+        return false;
+      }
+    }
+    function bubbleSuppressed() {
+      return feedbackPromptOpen() || Date.now() < (window.__dshPetBubbleMuteUntil || 0);
+    }
     function showBubble(eventText, eventMs) {
       if (!settings2.bubble) return;
+      if (bubbleSuppressed()) return;
       ensureFont();
       var wasVisible = bubbleShown;
       bubbleDialogText = "";
@@ -1464,7 +1479,10 @@
       refreshBubble();
       bubbleShown = true;
       if (!wasVisible || eventText) popBubbleIn();
-      else bubbleEl.style.opacity = "1";
+      else {
+        bubbleEl.style.visibility = "visible";
+        bubbleEl.style.opacity = "1";
+      }
       clearTimeout(bubbleHideTimer);
       var hideIn = bubbleMode === "event" ? Math.max(700, bubbleEventUntil - Date.now()) : BUBBLE_HIDE_MS;
       bubbleHideTimer = setTimeout(function() {
@@ -1495,6 +1513,7 @@
     }
     function showDialog(text, eventMs) {
       if (!settings2.bubble || !text) return;
+      if (bubbleSuppressed()) return;
       ensureFont();
       var wasVisible = bubbleShown;
       bubbleEventRows = null;
@@ -1505,7 +1524,10 @@
       refreshBubble();
       bubbleShown = true;
       if (!wasVisible) popBubbleIn();
-      else bubbleEl.style.opacity = "1";
+      else {
+        bubbleEl.style.visibility = "visible";
+        bubbleEl.style.opacity = "1";
+      }
       clearTimeout(bubbleHideTimer);
       var hideIn = Math.max(1200, bubbleDialogUntil - Date.now());
       bubbleHideTimer = setTimeout(function() {
@@ -2243,6 +2265,14 @@
     var dragShield = null;
     var dragStyle = null;
     var swallowClick = false;
+    function feedbackPromptOpen() {
+      try {
+        var el = document.getElementById("clPetPrompt");
+        return !!(el && !el.hidden) || !!(document.body && document.body.classList.contains("cl-pet-feedback-open"));
+      } catch (err) {
+        return false;
+      }
+    }
     var SHIELD_ID = "dsh-closure-pet-drag-shield";
     var BLOCK_EVENTS = ["mousedown", "selectstart", "dragstart"];
     var TOUCH_OPTS = { capture: true, passive: false };
@@ -2396,20 +2426,21 @@
         if (!tapCount || now - firstTapAt > 1000) { firstTapAt = now; tapCount = 0; }
         if (++tapCount === 3) {
           tapCount = 0;
+          // 打开反馈后短暂静音，挡住前两下异步迟到的交互气泡/tok/s
+          try { window.__dshPetBubbleMuteUntil = Date.now() + 1600; } catch (err) {}
           if (hideBubble) hideBubble();
           window.dispatchEvent(new Event("cola-pet-feedback"));
           return;
         }
       }
+      if (feedbackPromptOpen()) {
+        if (hideBubble) hideBubble();
+        if (wasDrag) settle();
+        return;
+      }
       if (wasDrag) {
         settle();
-        var promptEl = document.getElementById("clPetPrompt");
-        var promptOpen = promptEl && !promptEl.hidden;
-        if (promptOpen) {
-          if (hideBubble) hideBubble();
-        } else {
-          refreshBubble();
-        }
+        refreshBubble();
       } else if (e.type !== "pointercancel" && !pet.segment) {
         playSegment();
         showValleySticker();
@@ -4604,10 +4635,22 @@
         return { tiers: settings.bubbleTiers !== false };
       },
       showNotice: function(spec) {
+        try {
+          if (Date.now() < (window.__dshPetBubbleMuteUntil || 0)) return;
+          var el = document.getElementById("clPetPrompt");
+          if (el && !el.hidden) return;
+          if (document.body && document.body.classList.contains("cl-pet-feedback-open")) return;
+        } catch (err) {}
         if (spec && spec.segments && spec.segments.length) showBubble(spec.segments);
         else if (spec && spec.text) showBubble(spec.text);
       },
       showDialog: function(text) {
+        try {
+          if (Date.now() < (window.__dshPetBubbleMuteUntil || 0)) return;
+          var el = document.getElementById("clPetPrompt");
+          if (el && !el.hidden) return;
+          if (document.body && document.body.classList.contains("cl-pet-feedback-open")) return;
+        } catch (err) {}
         if (bubbleApi) bubbleApi.dialog(text);
       },
       playSound: function(name) {
