@@ -170,26 +170,11 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 #inputBar{ position:relative; z-index:61; } /* 让弹出卡片盖在右下角反馈按钮之上 */
 .ds-chip{ height:34px; display:inline-flex; align-items:center; gap:6px; padding:0 12px; border-radius:999px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.09); color:var(--muted); font-size:13px; font-family:inherit; white-space:nowrap; cursor:pointer; transition:background .15s, border-color .15s, color .15s; }
 .ds-chip:hover{ background:rgba(255,255,255,.09); }
-#siteLoad{ --load-focus:var(--cl-cyan, #8fa2ff); margin-inline-start:auto; }
-#siteLoadToggle{ min-width:44px; height:44px; gap:8px; padding-inline:12px; color:var(--text); }
-#siteLoadToggle svg{ flex:none; color:var(--load-focus); }
-#siteLoadToggle[aria-expanded="true"], #siteLoadToggle:active{ background:var(--user); }
-#siteLoadToggle:focus-visible{ outline:2px solid var(--load-focus); outline-offset:2px; }
-#siteLoadPanel{ position:absolute; inset-inline-end:0; bottom:calc(100% + 8px); width:min(100%, 360px); z-index:55; padding:16px; border:1px solid var(--user); border-radius:16px; background:var(--card); box-shadow:0 12px 32px rgba(0,0,0,.36); }
-#siteLoadPanel:not([hidden]){ animation:site-load-open .16s ease-out; }
-.site-load-heading{ display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px 8px; padding-bottom:12px; border-bottom:1px solid var(--user); }
-#siteLoadTitle{ margin:0; font-size:16px; font-weight:600; }
-#siteLoadStatus{ color:var(--muted); font-size:13px; }
-.site-load-metrics{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:12px 0 0; }
-.site-load-metrics > div + div{ border-inline-start:1px solid var(--user); padding-inline-start:12px; }
-.site-load-metrics dt{ color:var(--muted); font-size:13px; }
-.site-load-metrics dd{ margin:4px 0 0; color:var(--text); font-size:clamp(20px, 6vw, 28px); line-height:1.1; font-weight:650; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
-/* 查看负载时把桌宠放到输入区下层，以免遮住数字。 */
-body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-sticker{ z-index:60 !important; }
-@keyframes site-load-open{ from{ transform:translateY(4px); opacity:0; } to{ transform:none; opacity:1; } }
-@media (max-width:420px){ #siteLoadToggle{ padding-inline:8px; justify-content:center; } #siteLoadToggle svg{ display:none; } }
-@media (max-width:375px){ #toolRow #webBox{ gap:4px; padding-inline-start:6px; } }
-@media (prefers-reduced-motion:reduce){ #siteLoadPanel:not([hidden]){ animation:none; } #siteLoadToggle{ transition:none; } }
+#siteLoad{ max-width:760px; margin:0 auto 8px; color:var(--muted); font-size:13px; line-height:1.4; }
+#siteLoadMetrics{ display:flex; flex-wrap:wrap; gap:4px 16px; margin:0; }
+#siteLoadMetrics > div{ display:flex; align-items:baseline; gap:6px; }
+#siteLoadMetrics dd{ margin:0; color:var(--text); font-weight:600; font-variant-numeric:tabular-nums; }
+#siteLoadStatus:not(:empty){ display:block; margin-top:4px; }
 #effortWrap{ flex:none; }
 #effortBtn svg{ flex:none; }
 #effortBtn .ds-chev{ opacity:.6; transition:transform .2s; }
@@ -315,7 +300,7 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
     lastT = now; lastX = x; lastY = y;
     if (!close) return;
     var el = e.target;
-    if (el && el.closest && el.closest('input, textarea, select, [contenteditable="true"], #siteLoadToggle')) return;
+    if (el && el.closest && el.closest('input, textarea, select, [contenteditable="true"]')) return;
     e.preventDefault();
   }, { passive: false, capture: true });
 })();
@@ -354,24 +339,15 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
     </div>
     </div>
     <div id="webBox"><span class="webLabel">联网搜索</span><span id="webSwitch" class="switch"><span class="knob"></span></span></div>
-    <div id="siteLoad" hidden>
-      <button id="siteLoadToggle" class="ds-chip" type="button" aria-label="实时负载" aria-expanded="false" aria-controls="siteLoadPanel">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-7 4 14 3-7h5"/></svg>
-        <span>负载</span>
-      </button>
-      <section id="siteLoadPanel" aria-labelledby="siteLoadTitle" hidden>
-        <div class="site-load-heading">
-          <h2 id="siteLoadTitle">实时负载</h2>
-          <span id="siteLoadStatus" role="status"></span>
-        </div>
-        <dl class="site-load-metrics">
-          <div><dt>注册账号</dt><dd id="loadRegistered">—</dd></div>
-          <div title="最近 90 秒上报过心跳的账号"><dt>在线用户</dt><dd id="loadOnline">—</dd></div>
-          <div title="正在搜索或生成回复的账号，同一账号只算一次"><dt>执行中</dt><dd id="loadWorking">—</dd></div>
-        </dl>
-      </section>
-    </div>
   </div>
+  <section id="siteLoad" aria-label="站点负载" hidden>
+    <dl id="siteLoadMetrics">
+      <div><dt>注册</dt><dd id="loadRegistered">—</dd></div>
+      <div title="最近 90 秒上报过心跳的账号"><dt>在线</dt><dd id="loadOnline">—</dd></div>
+      <div title="正在搜索或生成回复的账号，同一账号只算一次"><dt>执行中</dt><dd id="loadWorking">—</dd></div>
+    </dl>
+    <span id="siteLoadStatus" role="status"></span>
+  </section>
   <div id="inputWrap">
     <button type="button" id="imgBtn" title="上传图片（仅 Flash 可看图）" aria-label="上传图片"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M12 5v14M5 12h14"/></svg></button>
     <textarea id="input" rows="1" placeholder="输入消息…"></textarea>
@@ -1523,27 +1499,6 @@ try { authToken = localStorage.getItem('ds_token'); authUser = localStorage.getI
 function getDeviceId(){ try { var d = localStorage.getItem('ds_dev'); if(!d){ d = 'd'+Date.now().toString(36)+Math.random().toString(36).slice(2,9); localStorage.setItem('ds_dev', d); } return d; } catch(e){ return ''; } }
 function authHeaders(){ return { 'Content-Type':'application/json', 'Authorization':'Bearer ' + (authToken||''), 'X-Device-Id': getDeviceId() }; }
 var siteLoadTimer = null, siteLoadRequest = null;
-var siteLoadToggle = $('siteLoadToggle'), siteLoadPanel = $('siteLoadPanel');
-function setSiteLoadOpen(open){
-  siteLoadPanel.hidden = !open;
-  siteLoadToggle.setAttribute('aria-expanded', String(open));
-  document.body.classList.toggle('site-load-open', open);
-}
-siteLoadToggle.addEventListener('click', function(){
-  if ($('thinkBox').classList.contains('open')) setEffortCard(false);
-  setSiteLoadOpen(siteLoadPanel.hidden);
-});
-function dismissSiteLoadOutside(event){
-  if (!siteLoadPanel.hidden && !$('siteLoad').contains(event.target)) setSiteLoadOpen(false);
-}
-document.addEventListener('pointerdown', dismissSiteLoadOutside, true);
-document.addEventListener('focusin', dismissSiteLoadOutside);
-document.addEventListener('keydown', function(event){
-  if (event.key !== 'Escape' || event.defaultPrevented || siteLoadPanel.hidden) return;
-  event.preventDefault();
-  setSiteLoadOpen(false);
-  siteLoadToggle.focus();
-});
 function renderSiteLoad(data, status){
   $('loadRegistered').textContent = data ? data.registered.toLocaleString() : '—';
   $('loadOnline').textContent = data ? data.online.toLocaleString() : '—';
@@ -1561,14 +1516,14 @@ async function pollSiteLoad(){
     if (!response.ok) throw new Error('统计请求失败');
     var data = await response.json();
     if (!data.ok || ![data.registered, data.online, data.working].every(Number.isFinite)) throw new Error('统计数据无效');
-    if (siteLoadRequest === request) renderSiteLoad(data, '每 12 秒更新');
+    if (siteLoadRequest === request) renderSiteLoad(data, '');
   } catch(e) {
     if (siteLoadRequest === request) renderSiteLoad(null, retry ? '暂不可用' : '请重新登录');
   } finally {
     clearTimeout(timeout);
     if (siteLoadRequest === request) {
       siteLoadRequest = null;
-      if (retry) siteLoadTimer = setTimeout(pollSiteLoad, 12000);
+      if (retry) siteLoadTimer = setTimeout(pollSiteLoad, 60 * 1000);
     }
   }
 }
@@ -1577,7 +1532,6 @@ function syncSiteLoad(){
   if (siteLoadRequest) siteLoadRequest.abort();
   siteLoadRequest = null;
   $('siteLoad').hidden = !authToken;
-  if (!authToken) setSiteLoadOpen(false);
   if (authToken && !document.hidden) {
     renderSiteLoad(null, '更新中…');
     pollSiteLoad();

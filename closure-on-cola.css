@@ -503,8 +503,7 @@ html.cl-on-cola #webBox {
   box-shadow: none !important;
 }
 html.cl-on-cola #thinkBox,
-html.cl-on-cola #thinkBox.open,
-html.cl-on-cola #siteLoadPanel {
+html.cl-on-cola #thinkBox.open {
   border: 1px solid var(--cl-px-line) !important;
   border-radius: 8px !important;
   corner-shape: bevel;
