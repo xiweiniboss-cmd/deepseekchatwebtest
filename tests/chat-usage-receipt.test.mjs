@@ -1,3 +1,4 @@
+import { siteAssets } from './site-assets.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -13,6 +14,7 @@ function session() {
     ['pricing2', JSON.stringify({ pro_hit:0.5, pro_miss:4, pro_out:10, peak_mult:2, search:7 })],
   ]);
   const env = {
+    ASSETS: siteAssets,
     DEEPSEEK_API_KEY: 'fixture',
     FEEDBACK_KV: {
       get: async key => data.get(key) ?? null,

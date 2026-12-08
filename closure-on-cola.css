@@ -677,8 +677,3 @@ html.cl-on-cola .hist-item .del {
   flex: none;
   white-space: nowrap;
 }
-
-/* 开机动画已从页面上去掉 <script src="/splash.js">。这层只是兜底，不让残留节点再盖住界面。 */
-html.cl-on-cola #ds-splash {
-  display: none !important;
-}
