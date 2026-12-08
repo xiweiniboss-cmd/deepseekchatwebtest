@@ -62,7 +62,7 @@ test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实�
   const receipts = stream.split('\n').filter(line => line.startsWith('data: {"cola_receipt"'));
   assert.equal(receipts.length, 1);
   const receipt = JSON.parse(receipts[0].slice(6)).cola_receipt;
-  assert.deepEqual(receipt, { inputTokens:1000, costMicros:13200 });
+  assert.deepEqual(receipt, { inputTokens:1000, costMicros:13200, totalTokens:1050 });
   await Promise.all(pending);
   const ledger = JSON.parse(data.get('tokens_demo'));
   assert.equal(ledger.v2.c6, receipt.costMicros);
@@ -75,6 +75,8 @@ test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实�
     { role:'assistant', content:'older message' },
     { role:'assistant', content:'answer', receipt:{ ...receipt, extra:'discard' } },
     { role:'assistant', content:'bad receipt', receipt:{ inputTokens:1, costMicros:-1 } },
+    { role:'assistant', content:'legacy receipt', receipt:{ inputTokens:900, costMicros:1234 } },
+    { role:'assistant', content:'invalid total', receipt:{ ...receipt, totalTokens:999 } },
   ] });
   assert.equal(saved.status, 200);
   const { id } = await saved.json();
@@ -83,6 +85,8 @@ test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实�
   assert.equal(messages[1].receipt, undefined);
   assert.deepEqual(messages[2].receipt, receipt);
   assert.equal(messages[3].receipt, undefined);
+  assert.deepEqual(messages[4].receipt, { inputTokens:900, costMicros:1234 });
+  assert.deepEqual(messages[5].receipt, { inputTokens:1000, costMicros:13200 });
 });
 
 test('上游缺少用量时不发送精确账单，继续保留预记账', async (t) => {
