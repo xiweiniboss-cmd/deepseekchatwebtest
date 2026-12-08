@@ -1,8 +1,6 @@
 (() => {
   // dsh-closure-pet/assets/src/shared/protocol.js
   var URL_PREFIX = "/dsh-closure";
-  var STATE_PATH = URL_PREFIX + "/state";
-  var CONFIG_PATH = URL_PREFIX + "/config";
   var HARDWARE_PATH = URL_PREFIX + "/hardware";
   var SIZE_MIN = 0.6;
   var SIZE_MAX = 2;
@@ -153,67 +151,13 @@
     } catch (err) {
     }
   }
-  var saveTimer = 0;
-  function saveSettings(immediate) {
+  function saveSettings() {
     try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify({
-        mirror: settings.mirror,
-        size: settings.size,
-        bubble: settings.bubble,
-        bubbleScale: settings.bubbleScale,
-        bubbleTiers: settings.bubbleTiers,
-        snapStrength: settings.snapStrength,
-        opacity: settings.opacity,
-        sound: settings.sound,
-        volume: settings.volume,
-        voice: settings.voice,
-        voiceLang: settings.voiceLang,
-        voiceVolume: settings.voiceVolume,
-        lowThreshold: settings.lowThreshold,
-        idleChatterMinutes: settings.idleChatterMinutes,
-        idleChatterChance: settings.idleChatterChance,
-        plate: settings.plate,
-        platePosition: settings.platePosition,
-        dialogues: settings.dialogues || {}
-      }));
+      const saved = {};
+      for (const key of Object.keys(SETTINGS_DEFAULTS)) saved[key] = settings[key];
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(saved));
     } catch (err) {
     }
-    clearTimeout(saveTimer);
-    var push = function() {
-      try {
-        var payload = {
-          mirror: settings.mirror,
-          size: settings.size,
-          bubble: settings.bubble,
-          bubbleScale: settings.bubbleScale,
-          bubbleTiers: settings.bubbleTiers,
-          snapStrength: settings.snapStrength,
-          opacity: settings.opacity,
-          sound: settings.sound,
-          volume: settings.volume,
-          voice: settings.voice,
-          voiceLang: settings.voiceLang,
-          voiceVolume: settings.voiceVolume
-        };
-        if (settings.hostLoaded) {
-          payload.lowThreshold = settings.lowThreshold;
-          payload.idleChatterMinutes = settings.idleChatterMinutes;
-          payload.idleChatterChance = settings.idleChatterChance;
-          payload.plate = settings.plate;
-          payload.platePosition = settings.platePosition;
-          payload.dialogues = settings.dialogues || {};
-        }
-        fetch(PREFIX + "/config", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ settings: payload })
-        }).catch(function() {
-        });
-      } catch (err) {
-      }
-    };
-    if (immediate) push();
-    else saveTimer = setTimeout(push, 400);
   }
   loadSettings();
 
@@ -702,312 +646,110 @@
         panel.appendChild(el);
         return el;
       }
-      var mirrorRow = row("\u955C\u50CF");
-      var segBox = document.createElement("span");
-      segBox.style.cssText = "display:inline-flex;border:1px solid rgba(255,255,255,.18);border-radius:7px;overflow:hidden";
-      var mirrorButtons = {};
-      [["auto", "\u81EA\u52A8"], ["always", "\u59CB\u7EC8"], ["never", "\u4E0D\u955C\u50CF"]].forEach(function(pair) {
-        var btn = document.createElement("button");
-        btn.textContent = pair[1];
-        btn.dataset.value = pair[0];
-        btn.style.cssText = "padding:3px 9px;border:0;background:transparent;color:#cfd6e6;font:inherit;cursor:pointer";
-        btn.addEventListener("click", function() {
-          settings2.mirror = pair[0];
-          saveSettings2();
-          resolveFlip();
-          syncMirrorButtons();
-        });
-        mirrorButtons[pair[0]] = btn;
-        segBox.appendChild(btn);
-      });
-      mirrorRow.appendChild(segBox);
-      function syncMirrorButtons() {
-        Object.keys(mirrorButtons).forEach(function(k) {
-          var on = settings2.mirror === k;
-          mirrorButtons[k].style.background = on ? "rgba(125,134,255,.85)" : "transparent";
-          mirrorButtons[k].style.color = on ? "#fff" : "#cfd6e6";
+      const refreshers = [];
+      function choice(label, key, options, onChange) {
+        const group = document.createElement("span");
+        group.style.cssText = "display:inline-flex;border:1px solid rgba(255,255,255,.18);border-radius:7px;overflow:hidden";
+        row(label).appendChild(group);
+        for (const [value, text] of options) {
+          const button = document.createElement("button");
+          button.dataset.value = value;
+          button.textContent = text;
+          button.style.cssText = "padding:3px 9px;border:0;background:transparent;color:#cfd6e6;font:inherit;cursor:pointer";
+          group.appendChild(button);
+          refreshers.push(function() {
+            const selected = settings2[key] === value;
+            button.style.background = selected ? "rgba(125,134,255,.85)" : "transparent";
+            button.style.color = selected ? "#fff" : "#cfd6e6";
+          });
+          button.addEventListener("click", function() {
+            settings2[key] = value;
+            saveSettings2(true);
+            if (onChange) onChange();
+            refresh();
+          });
+        }
+      }
+      function toggle(parent, key, onChange) {
+        const button = document.createElement("button");
+        button.style.cssText = "padding:3px 10px;border-radius:7px;border:1px solid rgba(255,255,255,.18);font:inherit;cursor:pointer";
+        parent.appendChild(button);
+        function sync() {
+          button.textContent = settings2[key] ? "开" : "关";
+          button.style.background = settings2[key] ? "rgba(125,134,255,.85)" : "rgba(255,255,255,.06)";
+          button.style.color = settings2[key] ? "#fff" : "#dfe4f0";
+        }
+        refreshers.push(sync);
+        button.addEventListener("click", function() {
+          settings2[key] = !settings2[key];
+          sync();
+          saveSettings2(true);
+          if (onChange) onChange();
         });
       }
-      var sizeRow = row("\u5927\u5C0F");
-      var sizeWrap = document.createElement("span");
-      sizeWrap.style.cssText = "display:inline-flex;align-items:center;gap:8px";
-      var slider = document.createElement("input");
-      slider.type = "range";
-      slider.min = String(SIZE_MIN);
-      slider.max = String(SIZE_MAX);
-      slider.step = "0.05";
-      slider.value = String(settings2.size);
-      slider.style.cssText = "width:96px;accent-color:#7d86ff;cursor:pointer";
-      var sizeText = document.createElement("span");
-      sizeText.style.cssText = "width:34px;text-align:right;color:#cfd6e6";
-      sizeText.textContent = Math.round(settings2.size * 100) + "%";
-      var saveTimer2 = 0;
-      slider.addEventListener("input", function() {
-        settings2.size = Math.min(SIZE_MAX, Math.max(SIZE_MIN, Number(slider.value) || 1));
-        sizeText.textContent = Math.round(settings2.size * 100) + "%";
+      function controls(label) {
+        const wrap = document.createElement("span");
+        wrap.style.cssText = "display:inline-flex;align-items:center;gap:8px";
+        row(label).appendChild(wrap);
+        return wrap;
+      }
+      let sizeSaveTimer;
+      function range(parent, key, min, max, step, onInput) {
+        const input = document.createElement("input");
+        const text = document.createElement("span");
+        const volume = key === "volume" || key === "voiceVolume";
+        const percent = key === "snapStrength" || key === "bubbleScale";
+        input.type = "range";
+        input.min = String(min);
+        input.max = String(max);
+        input.step = String(step);
+        input.style.cssText = "accent-color:#7d86ff;cursor:pointer;width:" + (volume ? 74 : 96) + "px";
+        text.style.cssText = "text-align:right;color:#cfd6e6;width:" + (volume || key === "size" ? 34 : 38) + "px";
+        parent.appendChild(input);
+        parent.appendChild(text);
+        function sync() {
+          input.value = String(settings2[key]);
+          text.textContent = Math.round(settings2[key] * (percent ? 1 : 100)) + "%";
+        }
+        refreshers.push(sync);
+        input.addEventListener("input", function() {
+          settings2[key] = Math.max(min, Math.min(max, Number(input.value)));
+          sync();
+          if (onInput) onInput();
+          if (key === "size") {
+            clearTimeout(sizeSaveTimer);
+            sizeSaveTimer = setTimeout(saveSettings2, 250);
+          } else {
+            saveSettings2(false);
+          }
+        });
+        return input;
+      }
+      function refresh() {
+        for (const sync of refreshers) sync();
+      }
+      choice("镜像", "mirror", [["auto", "自动"], ["always", "始终"], ["never", "不镜像"]], resolveFlip);
+      range(controls("大小"), "size", SIZE_MIN, SIZE_MAX, 0.05, function() {
         layout();
         repositionForAnchor();
-        clearTimeout(saveTimer2);
-        saveTimer2 = setTimeout(saveSettings2, 250);
       });
-      sizeWrap.appendChild(slider);
-      sizeWrap.appendChild(sizeText);
-      sizeRow.appendChild(sizeWrap);
-      var snapRow = row("\u5438\u9644\u5F3A\u5EA6");
-      var snapWrap = document.createElement("span");
-      snapWrap.style.cssText = "display:inline-flex;align-items:center;gap:8px";
-      var snapSlider = document.createElement("input");
-      snapSlider.type = "range";
-      snapSlider.min = String(SNAP_STRENGTH_MIN);
-      snapSlider.max = String(SNAP_STRENGTH_MAX);
-      snapSlider.step = "5";
-      snapSlider.value = String(settings2.snapStrength);
-      snapSlider.style.cssText = "width:96px;accent-color:#7d86ff;cursor:pointer";
-      var snapText = document.createElement("span");
-      snapText.style.cssText = "width:38px;text-align:right;color:#cfd6e6";
-      snapText.textContent = Math.round(settings2.snapStrength) + "%";
-      snapSlider.addEventListener("input", function() {
-        settings2.snapStrength = Math.min(SNAP_STRENGTH_MAX, Math.max(SNAP_STRENGTH_MIN, Number(snapSlider.value) || 0));
-        snapText.textContent = Math.round(settings2.snapStrength) + "%";
-        saveSettings2(false);
+      range(controls("吸附强度"), "snapStrength", SNAP_STRENGTH_MIN, SNAP_STRENGTH_MAX, 5);
+      range(controls("气泡大小"), "bubbleScale", BUBBLE_SCALE_MIN, BUBBLE_SCALE_MAX, 5, refreshBubble);
+      toggle(row("更多层次的字体视觉效果"), "bubbleTiers", refreshBubble);
+      toggle(row("气泡"), "bubble", function() { if (!settings2.bubble) hideBubble(); });
+      range(controls("透明度"), "opacity", OPACITY_MIN, 1, 0.05, applyOpacity);
+      const sound = controls("音效");
+      toggle(sound, "sound", function() {
+        if (settings2.sound) { audioEnsure(); loadSounds(); playSound("click"); }
       });
-      snapWrap.appendChild(snapSlider);
-      snapWrap.appendChild(snapText);
-      snapRow.appendChild(snapWrap);
-      var bubbleScaleRow = row("\u6C14\u6CE1\u5927\u5C0F");
-      var bubbleScaleWrap = document.createElement("span");
-      bubbleScaleWrap.style.cssText = "display:inline-flex;align-items:center;gap:8px";
-      var bubbleScaleSlider = document.createElement("input");
-      bubbleScaleSlider.type = "range";
-      bubbleScaleSlider.min = String(BUBBLE_SCALE_MIN);
-      bubbleScaleSlider.max = String(BUBBLE_SCALE_MAX);
-      bubbleScaleSlider.step = "5";
-      bubbleScaleSlider.value = String(settings2.bubbleScale);
-      bubbleScaleSlider.style.cssText = "width:96px;accent-color:#7d86ff;cursor:pointer";
-      var bubbleScaleText = document.createElement("span");
-      bubbleScaleText.style.cssText = "width:38px;text-align:right;color:#cfd6e6";
-      bubbleScaleText.textContent = Math.round(settings2.bubbleScale) + "%";
-      bubbleScaleSlider.addEventListener("input", function() {
-        settings2.bubbleScale = Math.min(BUBBLE_SCALE_MAX, Math.max(BUBBLE_SCALE_MIN, Number(bubbleScaleSlider.value) || 100));
-        bubbleScaleText.textContent = Math.round(settings2.bubbleScale) + "%";
-        if (refreshBubble) refreshBubble();
-        saveSettings2(false);
+      range(sound, "volume", 0, 1, 0.05).addEventListener("change", function() {
+        if (settings2.sound) { audioEnsure(); playSound("click"); }
       });
-      bubbleScaleWrap.appendChild(bubbleScaleSlider);
-      bubbleScaleWrap.appendChild(bubbleScaleText);
-      bubbleScaleRow.appendChild(bubbleScaleWrap);
-      var tiersRow = row("\u66F4\u591A\u5C42\u6B21\u7684\u5B57\u4F53\u89C6\u89C9\u6548\u679C");
-      var tiersBtn = document.createElement("button");
-      tiersBtn.style.cssText = "padding:3px 10px;border-radius:7px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#dfe4f0;font:inherit;cursor:pointer";
-      function syncTiersBtn() {
-        tiersBtn.textContent = settings2.bubbleTiers ? "\u5F00" : "\u5173";
-        tiersBtn.style.background = settings2.bubbleTiers ? "rgba(125,134,255,.85)" : "rgba(255,255,255,.06)";
-        tiersBtn.style.color = settings2.bubbleTiers ? "#fff" : "#dfe4f0";
-      }
-      tiersBtn.addEventListener("click", function() {
-        settings2.bubbleTiers = !settings2.bubbleTiers;
-        syncTiersBtn();
-        saveSettings2(true);
-        if (refreshBubble) refreshBubble();
-      });
-      syncTiersBtn();
-      tiersRow.appendChild(tiersBtn);
-      var bubbleRow = row("\u6C14\u6CE1");
-      var bubbleBtn = document.createElement("button");
-      bubbleBtn.style.cssText = "padding:3px 10px;border-radius:7px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#dfe4f0;font:inherit;cursor:pointer";
-      function syncBubbleBtn() {
-        bubbleBtn.textContent = settings2.bubble ? "\u5F00" : "\u5173";
-        bubbleBtn.style.background = settings2.bubble ? "rgba(125,134,255,.85)" : "rgba(255,255,255,.06)";
-        bubbleBtn.style.color = settings2.bubble ? "#fff" : "#dfe4f0";
-      }
-      bubbleBtn.addEventListener("click", function() {
-        settings2.bubble = !settings2.bubble;
-        syncBubbleBtn();
-        saveSettings2(true);
-        if (!settings2.bubble) hideBubble();
-      });
-      syncBubbleBtn();
-      bubbleRow.appendChild(bubbleBtn);
-      var opaRow = row("\u900F\u660E\u5EA6");
-      var opaWrap = document.createElement("span");
-      opaWrap.style.cssText = "display:inline-flex;align-items:center;gap:8px";
-      var opaSlider = document.createElement("input");
-      opaSlider.type = "range";
-      opaSlider.min = "0.3";
-      opaSlider.max = "1";
-      opaSlider.step = "0.05";
-      opaSlider.value = String(settings2.opacity);
-      opaSlider.style.cssText = "width:96px;accent-color:#7d86ff;cursor:pointer";
-      var opaText = document.createElement("span");
-      opaText.style.cssText = "width:38px;text-align:right;color:#cfd6e6";
-      opaText.textContent = Math.round(settings2.opacity * 100) + "%";
-      opaSlider.addEventListener("input", function() {
-        settings2.opacity = Math.min(1, Math.max(0.3, Number(opaSlider.value) || 1));
-        opaText.textContent = Math.round(settings2.opacity * 100) + "%";
-        applyOpacity();
-        saveSettings2(false);
-      });
-      opaWrap.appendChild(opaSlider);
-      opaWrap.appendChild(opaText);
-      opaRow.appendChild(opaWrap);
-      var soundRow = row("\u97F3\u6548");
-      var soundWrap = document.createElement("span");
-      soundWrap.style.cssText = "display:inline-flex;align-items:center;gap:8px";
-      var soundBtn = document.createElement("button");
-      soundBtn.style.cssText = "padding:3px 9px;border-radius:7px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#dfe4f0;font:inherit;cursor:pointer";
-      function syncSoundBtn() {
-        soundBtn.textContent = settings2.sound ? "\u5F00" : "\u5173";
-        soundBtn.style.background = settings2.sound ? "rgba(125,134,255,.85)" : "rgba(255,255,255,.06)";
-        soundBtn.style.color = settings2.sound ? "#fff" : "#dfe4f0";
-      }
-      soundBtn.addEventListener("click", function() {
-        settings2.sound = !settings2.sound;
-        syncSoundBtn();
-        saveSettings2(true);
-        if (settings2.sound) {
-          audioEnsure();
-          loadSounds();
-          playSound("click");
-        }
-      });
-      syncSoundBtn();
-      var volSlider = document.createElement("input");
-      volSlider.type = "range";
-      volSlider.min = "0";
-      volSlider.max = "1";
-      volSlider.step = "0.05";
-      volSlider.value = String(settings2.volume);
-      volSlider.style.cssText = "width:74px;accent-color:#7d86ff;cursor:pointer";
-      var volText = document.createElement("span");
-      volText.style.cssText = "width:34px;text-align:right;color:#cfd6e6";
-      volText.textContent = Math.round(settings2.volume * 100) + "%";
-      volSlider.addEventListener("input", function() {
-        settings2.volume = Math.min(1, Math.max(0, Number(volSlider.value) || 0));
-        volText.textContent = Math.round(settings2.volume * 100) + "%";
-        saveSettings2(false);
-      });
-      volSlider.addEventListener("change", function() {
-        if (settings2.sound) {
-          audioEnsure();
-          playSound("click");
-        }
-      });
-      soundWrap.appendChild(soundBtn);
-      soundWrap.appendChild(volSlider);
-      soundWrap.appendChild(volText);
-      soundRow.appendChild(soundWrap);
-      var voiceRow = row("\u8BED\u97F3");
-      var voiceBtn = document.createElement("button");
-      voiceBtn.style.cssText = "padding:3px 10px;border-radius:7px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#dfe4f0;font:inherit;cursor:pointer";
-      function syncVoiceBtn() {
-        voiceBtn.textContent = settings2.voice ? "\u5F00" : "\u5173";
-        voiceBtn.style.background = settings2.voice ? "rgba(125,134,255,.85)" : "rgba(255,255,255,.06)";
-        voiceBtn.style.color = settings2.voice ? "#fff" : "#dfe4f0";
-      }
-      voiceBtn.addEventListener("click", function() {
-        settings2.voice = !settings2.voice;
-        syncVoiceBtn();
-        saveSettings2(true);
-      });
-      syncVoiceBtn();
-      voiceRow.appendChild(voiceBtn);
-      var voiceLangRow = row("\u8BED\u97F3\u8BED\u8A00");
-      var voiceLangBox = document.createElement("span");
-      voiceLangBox.style.cssText = "display:inline-flex;border:1px solid rgba(255,255,255,.18);border-radius:7px;overflow:hidden";
-      var voiceLangButtons = {};
-      [["zh", "\u4E2D\u6587"], ["ja", "\u65E5\u8BED"]].forEach(function(pair) {
-        var btn = document.createElement("button");
-        btn.textContent = pair[1];
-        btn.dataset.value = pair[0];
-        btn.style.cssText = "padding:3px 9px;border:0;background:transparent;color:#cfd6e6;font:inherit;cursor:pointer";
-        btn.addEventListener("click", function() {
-          settings2.voiceLang = pair[0];
-          saveSettings2(true);
-          syncVoiceLang();
-        });
-        voiceLangButtons[pair[0]] = btn;
-        voiceLangBox.appendChild(btn);
-      });
-      function syncVoiceLang() {
-        Object.keys(voiceLangButtons).forEach(function(k) {
-          var on = settings2.voiceLang === k;
-          voiceLangButtons[k].style.background = on ? "rgba(125,134,255,.85)" : "transparent";
-          voiceLangButtons[k].style.color = on ? "#fff" : "#cfd6e6";
-        });
-      }
-      syncVoiceLang();
-      voiceLangRow.appendChild(voiceLangBox);
-      var voiceVolRow = row("\u8BED\u97F3\u97F3\u91CF");
-      var voiceVolWrap = document.createElement("span");
-      voiceVolWrap.style.cssText = "display:inline-flex;align-items:center;gap:8px";
-      var voiceVolSlider = document.createElement("input");
-      voiceVolSlider.type = "range";
-      voiceVolSlider.min = "0";
-      voiceVolSlider.max = "1";
-      voiceVolSlider.step = "0.05";
-      voiceVolSlider.value = String(settings2.voiceVolume === void 0 ? 0.7 : settings2.voiceVolume);
-      voiceVolSlider.style.cssText = "width:74px;accent-color:#7d86ff;cursor:pointer";
-      var voiceVolText = document.createElement("span");
-      voiceVolText.style.cssText = "width:34px;text-align:right;color:#cfd6e6";
-      function syncVoiceVolume() {
-        var v = settings2.voiceVolume === void 0 ? 0.7 : settings2.voiceVolume;
-        voiceVolSlider.value = String(v);
-        voiceVolText.textContent = Math.round(v * 100) + "%";
-      }
-      voiceVolSlider.addEventListener("input", function() {
-        settings2.voiceVolume = Math.min(1, Math.max(0, Number(voiceVolSlider.value) || 0));
-        syncVoiceVolume();
-        saveSettings2(false);
-      });
-      voiceVolSlider.addEventListener("change", function() {
-        saveSettings2(true);
-      });
-      syncVoiceVolume();
-      voiceVolWrap.appendChild(voiceVolSlider);
-      voiceVolWrap.appendChild(voiceVolText);
-      voiceVolRow.appendChild(voiceVolWrap);
-      var plateRow = row("\u786C\u4EF6\u6302\u724C");
-      var plateBtn = document.createElement("button");
-      plateBtn.style.cssText = "padding:3px 10px;border-radius:7px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#dfe4f0;font:inherit;cursor:pointer";
-      function syncPlateBtn() {
-        plateBtn.textContent = settings2.plate ? "\u5F00" : "\u5173";
-        plateBtn.style.background = settings2.plate ? "rgba(125,134,255,.85)" : "rgba(255,255,255,.06)";
-        plateBtn.style.color = settings2.plate ? "#fff" : "#dfe4f0";
-      }
-      plateBtn.addEventListener("click", function() {
-        settings2.plate = !settings2.plate;
-        syncPlateBtn();
-        saveSettings2(true);
-        if (applyPlate) applyPlate();
-      });
-      syncPlateBtn();
-      plateRow.appendChild(plateBtn);
-      var platePosRow = row("\u6302\u724C\u4F4D\u7F6E");
-      var platePosBox = document.createElement("span");
-      platePosBox.style.cssText = "display:inline-flex;border:1px solid rgba(255,255,255,.18);border-radius:7px;overflow:hidden";
-      var platePosButtons = {};
-      [["bottom", "\u4E0B\u65B9"], ["top", "\u4E0A\u65B9"]].forEach(function(pair) {
-        var btn = document.createElement("button");
-        btn.textContent = pair[1];
-        btn.style.cssText = "padding:3px 9px;border:0;background:transparent;color:#cfd6e6;font:inherit;cursor:pointer";
-        btn.addEventListener("click", function() {
-          settings2.platePosition = pair[0];
-          syncPlatePosition();
-          saveSettings2(true);
-          if (applyPlate) applyPlate();
-        });
-        platePosButtons[pair[0]] = btn;
-        platePosBox.appendChild(btn);
-      });
-      function syncPlatePosition() {
-        Object.keys(platePosButtons).forEach(function(key) {
-          var on = settings2.platePosition === key;
-          platePosButtons[key].style.background = on ? "rgba(125,134,255,.85)" : "transparent";
-          platePosButtons[key].style.color = on ? "#fff" : "#cfd6e6";
-        });
-      }
-      syncPlatePosition();
-      platePosRow.appendChild(platePosBox);
+      toggle(row("语音"), "voice");
+      choice("语音语言", "voiceLang", [["zh", "中文"], ["ja", "日语"]]);
+      range(controls("语音音量"), "voiceVolume", 0, 1, 0.05);
+      toggle(row("硬件挂牌"), "plate", applyPlate);
+      choice("挂牌位置", "platePosition", [["bottom", "下方"], ["top", "上方"]], applyPlate);
       var actions = document.createElement("div");
       actions.style.cssText = "display:flex;gap:8px;margin-top:9px";
       function action(label, fn) {
@@ -1025,42 +767,12 @@
       });
       panel.appendChild(actions);
       document.body.appendChild(panel);
-      syncMirrorButtons();
-      syncTiersBtn();
-      return {
-        syncMirrorButtons,
-        syncTiersBtn,
-        syncVoiceBtn,
-        syncVoiceLang,
-        syncVoiceVolume,
-        syncPlateBtn,
-        syncPlatePosition,
-        slider,
-        sizeText,
-        snapSlider,
-        snapText,
-        bubbleScaleSlider,
-        bubbleScaleText
-      };
+      return refresh;
     }
-    var panelApi = null;
+    var refreshPanel = null;
     function openPanel() {
-      if (!panel) panelApi = buildPanel();
-      if (panelApi) {
-        panelApi.slider.value = String(settings2.size);
-        panelApi.sizeText.textContent = Math.round(settings2.size * 100) + "%";
-        panelApi.snapSlider.value = String(settings2.snapStrength);
-        panelApi.snapText.textContent = Math.round(settings2.snapStrength) + "%";
-        panelApi.bubbleScaleSlider.value = String(settings2.bubbleScale);
-        panelApi.bubbleScaleText.textContent = Math.round(settings2.bubbleScale) + "%";
-        panelApi.syncTiersBtn();
-        panelApi.syncMirrorButtons();
-        panelApi.syncVoiceBtn();
-        panelApi.syncVoiceLang();
-        panelApi.syncVoiceVolume();
-        panelApi.syncPlateBtn();
-        panelApi.syncPlatePosition();
-      }
+      if (!panel) refreshPanel = buildPanel();
+      refreshPanel();
       panel.style.display = "block";
       var s = size();
       var pw = panel.offsetWidth;
@@ -1080,7 +792,7 @@
     function dispose() {
       if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
       panel = null;
-      panelApi = null;
+      refreshPanel = null;
     }
     return { open: openPanel, close: closePanel, isOpen: panelIsOpen, contains: insidePanel, dispose };
   }
@@ -2732,92 +2444,68 @@
   // dsh-closure-pet/assets/src/config/dialogues.json
   var dialogues_default = {
     idle: [
-      "\u4ECA\u5929\u4E5F\u8F9B\u82E6\u4E86\uFF0C\u535A\u58EB\u3002",
-      "\u9700\u8981\u6211\u5E2E\u4F60\u7BA1\u7406\u5F00\u652F\u5417\u535A\u58EB\uFF1F\u563F\u563F\u4E0D\u8D35\u4E0D\u8D35~\u4E5F\u5C31\u2026\u2026\u767E\u5206\u4E4B20\u7684\u62BD\u6210\u3002",
-      "\u52A8\u529B\u5C42\u7684\u57FA\u7AD9\u6545\u969C\u4E86\uFF0C\u4EBA\u4E8B\u90E8\u6709\u7B80\u5386\u975E\u8981\u6211\u5F53\u9762\u770B\uFF0C\u540E\u52E4\u90E8\u8981\u5347\u7EA7\u7EC8\u7AEF\uFF0C\u534E\u6CD5\u7433\u627E\u6211\u4E5F\u6709\u4E8B\u2026\u2026\u535A\u58EB\uFF0C\u80FD\u4E0D\u80FD\u9EBB\u70E6\u4F60\u628A\u529E\u516C\u5BA4\u706F\u5149\u8C03\u6697\u70B9\uFF0C\u6211\u8865\u4E94\u5206\u949F\u89C9\u518D\u53BB\u2026\u2026\u545C\u2026\u2026",
-      "\u91C7\u8D2D\u90E8\u8FD9\u4E48\u591A\u79CD\u7C7B\u7684\u96F6\u98DF\uFF0C\u5F53\u7136\u662F\u6709\u7279\u6B8A\u6E20\u9053\u624D\u80FD\u4E70\u5230\u5566\uFF01\u5F53\u5E74\u4E3A\u4E86\u4FEE\u597D\u7F57\u5FB7\u5C9B\uFF0C\u6211\u641E\u6765\u4E86\u54E5\u4F26\u6BD4\u4E9A\u6700\u5148\u8FDB\u7684\u5168\u81EA\u52A8\u88C5\u914D\u7EBF\uFF0C\u6BBF\u4E0B\u8FD9\u624D\u8BA9\u6211\u8D1F\u8D23\u91C7\u8D2D\u7684\u3002\u6240\u4EE5\uFF0C\u4E3A\u4E86\u652F\u6301\u91C7\u8D2D\u90E8\u7684\u5DE5\u4F5C\uFF0C\u4E0D\u8BB8\u780D\u4EF7\uFF01",
-      "\u6211\u4EE5\u524D\u4F1A\u4E3A\u4E86\u53CD\u9A73\u201C\u8840\u9B54\u8BE5\u6709\u8840\u9B54\u7684\u6837\u5B50\u201D\u8DDF\u5BB6\u91CC\u4EBA\u5435\u67B6\uFF0C\u53EF\u89C1\u4E86\u534E\u6CD5\u7433\u3001\u9690\u5FB7\u6765\u5E0C\uFF0C\u751A\u81F3\u675C\u5361\u96F7\u4E4B\u540E\uFF0C\u6211\u53D1\u73B0\u8840\u9B54\u597D\u50CF\u771F\u7684\u90FD\u6709\u67D0\u79CD\u6D01\u7656\u2014\u2014\u4E0D\u8FC7\u53CD\u6B63\u8DDF\u6211\u65E0\u5173\uFF0C\u4ED6\u4EEC\u5C31\u7B97\u5438\u6211\u7684\u8840\u4E5F\u53EA\u80FD\u5438\u5230\u5496\u5561\u3002",
-      "\u535A\u58EB\uFF0C\u522B\u5FD8\u4E86\u7ED9\u6211\u4E70\u70B9\u96F6\u98DF\u54E6~",
-      "\u603B\u5DE5\u7A0B\u5E08\u786E\u5B9E\u4EC0\u4E48\u90FD\u8981\u61C2\uFF0C\u4E0D\u8FC7\u548C\u710A\u63A5\u91D1\u5C5E\u76F8\u6BD4\uFF0C\u8FD8\u662F\u8BA9Lancet-2\u53EB\u6211\u201C\u53EF\u7231\u7684\u53EF\u9732\u5E0C\u5C14\u59D0\u59D0\u201D\u66F4\u6709\u8DA3\u3002\u4EC0\u4E48\u975E\u8981\u5F53\u59D0\u59D0\uFF0C\u4F60\u5173\u6CE8\u7684\u91CD\u70B9\u9519\u4E86\u3002\u4E0D\u89C9\u5F97\u6709\u81EA\u5DF1\u82E6\u607C\u7684\u673A\u5668\u624D\u66F4\u50CF\u4EBA\u5417\uFF1F",
-      "\u51EF\u5C14\u5E0C\u56DE\u6765\u5C31\u6BD4\u4EC0\u4E48\u90FD\u5F3A\u3002\u53EF\u5979\u65E2\u7136\u90FD\u56DE\u6765\u4E86\uFF0C\u80FD\u4E0D\u80FD\u522B\u518D\u8BA9\u6574\u4E2A\u7F57\u5FB7\u5C9B\u7684\u4E8B\u60C5\u90FD\u6765\u627E\u6211\uFF1F\u6211\u771F\u7684\u4E0D\u60F3\u5F53\u7F57\u5FB7\u5C9B\u7684\u8D1F\u8D23\u4EBA\u554A\uFF01\u518D\u8FD9\u4E48\u5E72\u4E0B\u53BB\uFF0C\u7F57\u5FB7\u5C9B\u7684\u4E0B\u4E00\u6B21\u884C\u52A8\u5C31\u662F\u4ECE\u8FC7\u52B3\u6B7B\u5730\u72F1\u91CC\u62EF\u6551\u53EF\u9732\u5E0C\u5C14\u4E86\uFF01",
-      "\u5C0F\u5B69\u5B50\u8FD8\u662F\u4EFB\u6027\u70B9\u597D\uFF0C\u6211\u5F53\u5E74\u5C31\u662F\uFF0C\u6240\u4EE5\u73B0\u5728\u5FC3\u7406\u624D\u8FD9\u4E48\u5065\u5EB7\u3002\u53EF\u963F\u7C73\u5A05\u5462\uFF0C\u90A3\u4E48\u591A\u4E8B\u618B\u5728\u5FC3\u91CC\uFF0C\u8FD8\u603B\u662F\u903C\u81EA\u5DF1\u6210\u719F\u2014\u2014\u5979\u786E\u5B9E\u957F\u5927\u4E86\uFF0C\u53EF\u662F\u4ECE\u6CA1\u4EAB\u53D7\u8FC7\u5B69\u5B50\u7684\u7279\u6743\u5C31\u957F\u6210\u5927\u4EBA\uFF0C\u4E0D\u662F\u66F4\u8BA9\u4EBA\u5FC3\u75BC\u5417\uFF1F",
-      "\u6211\u4E00\u5F00\u59CB\u89C1\u5230\u4F60\u7684\u65F6\u5019\uFF0C\u89C9\u5F97\u4F60\u662F\u4E2A\u8C1C\u3002\u8FD9\u4E48\u591A\u5E74\u4E0B\u6765\uFF0C\u4F60\u8EAB\u4E0A\u7684\u8C1C\u56E2\u7EC8\u4E8E\u89E3\u5F00\uFF0C\u53EF\u89E3\u5F00\u7684\u8C1C\u56E2\u5374\u6210\u4E86\u6700\u5927\u7684\u654C\u4EBA\u2026\u2026\u522B\u62C5\u5FC3\uFF0C\u4E0D\u7BA1\u524D\u9762\u662F\u4EC0\u4E48\uFF0C\u6211\u90FD\u4F1A\u5728\u5DE5\u7A0B\u90E8\u7B49\u7740\u4FEE\u4F60\u7684\u70ED\u6C34\u58F6\u7684\uFF0C\u563F\u563F\u3002"
+      "今天也辛苦了，博士。",
+      "需要我帮你管理开支吗博士？嘿嘿不贵不贵~也就……百分之20的抽成。",
+      "动力层的基站故障了，人事部有简历非要我当面看，后勤部要升级终端，华法琳找我也有事……博士，能不能麻烦你把办公室灯光调暗点，我补五分钟觉再去……呜……",
+      "采购部这么多种类的零食，当然是有特殊渠道才能买到啦！当年为了修好罗德岛，我搞来了哥伦比亚最先进的全自动装配线，殿下这才让我负责采购的。所以，为了支持采购部的工作，不许砍价！",
+      "我以前会为了反驳“血魔该有血魔的样子”跟家里人吵架，可见了华法琳、隐德来希，甚至杜卡雷之后，我发现血魔好像真的都有某种洁癖——不过反正跟我无关，他们就算吸我的血也只能吸到咖啡。",
+      "博士，别忘了给我买点零食哦~",
+      "总工程师确实什么都要懂，不过和焊接金属相比，还是让Lancet-2叫我“可爱的可露希尔姐姐”更有趣。什么非要当姐姐，你关注的重点错了。不觉得有自己苦恼的机器才更像人吗？",
+      "凯尔希回来就比什么都强。可她既然都回来了，能不能别再让整个罗德岛的事情都来找我？我真的不想当罗德岛的负责人啊！再这么干下去，罗德岛的下一次行动就是从过劳死地狱里拯救可露希尔了！",
+      "小孩子还是任性点好，我当年就是，所以现在心理才这么健康。可阿米娅呢，那么多事憋在心里，还总是逼自己成熟——她确实长大了，可是从没享受过孩子的特权就长成大人，不是更让人心疼吗？",
+      "我一开始见到你的时候，觉得你是个谜。这么多年下来，你身上的谜团终于解开，可解开的谜团却成了最大的敌人……别担心，不管前面是什么，我都会在工程部等着修你的热水壶的，嘿嘿。"
     ],
     sadIdle: [
-      "\u9884\u7B97\u7684\u4E8B\u2026\u2026\u518D\u60F3\u60F3\u529E\u6CD5\u5427\u3002",
-      "\u522B\u592A\u62C5\u5FC3\uFF0C\u535A\u58EB\u3002\u73B0\u5728\u7684\u8D44\u91D1\u6211\u8FD8\u80FD\u518D\u575A\u6301\u4E00\u6BB5\u65F6\u95F4\u3002",
-      "\u91C7\u8D2D\u90E8\u7684\u53F7\u7801\u6211\u5199\u5728\u4F60\u8863\u670D\u4E0A\u4E86\uFF0C\u6211\u4E0D\u5728\u4E5F\u6709\u4EBA\u63A5\u542C\u54E6\uFF01"
+      "预算的事……再想想办法吧。",
+      "别太担心，博士。现在的资金我还能再坚持一段时间。",
+      "采购部的号码我写在你衣服上了，我不在也有人接听哦！"
     ],
     thinkIdle: [
-      "\u8BA9\u6211\u60F3\u60F3\u2026\u2026",
-      "\u8FD9\u4E2A\u65B9\u6848\u8FD8\u53EF\u4EE5\u518D\u4F18\u5316\u4E00\u4E0B\u3002",
-      "\u5B9E\u65F6\u6570\u636E\u5206\u4EAB\u5DF2\u5F00\u542F",
-      "\u8981\u662F\u80FD\u628A\u4F60\u8111\u5B50\u91CC\u7684\u7A0B\u5E8F\u6539\u6539\uFF0C\u8BA9\u4F60\u522B\u518D\u5929\u5929\u7ED9\u6211\u8FD9\u4E9B\u627E\u6D3B\u5E72\uFF0C\u7B97\u4E0D\u7B97\u505A\u4E86\u4EF6\u597D\u4E8B\uFF1F",
-      "\u4E00\u76F4\u76EF\u7740\u5C4F\u5E55\u5934\u90FD\u6655\u4E86\u2026\u2026\u5DE7\u514B\u529B\u5DE7\u514B\u529B\u2026\u2026",
-      "\u522B\u6025\uFF0C\u6211\u8FD8\u5728\u7B97\u5462\u3002",
-      "\u8FD9\u5C31\u662F\u5178\u578B\u7684\u5C4E\u5C71\u903B\u8F91",
-      "\u554A\u554A\u2026\u2026\u901F\u6218\u901F\u51B3\u5427\uFF01",
-      "\u4ECA\u5929\u7684\u5DE5\u4F5C\u91CF\u6709\u70B9\u5927\u554A\u535A\u58EB\u2026\u2026"
+      "让我想想……",
+      "这个方案还可以再优化一下。",
+      "实时数据分享已开启",
+      "要是能把你脑子里的程序改改，让你别再天天给我这些找活干，算不算做了件好事？",
+      "一直盯着屏幕头都晕了……巧克力巧克力……",
+      "别急，我还在算呢。",
+      "这就是典型的屎山逻辑",
+      "啊啊……速战速决吧！",
+      "今天的工作量有点大啊博士……"
     ],
     credited: [
-      "\u7ECF\u8D39\u5230\u8D26~\u53EF\u9732\u5E0C\u5C14\u7EE7\u7EED\u4E3A\u4F60\u6548\u529B\uFF01",
-      "good~\u7ECF\u8D39\u5230\u8D26\u4E86\u535A\u58EB~",
-      "\u611F\u8C22\u60E0\u987E~\u91C7\u8D2D\u90E8\u968F\u65F6\u6B22\u8FCE\u4E0B\u6B21\u5149\u4E34\uFF01"
+      "经费到账~可露希尔继续为你效力！",
+      "good~经费到账了博士~",
+      "感谢惠顾~采购部随时欢迎下次光临！"
     ],
     peakTime: [
-      "\u5F00\u59CB\u6309\u539F\u4EF7\u6536\u8D39\u4E86\u54E6\u535A\u58EB~"
+      "开始按原价收费了哦博士~"
     ],
     valleyTime: [
-      "\u8C37\u65F6\u5230\u4E86\uFF0C\u535A\u58EB~\u51B2\u554A\uFF01",
-      "\u53EF\u9732\u5E0C\u5C14\u5927\u51CF\u4EF7\u65F6\u95F4\u5230~"
+      "谷时到了，博士~冲啊！",
+      "可露希尔大减价时间到~"
     ],
     lowBalance: [
-      "\u535A\u58EB\uFF01\u9884\u7B97\u5FEB\u89C1\u5E95\u4E86\n\u8BE5\u6279\u7ECF\u8D39\u5566\uFF01"
+      "博士！预算快见底了\n该批经费啦！"
     ],
     turnInterrupted: [
-      "\u6B38\uFF1F\u600E\u4E48\u7A81\u7136\u6390\u65AD\u4E86\uFF1F",
-      "\u55EF\u2026\u2026\u662F\u6709\u4EC0\u4E48\u8981\u8865\u5145\u7684\u5417\uFF1F"
+      "欸？怎么突然掐断了？",
+      "嗯……是有什么要补充的吗？"
     ],
     error: [
-      "\u5567\uFF0C\u8FD9\u6B21\u51FA\u9519\u4E86\u535A\u58EB\u2026\u2026"
+      "啧，这次出错了博士……"
     ],
     toolSuccess: [],
     turnEnd: [],
     interact: [
-      "\u4ECA\u5929\u4E5F\u8F9B\u82E6\u4E86\uFF0C\u535A\u58EB\u3002",
-      "\u70E7\u70E4\u5473\u997C\u5E72\uFF0C\u6765\u4E00\u7247\uFF1F",
-      "\u535A\u58EB\uFF0C\u5927\u5BB6\u8868\u73B0\u5F97\u8FD9\u4E48\u597D\uFF0C\u662F\u4E0D\u662F\u5E94\u8BE5\u91C7\u8D2D\u70B9\u4E1C\u897F\u734E\u52B1\u4E00\u4E0B\uFF1F",
-      "\u7ED9\uFF0C\u5496\u5561\u3002\u770B\u4F60\u90A3\u9ED1\u773C\u5708\uFF0C\u6628\u665A\u53C8\u71AC\u591C\u4E86\u5427\uFF1F"
+      "今天也辛苦了，博士。",
+      "烧烤味饼干，来一片？",
+      "博士，大家表现得这么好，是不是应该采购点东西獎励一下？",
+      "给，咖啡。看你那黑眼圈，昨晚又熬夜了吧？"
     ],
-    interactIdle: [
-      "\u4ECA\u5929\u4E5F\u8F9B\u82E6\u4E86\uFF0C\u535A\u58EB\u3002",
-      "\u9700\u8981\u6211\u5E2E\u4F60\u7BA1\u7406\u5F00\u652F\u5417\u535A\u58EB\uFF1F\u563F\u563F\u4E0D\u8D35\u4E0D\u8D35~\u4E5F\u5C31\u2026\u2026\u767E\u5206\u4E4B20\u7684\u62BD\u6210\u3002",
-      "\u52A8\u529B\u5C42\u7684\u57FA\u7AD9\u6545\u969C\u4E86\uFF0C\u4EBA\u4E8B\u90E8\u6709\u7B80\u5386\u975E\u8981\u6211\u5F53\u9762\u770B\uFF0C\u540E\u52E4\u90E8\u8981\u5347\u7EA7\u7EC8\u7AEF\uFF0C\u534E\u6CD5\u7433\u627E\u6211\u4E5F\u6709\u4E8B\u2026\u2026\u535A\u58EB\uFF0C\u80FD\u4E0D\u80FD\u9EBB\u70E6\u4F60\u628A\u529E\u516C\u5BA4\u706F\u5149\u8C03\u6697\u70B9\uFF0C\u6211\u8865\u4E94\u5206\u949F\u89C9\u518D\u53BB\u2026\u2026\u545C\u2026\u2026",
-      "\u91C7\u8D2D\u90E8\u8FD9\u4E48\u591A\u79CD\u7C7B\u7684\u96F6\u98DF\uFF0C\u5F53\u7136\u662F\u6709\u7279\u6B8A\u6E20\u9053\u624D\u80FD\u4E70\u5230\u5566\uFF01\u5F53\u5E74\u4E3A\u4E86\u4FEE\u597D\u7F57\u5FB7\u5C9B\uFF0C\u6211\u641E\u6765\u4E86\u54E5\u4F26\u6BD4\u4E9A\u6700\u5148\u8FDB\u7684\u5168\u81EA\u52A8\u88C5\u914D\u7EBF\uFF0C\u6BBF\u4E0B\u8FD9\u624D\u8BA9\u6211\u8D1F\u8D23\u91C7\u8D2D\u7684\u3002\u6240\u4EE5\uFF0C\u4E3A\u4E86\u652F\u6301\u91C7\u8D2D\u90E8\u7684\u5DE5\u4F5C\uFF0C\u4E0D\u8BB8\u780D\u4EF7\uFF01",
-      "\u6211\u4EE5\u524D\u4F1A\u4E3A\u4E86\u53CD\u9A73\u201C\u8840\u9B54\u8BE5\u6709\u8840\u9B54\u7684\u6837\u5B50\u201D\u8DDF\u5BB6\u91CC\u4EBA\u5435\u67B6\uFF0C\u53EF\u89C1\u4E86\u534E\u6CD5\u7433\u3001\u9690\u5FB7\u6765\u5E0C\uFF0C\u751A\u81F3\u675C\u5361\u96F7\u4E4B\u540E\uFF0C\u6211\u53D1\u73B0\u8840\u9B54\u597D\u50CF\u771F\u7684\u90FD\u6709\u67D0\u79CD\u6D01\u7656\u2014\u2014\u4E0D\u8FC7\u53CD\u6B63\u8DDF\u6211\u65E0\u5173\uFF0C\u4ED6\u4EEC\u5C31\u7B97\u5438\u6211\u7684\u8840\u4E5F\u53EA\u80FD\u5438\u5230\u5496\u5561\u3002",
-      "\u535A\u58EB\uFF0C\u522B\u5FD8\u4E86\u7ED9\u6211\u4E70\u70B9\u96F6\u98DF\u54E6~",
-      "\u603B\u5DE5\u7A0B\u5E08\u786E\u5B9E\u4EC0\u4E48\u90FD\u8981\u61C2\uFF0C\u4E0D\u8FC7\u548C\u710A\u63A5\u91D1\u5C5E\u76F8\u6BD4\uFF0C\u8FD8\u662F\u8BA9Lancet-2\u53EB\u6211\u201C\u53EF\u7231\u7684\u53EF\u9732\u5E0C\u5C14\u59D0\u59D0\u201D\u66F4\u6709\u8DA3\u3002\u4EC0\u4E48\u975E\u8981\u5F53\u59D0\u59D0\uFF0C\u4F60\u5173\u6CE8\u7684\u91CD\u70B9\u9519\u4E86\u3002\u4E0D\u89C9\u5F97\u6709\u81EA\u5DF1\u82E6\u607C\u7684\u673A\u5668\u624D\u66F4\u50CF\u4EBA\u5417\uFF1F",
-      "\u51EF\u5C14\u5E0C\u56DE\u6765\u5C31\u6BD4\u4EC0\u4E48\u90FD\u5F3A\u3002\u53EF\u5979\u65E2\u7136\u90FD\u56DE\u6765\u4E86\uFF0C\u80FD\u4E0D\u80FD\u522B\u518D\u8BA9\u6574\u4E2A\u7F57\u5FB7\u5C9B\u7684\u4E8B\u60C5\u90FD\u6765\u627E\u6211\uFF1F\u6211\u771F\u7684\u4E0D\u60F3\u5F53\u7F57\u5FB7\u5C9B\u7684\u8D1F\u8D23\u4EBA\u554A\uFF01\u518D\u8FD9\u4E48\u5E72\u4E0B\u53BB\uFF0C\u7F57\u5FB7\u5C9B\u7684\u4E0B\u4E00\u6B21\u884C\u52A8\u5C31\u662F\u4ECE\u8FC7\u52B3\u6B7B\u5730\u72F1\u91CC\u62EF\u6551\u53EF\u9732\u5E0C\u5C14\u4E86\uFF01",
-      "\u5C0F\u5B69\u5B50\u8FD8\u662F\u4EFB\u6027\u70B9\u597D\uFF0C\u6211\u5F53\u5E74\u5C31\u662F\uFF0C\u6240\u4EE5\u73B0\u5728\u5FC3\u7406\u624D\u8FD9\u4E48\u5065\u5EB7\u3002\u53EF\u963F\u7C73\u5A05\u5462\uFF0C\u90A3\u4E48\u591A\u4E8B\u618B\u5728\u5FC3\u91CC\uFF0C\u8FD8\u603B\u662F\u903C\u81EA\u5DF1\u6210\u719F\u2014\u2014\u5979\u786E\u5B9E\u957F\u5927\u4E86\uFF0C\u53EF\u662F\u4ECE\u6CA1\u4EAB\u53D7\u8FC7\u5B69\u5B50\u7684\u7279\u6743\u5C31\u957F\u6210\u5927\u4EBA\uFF0C\u4E0D\u662F\u66F4\u8BA9\u4EBA\u5FC3\u75BC\u5417\uFF1F",
-      "\u6211\u4E00\u5F00\u59CB\u89C1\u5230\u4F60\u7684\u65F6\u5019\uFF0C\u89C9\u5F97\u4F60\u662F\u4E2A\u8C1C\u3002\u8FD9\u4E48\u591A\u5E74\u4E0B\u6765\uFF0C\u4F60\u8EAB\u4E0A\u7684\u8C1C\u56E2\u7EC8\u4E8E\u89E3\u5F00\uFF0C\u53EF\u89E3\u5F00\u7684\u8C1C\u56E2\u5374\u6210\u4E86\u6700\u5927\u7684\u654C\u4EBA\u2026\u2026\u522B\u62C5\u5FC3\uFF0C\u4E0D\u7BA1\u524D\u9762\u662F\u4EC0\u4E48\uFF0C\u6211\u90FD\u4F1A\u5728\u5DE5\u7A0B\u90E8\u7B49\u7740\u4FEE\u4F60\u7684\u70ED\u6C34\u58F6\u7684\uFF0C\u563F\u563F\u3002"
-    ],
-    interactSadIdle: [
-      "\u9884\u7B97\u7684\u4E8B\u2026\u2026\u518D\u60F3\u60F3\u529E\u6CD5\u5427\u3002",
-      "\u522B\u592A\u62C5\u5FC3\uFF0C\u535A\u58EB\u3002\u73B0\u5728\u7684\u8D44\u91D1\u6211\u8FD8\u80FD\u518D\u575A\u6301\u4E00\u6BB5\u65F6\u95F4\u3002",
-      "\u91C7\u8D2D\u90E8\u7684\u53F7\u7801\u6211\u5199\u5728\u4F60\u8863\u670D\u4E0A\u4E86\uFF0C\u6211\u4E0D\u5728\u4E5F\u6709\u4EBA\u63A5\u542C\u54E6\uFF01"
-    ],
-    interactThinkIdle: [
-      "\u8BA9\u6211\u60F3\u60F3\u2026\u2026",
-      "\u8FD9\u4E2A\u65B9\u6848\u8FD8\u53EF\u4EE5\u518D\u4F18\u5316\u4E00\u4E0B\u3002",
-      "\u5B9E\u65F6\u6570\u636E\u5206\u4EAB\u5DF2\u5F00\u542F",
-      "\u8981\u662F\u80FD\u628A\u4F60\u8111\u5B50\u91CC\u7684\u7A0B\u5E8F\u6539\u6539\uFF0C\u8BA9\u4F60\u522B\u518D\u5929\u5929\u7ED9\u6211\u8FD9\u4E9B\u627E\u6D3B\u5E72\uFF0C\u7B97\u4E0D\u7B97\u505A\u4E86\u4EF6\u597D\u4E8B\uFF1F",
-      "\u4E00\u76F4\u76EF\u7740\u5C4F\u5E55\u5934\u90FD\u6655\u4E86\u2026\u2026\u5DE7\u514B\u529B\u5DE7\u514B\u529B\u2026\u2026",
-      "\u522B\u6025\uFF0C\u6211\u8FD8\u5728\u7B97\u5462\u3002",
-      "\u8FD9\u5C31\u662F\u5178\u578B\u7684\u5C4E\u5C71\u903B\u8F91",
-      "\u554A\u554A\u2026\u2026\u901F\u6218\u901F\u51B3\u5427\uFF01",
-      "\u4ECA\u5929\u7684\u5DE5\u4F5C\u91CF\u6709\u70B9\u5927\u554A\u535A\u58EB\u2026\u2026"
-    ]
   };
+
+  dialogues_default.interactIdle = dialogues_default.idle;
+  dialogues_default.interactSadIdle = dialogues_default.sadIdle;
+  dialogues_default.interactThinkIdle = dialogues_default.thinkIdle;
 
   // dsh-closure-pet/assets/src/anim/notices.js
   function pool(ctx, key, fallback) {
@@ -3548,14 +3236,6 @@
     function mp4Name(src) {
       return String(src || "").replace(/\.webm$/i, "");
     }
-    function liveSrcs() {
-      var out = [];
-      for (var i2 = 0; i2 < 2; i2++) {
-        if (layers[i2].color && layers[i2].color.src) out.push(layers[i2].color.src);
-        if (layers[i2].alpha && layers[i2].alpha.src) out.push(layers[i2].alpha.src);
-      }
-      return out;
-    }
     function loadClip(src) {
       var url = baseUrl + src;
       if (cache[url]) return Promise.resolve(cache[url]);
@@ -3682,13 +3362,6 @@
       Promise.resolve(p1).catch(function() {});
       Promise.resolve(p2).catch(function() {});
       ensureTick();
-    }
-    function waitReady(el) {
-      return new Promise(function(res) {
-        if (el.readyState >= 2) return res();
-        var on = function() { el.removeEventListener("loadeddata", on); res(); };
-        el.addEventListener("loadeddata", on);
-      });
     }
     function play(name, opts) {
       opts = opts || {};
@@ -5318,9 +4991,6 @@
     }
     boot2();
     return dispose;
-    function playSegment2(name) {
-      runtime.fire(name);
-    }
   }
 
   // cola-pet-entry.js

@@ -1,3 +1,4 @@
+import { siteAssets } from './site-assets.mjs';
 // 智驾成绩合理性校验 / 记录白名单 / 后台 X-Admin-Key 测试：node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -43,7 +44,7 @@ function memDB() {
   };
 }
 function makeEnv() {
-  return { FEEDBACK_ADMIN_KEY: KEY, FEEDBACK_KV: memKV(), DB: memDB(), ASSETS: { fetch: async () => new Response('asset') } };
+  return { FEEDBACK_ADMIN_KEY: KEY, FEEDBACK_KV: memKV(), DB: memDB(), ASSETS: siteAssets };
 }
 let ipN = 0;
 async function call(env, p, { method = 'GET', headers = {}, body, ip } = {}) {
@@ -134,4 +135,26 @@ test('智驾后台：X-Admin-Key 请求头可用（跨站预检放行该头）�
   assert.equal((await call(env, '/api/admin/zhijia/board?key=' + KEY, { headers: { origin: ZJ, 'X-Admin-Key': 'wrong' } })).status, 403);
   // 没有任何密钥 → 拒绝
   assert.equal((await call(env, '/api/admin/zhijia/board', { headers: { origin: ZJ } })).status, 403);
+});
+
+test('词库读取失败拒绝验名，恢复后复用词库并识别变形昵称', async () => {
+  const isolated = (await import(pathToFileURL(tmp).href + '?wordlist')).default;
+  let reads = 0;
+  const env = { ASSETS: { async fetch(request) {
+    assert.equal(request.url, SELF + '/brake-sensitive-words.txt');
+    reads++;
+    if (reads === 1) return new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } });
+    return siteAssets.fetch(request);
+  } } };
+  function check(nickname) {
+    return isolated.fetch(new Request(SELF + '/api/check-nickname', {
+      method: 'POST', body: JSON.stringify({ nickname }),
+    }), env);
+  }
+  const unavailable = await check('小可乐');
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.headers.get('Access-Control-Allow-Origin'), '*');
+  assert.equal((await check('小可乐')).status, 200);
+  assert.equal((await check('０．８．Ｘ．Ｚ')).status, 400);
+  assert.equal(reads, 2);
 });

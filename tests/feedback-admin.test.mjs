@@ -1,3 +1,4 @@
+import { siteAssets } from './site-assets.mjs';
 // 反馈系统 / 后台登录加固测试：node --test tests/
 // _worker.js 是 Pages 高级模式入口，这里复制成 .mjs 再导入（仓库根目录不放 package.json，避免影响 Pages 构建）
 import test from 'node:test';
@@ -48,7 +49,7 @@ function makeEnv(extra = {}) {
       'fb/2_b.png': { data: new Uint8Array([1, 2, 3]), type: 'image/png' },
       'other/secret.txt': { data: new Uint8Array([1]), type: 'text/plain' },
     }),
-    ASSETS: { fetch: async () => new Response('asset', { status: 200 }) },
+    ASSETS: siteAssets,
     ...extra,
   };
 }
