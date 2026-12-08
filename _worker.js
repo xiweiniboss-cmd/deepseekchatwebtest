@@ -357,6 +357,12 @@ function cleanMessages(messages){
       out.toks = Math.round(toks);
       out.ms = Math.round(ms);
     }
+    const receipt = m.receipt;
+    if (role === 'assistant' && receipt &&
+        Number.isSafeInteger(receipt.inputTokens) && receipt.inputTokens >= 0 &&
+        Number.isSafeInteger(receipt.costMicros) && receipt.costMicros >= 0) {
+      out.receipt = { inputTokens: receipt.inputTokens, costMicros: receipt.costMicros };
+    }
     return out;
   });
 }
@@ -593,6 +599,21 @@ function usageCost6(tier, hit, miss, out, peak, pricing){
   const yuan = ((hit / 1e6) * pricing[tier + '_hit'] + (miss / 1e6) * pricing[tier + '_miss'] + (out / 1e6) * pricing[tier + '_out']) * m;
   return Math.round(yuan * 1e6);
 }
+function chatUsageCharge(model, usage, searched, pricing, now){
+  const tier = modelTier(model);
+  const peak = isPeakTime(now, pricing.holidays);
+  let costMicros = searched ? Math.round(num0(pricing.search) / 1000 * 1e6) : 0;
+  let inputTokens = 0, outputTokens = 0, hit = 0, miss = 0;
+  if (usage) {
+    inputTokens = num0(usage.prompt_tokens);
+    outputTokens = num0(usage.completion_tokens);
+    hit = usage.prompt_cache_hit_tokens != null ? num0(usage.prompt_cache_hit_tokens)
+        : num0(usage.prompt_tokens_details && usage.prompt_tokens_details.cached_tokens);
+    miss = usage.prompt_cache_miss_tokens != null ? num0(usage.prompt_cache_miss_tokens) : Math.max(0, inputTokens - hit);
+    costMicros += usageCost6(tier, hit, miss, outputTokens, peak, pricing);
+  }
+  return { costMicros, inputTokens, outputTokens, tier, peak, hit, miss };
+}
 // 转正过的预记账编号表（编号 → 当时入账的估算金额），只留最近 300 条
 // pp：按真实 usage 记过账的预记账编号（编号 → 当时的估算），删号时这笔估算已并入合计的，并账时扣掉
 function stPut(obj, key, c6, field){
@@ -650,17 +671,8 @@ async function recordUsage(kv, uname, model, usage, searched, pricing, now, opts
   opts = opts || {};
   pricing = pricing || DEFAULT_PRICING;
   now = now || Date.now();
-  const tier = modelTier(model);
-  const peak = isPeakTime(now, pricing.holidays);
-  let delta = Math.round(num0(opts.extra6)), hit = 0, miss = 0, pt = 0, ct = 0;
-  if (searched) delta += Math.round(num0(pricing.search) / 1000 * 1e6);
-  if (usage) {
-    pt = num0(usage.prompt_tokens); ct = num0(usage.completion_tokens);
-    hit = usage.prompt_cache_hit_tokens != null ? num0(usage.prompt_cache_hit_tokens)
-        : num0(usage.prompt_tokens_details && usage.prompt_tokens_details.cached_tokens);
-    miss = usage.prompt_cache_miss_tokens != null ? num0(usage.prompt_cache_miss_tokens) : Math.max(0, pt - hit);
-    delta += usageCost6(tier, hit, miss, ct, peak, pricing);
-  }
+  const { costMicros, inputTokens: pt, outputTokens: ct, tier, peak, hit, miss } = chatUsageCharge(model, usage, searched, pricing, now);
+  let delta = Math.round(num0(opts.extra6)) + costMicros;
   // 账号还在不在：代号变了（删了又同名注册），或有这个代号的删除标记，都算已删除。
   // 读用户失败、或用户记录还读不到，都当作没变（和 handleChat 读不到代号时不传 gen 一致）
   let gone = false, mk = null;
@@ -1231,7 +1243,7 @@ async function handleChat(request, env, ctx) {
       return json({ ok: false, error: msg }, r.status);
     }
     // 截获 usage 统计 token。上游由服务端自己读到底：用户点停止或断线后也继续读，拿到 usage 再记账（交给 waitUntil）
-    let buf = '', usageDone = false, clientGone = false;
+    let buf = '', usageDone = false, clientGone = false, receipt = null;
     const dec = new TextDecoder();
     const scan = function(text){
       buf += text;
@@ -1242,7 +1254,15 @@ async function handleChat(request, env, ctx) {
         if (t.startsWith('data:') && t !== 'data: [DONE]') {
           try {
             const j = JSON.parse(t.slice(5).trim());
-            if (j.usage && j.usage.total_tokens && !usageDone) { usageDone = true; bill(j.usage); }
+            if (j.usage && j.usage.total_tokens && !usageDone) {
+              usageDone = true;
+              bill(j.usage);
+              if (Number.isSafeInteger(j.usage.prompt_tokens) && j.usage.prompt_tokens >= 0 &&
+                  Number.isSafeInteger(j.usage.completion_tokens) && j.usage.completion_tokens >= 0) {
+                const { inputTokens, costMicros } = chatUsageCharge(model, j.usage, searched, pricing0, t0);
+                receipt = { inputTokens, costMicros };
+              }
+            }
           } catch(e){}
         }
       }
@@ -1252,45 +1272,34 @@ async function handleChat(request, env, ctx) {
     writer.closed.catch(function(){ clientGone = true; });
     const reader = r.body.getReader();
     const enc = new TextEncoder();
+    async function forwardChunk(chunk) {
+      if (clientGone) return;
+      // 客户端读得慢时最多等 60 秒，然后继续读取上游以完成记账。
+      let timer;
+      const result = await Promise.race([
+        writer.write(chunk).then(function(){ return true; }, function(){ return false; }),
+        new Promise(function(resolve){ timer = setTimeout(function(){ resolve(null); }, 60000); }),
+      ]);
+      clearTimeout(timer);
+      if (result !== true) clientGone = true;
+      if (result === null) writer.abort().catch(function(){});
+    }
     const pump = (async function(){
       try {
         while (true) {
           const rd = await reader.read();
           if (rd.done) break;
-          if (!clientGone) {
-            // 背压：客户端读得慢就等一等，最多等 60 秒；超时当作断线，继续把上游读完好记账
-            let tm = null;
-            const rdy = await Promise.race([
-              writer.ready.then(function(){ return 1; }, function(){ return 0; }),
-              new Promise(function(res){ tm = setTimeout(function(){ res(2); }, 60000); }),
-            ]);
-            clearTimeout(tm);
-            if (rdy !== 1) { clientGone = true; if (rdy === 2) writer.abort().catch(function(){}); }
-            if (!clientGone) {
-              let wtm = null;
-              const wok = await Promise.race([
-                writer.write(rd.value).then(function(){ return 1; }, function(){ return 0; }),
-                new Promise(function(res){ wtm = setTimeout(function(){ res(2); }, 60000); }),
-              ]);
-              clearTimeout(wtm);
-              if (wok !== 1) { clientGone = true; if (wok === 2) writer.abort().catch(function(){}); }
-            }
-          }
+          await forwardChunk(rd.value);
           try { scan(dec.decode(rd.value, { stream: true })); } catch(e){}
         }
-        try { scan(dec.decode() + '\n'); } catch(e){}
-        if (!clientGone) await writer.close().catch(function(){});
       } catch(e){
-        if (!clientGone) {
-          try {
-            const errMsg = (e && e.message) ? String(e.message).slice(0, 200) : '上游连接中断';
-            await writer.write(enc.encode('data: ' + JSON.stringify({ error: { message: '流式传输中断：' + errMsg } }) + '\n\n'));
-            await writer.close();
-          } catch(e2){
-            try { await writer.abort(e); } catch(e3){}
-          }
-        }
+        const errMsg = (e && e.message) ? String(e.message).slice(0, 200) : '上游连接中断';
+        await forwardChunk(enc.encode('\n\ndata: ' + JSON.stringify({ error: { message: '流式传输中断：' + errMsg } }) + '\n\n'));
       } finally {
+        try { scan(dec.decode() + '\n'); } catch(e){}
+        // 聊天页会读到流结束，在上游的 [DONE] 后读到本站用量账单。
+        if (receipt) await forwardChunk(enc.encode('\n\nevent: cola-receipt\ndata: ' + JSON.stringify({ cola_receipt: receipt }) + '\n\n'));
+        if (!clientGone) await writer.close().catch(function(){});
         if (finishTask) await finishTask();
         if (!usageDone) await bill('nousage');
       }

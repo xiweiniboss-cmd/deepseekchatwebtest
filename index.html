@@ -26,6 +26,7 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 .msg .mtime{ display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; font-size:11px; color:var(--muted); margin-top:6px; opacity:.7; }
 .msg.user .mtime{ justify-content:flex-end; }
 .msg .mspeed{ font-variant-numeric:tabular-nums; letter-spacing:.02em; }
+.musage{ align-self:flex-start; max-width:88%; display:flex; flex-wrap:wrap; gap:4px 16px; margin-top:-8px; padding:5px 10px; border:1px solid var(--user); border-radius:10px; background:var(--card); color:var(--text); font-size:13px; line-height:1.5; font-variant-numeric:tabular-nums; }
 #tokRateBar{ flex:none; font-size:12px; line-height:1.2; color:var(--muted); font-variant-numeric:tabular-nums; letter-spacing:.04em; white-space:nowrap; }
 #tokRateBar[hidden]{ display:none !important; }
 .msg .think .think-head{ color:var(--acc); user-select:none; }
@@ -735,6 +736,27 @@ function setMsgSpeed(div, toks, ms){
   el.textContent = label;
   setDialogRate(toks, ms);
 }
+function validChatReceipt(receipt){
+  return receipt && Number.isSafeInteger(receipt.inputTokens) && receipt.inputTokens >= 0 &&
+    Number.isSafeInteger(receipt.costMicros) && receipt.costMicros >= 0;
+}
+function formatReceiptCost(receipt){
+  return '¥' + (receipt.costMicros / 1000000).toLocaleString('zh-CN', { minimumFractionDigits:2, maximumFractionDigits:6 });
+}
+function addMsgReceipt(div, receipt){
+  var line = document.createElement('div');
+  line.className = 'musage';
+  if (validChatReceipt(receipt)) {
+    var context = document.createElement('span');
+    context.textContent = '上下文 ' + receipt.inputTokens.toLocaleString('zh-CN') + ' tokens';
+    var cost = document.createElement('span');
+    cost.textContent = '额度消耗 ' + formatReceiptCost(receipt);
+    line.append(context, cost);
+  } else {
+    line.textContent = '用量和费用未返回';
+  }
+  div.after(line);
+}
 function pinMsgFooter(div){
   if (!div) return;
   var tm = div.querySelector('.mtime');
@@ -1031,7 +1053,7 @@ async function doSend(sendOpts){
   var hint = document.querySelector('.hint');
   if (hint) hint.remove();
   sending = true;
-  var usageToks = 0, genMs = 0;
+  var usageToks = 0, genMs = 0, receipt = null, replyMessage = null;
   setChatWorkMode(reqEffortIdx > 0 ? 'thinking' : 'outputting');
   var btn = $('sendBtn'); btn.classList.add('stop'); btn.setAttribute('aria-label', '停止'); btn.setAttribute('title', '停止');
   var aiTs = Date.now();
@@ -1175,6 +1197,7 @@ async function doSend(sendOpts){
         if (j && j.error) {
           sseError = (typeof j.error === 'string' ? j.error : (j.error.message || JSON.stringify(j.error))) || '上游返回错误';
         }
+        if (j && validChatReceipt(j.cola_receipt)) receipt = j.cola_receipt;
         takeUsage(j);
         var ch = (j.choices || [])[0] || {};
         if (ch.finish_reason) finishReason = String(ch.finish_reason);
@@ -1266,6 +1289,7 @@ async function doSend(sendOpts){
       var aiMsg = { role:'assistant', content: bodyText, t: Date.now() };
       if (usageToks && genMs) { aiMsg.toks = usageToks; aiMsg.ms = genMs; setMsgSpeed(aiDiv, usageToks, genMs); }
       messages.push(aiMsg);
+      replyMessage = aiMsg;
       attachActions(aiDiv, messages.length - 1);
       pinMsgFooter(aiDiv);
     }
@@ -1291,6 +1315,7 @@ async function doSend(sendOpts){
         if (usageToks && genMs) { stopMsg.toks = usageToks; stopMsg.ms = genMs; setMsgSpeed(aiDiv, usageToks, genMs); }
         else if (genMs) updateLiveRate();
         messages.push(stopMsg);
+        replyMessage = stopMsg;
         attachActions(aiDiv, messages.length - 1);
         pinMsgFooter(aiDiv);
       } else if (thinkDiv) {
@@ -1308,6 +1333,7 @@ async function doSend(sendOpts){
         if (bodyDiv) bodyDiv.innerHTML = md(bodyText, { asFiles: true });
         var partMsg = { role:'assistant', content: bodyText, t: Date.now() };
         messages.push(partMsg);
+        replyMessage = partMsg;
         attachActions(aiDiv, messages.length - 1);
         pinMsgFooter(aiDiv);
         showErr('连接中断（已保留部分回复）：' + (e.message || '请求失败'));
@@ -1333,6 +1359,11 @@ async function doSend(sendOpts){
       }
     }
   }
+  if (replyMessage) {
+    if (receipt) replyMessage.receipt = receipt;
+    addMsgReceipt(aiDiv, receipt);
+    if (aiDiv.isConnected) $('chat').scrollTop = $('chat').scrollHeight;
+  }
   sending = false;
   setChatWorkMode('idle');
   btn.classList.remove('stop'); btn.setAttribute('aria-label', '发送'); btn.setAttribute('title', '发送');
@@ -1341,6 +1372,10 @@ async function doSend(sendOpts){
   if (chatTsHasKey) setChatTsVisible(false);
   chatTsResume = null;
   saveHistory();
+  var pet = window.__dshClosurePet;
+  if (receipt && authToken && pet && pet.phase === 'running' && typeof pet.showBubble === 'function') {
+    pet.showBubble('本次消耗额度 ' + formatReceiptCost(receipt), 5000);
+  }
   if (earlyAnswerThink) {
     var carriedThink = earlyAnswerThink;
     setTimeout(function(){ doSend({ effortIdx: 0, resumeThink: carriedThink }); }, 0);
@@ -1599,8 +1634,10 @@ function renderMessages(){
         return md(String(p.text||''), mdOpts);
       }).join('');
     }else html=md(String(m.content||''), mdOpts);
-    addMsg(isAi?'ai':'user',html,m.t, isAi ? i : null, (m.toks && m.ms) ? { toks:m.toks, ms:m.ms } : null);
+    var div = addMsg(isAi?'ai':'user',html,m.t, isAi ? i : null, (m.toks && m.ms) ? { toks:m.toks, ms:m.ms } : null);
+    if (isAi && validChatReceipt(m.receipt)) addMsgReceipt(div, m.receipt);
   });
+  chat.scrollTop = chat.scrollHeight;
   refreshDialogRate();
 }
 async function loadHistory(){
