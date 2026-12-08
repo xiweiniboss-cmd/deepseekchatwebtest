@@ -311,13 +311,23 @@ async function runPetHarness({ safariSprite = false } = {}) {
     document,
     docEl,
     listeners,
+    timers,
+    flushTimers: async (maxMs = 300) => {
+      for (const timer of timers.slice()) {
+        if (!timer.cleared && !timer.raf && timer.ms <= maxMs) {
+          timer.cleared = true;
+          timer.fn();
+          await settleAsync();
+        }
+      }
+    },
     getLoadCalls: () => loadCalls,
     getDecodeCalls: () => decodeCalls,
   };
 }
 
 test('Chrome 视频桌宠：预热后零延迟同步响应点击，连续点击立即交替不积压，微抖动不被误判为拖拽', async () => {
-  const { api, document, docEl, listeners, getLoadCalls } = await runPetHarness({ safariSprite: false });
+  const { api, document, docEl, listeners, getLoadCalls, flushTimers } = await runPetHarness({ safariSprite: false });
   assert.equal(api.phase, 'running');
   assert.equal(api.animation, 'Idle');
   const loadsAfterPrewarm = getLoadCalls();
@@ -353,16 +363,16 @@ test('Chrome 视频桌宠：预热后零延迟同步响应点击，连续点击�
   assert.equal(api.layers.queue.length, 0);
 
   const bubbleTextEl = document.getElementById('dsh-closure-pet-bubble').children[1];
-  const firstBubbleHtml = bubbleTextEl.innerHTML;
 
-  // 动画播放中途立即再点：应立即切换到另一支交互动作且不重复台词
+  // 动画播放中途立即再点：应立即切换到另一支交互动作；气泡延后到连点窗口结束再出，避免三连击反馈时闪 tok/s
   emit('pointerdown', { target: firstShape, clientX: posBefore.x + 100, clientY: posBefore.y + 80 });
   emit('pointerup', { target: firstShape, clientX: posBefore.x + 100, clientY: posBefore.y + 80 });
   const secondClip = api.animation;
   assert.notEqual(secondClip, firstClip, '播放中再次点击应立即切换到另一支动作');
-  assert.notEqual(bubbleTextEl.innerHTML, firstBubbleHtml, '连续点击不应重复同一句台词');
   assert.equal(api.layers.queue.length, 0);
   assert.equal(getLoadCalls(), loadsAfterPrewarm, '连续点击也不应再次调用 video.load()');
+  await flushTimers(300);
+  assert.ok(String(bubbleTextEl.innerHTML || '').length > 0, '连点窗口结束后应出现气泡台词');
 
   // 真实拖拽：使用 GPU translate3d 更新坐标
   const petHost = document.getElementById('dsh-closure-pet');
