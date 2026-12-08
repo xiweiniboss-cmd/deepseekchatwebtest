@@ -156,6 +156,8 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 #siteLoadToggle[aria-expanded="true"], #siteLoadToggle:active{ background:var(--user); }
 #siteLoadToggle:focus-visible{ outline:2px solid var(--load-focus); outline-offset:2px; }
 #siteLoadPanel{ position:absolute; inset-inline-end:0; bottom:calc(100% + 8px); width:min(100%, 360px); z-index:55; padding:16px; border:1px solid var(--user); border-radius:16px; background:var(--card); box-shadow:0 12px 32px rgba(0,0,0,.36); }
+#siteLoadPanel{ max-height:calc(100vh - 176px); max-height:calc(100dvh - 176px); overflow-y:auto; overscroll-behavior:contain; }
+#siteLoadPanel:focus-visible{ outline:2px solid var(--load-focus); outline-offset:2px; }
 #siteLoadPanel:not([hidden]){ animation:site-load-open .16s ease-out; }
 .site-load-heading{ display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px 8px; padding-bottom:12px; border-bottom:1px solid var(--user); }
 #siteLoadTitle{ margin:0; font-size:16px; font-weight:600; }
@@ -164,6 +166,15 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 .site-load-metrics > div + div{ border-inline-start:1px solid var(--user); padding-inline-start:12px; }
 .site-load-metrics dt{ color:var(--muted); font-size:13px; }
 .site-load-metrics dd{ margin:4px 0 0; color:var(--text); font-size:clamp(20px, 6vw, 28px); line-height:1.1; font-weight:650; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.site-smoothness{ margin-top:16px; padding-top:12px; border-top:1px solid var(--user); }
+.site-smoothness-header{ display:flex; align-items:baseline; justify-content:space-between; gap:4px 8px; flex-wrap:wrap; }
+.site-smoothness-header h3{ margin:0; font-size:14px; }
+#siteSmoothnessState{ font-size:13px; font-variant-numeric:tabular-nums; color:var(--load-focus); }
+.site-smoothness .site-load-metrics{ margin-top:8px; }
+.site-smoothness .site-load-metrics dd{ font-size:15px; }
+.site-smoothness-review{ margin-top:12px; padding:8px 10px; border-inline-start:2px solid var(--load-focus); background:var(--bg); font-size:13px; line-height:1.5; }
+.site-smoothness-review strong{ color:var(--load-focus); font-weight:600; }
+.site-smoothness-review p{ margin:2px 0 0; color:var(--text); }
 /* 查看负载时把桌宠放到输入区下层，以免遮住数字。 */
 body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-sticker{ z-index:60 !important; }
 @keyframes site-load-open{ from{ transform:translateY(4px); opacity:0; } to{ transform:none; opacity:1; } }
@@ -339,7 +350,7 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-7 4 14 3-7h5"/></svg>
         <span>负载</span>
       </button>
-      <section id="siteLoadPanel" aria-labelledby="siteLoadTitle" hidden>
+      <section id="siteLoadPanel" aria-labelledby="siteLoadTitle" tabindex="0" hidden>
         <div class="site-load-heading">
           <h2 id="siteLoadTitle">实时负载</h2>
           <span id="siteLoadStatus" role="status"></span>
@@ -349,6 +360,21 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
           <div title="最近 90 秒上报过心跳的账号"><dt>在线用户</dt><dd id="loadOnline">—</dd></div>
           <div title="正在搜索或生成回复的账号，同一账号只算一次"><dt>执行中</dt><dd id="loadWorking">—</dd></div>
         </dl>
+        <section class="site-smoothness" aria-labelledby="siteSmoothnessTitle">
+          <div class="site-smoothness-header">
+            <h3 id="siteSmoothnessTitle">网页流畅度</h3>
+            <span id="siteSmoothnessState">正在测量</span>
+          </div>
+          <dl class="site-load-metrics">
+            <div title="当前页面的动画帧回调频率"><dt>页面帧率</dt><dd id="siteSmoothnessFps">—</dd></div>
+            <div title="本轮采样中帧间隔达到 50 毫秒的次数"><dt>明显卡顿</dt><dd id="siteSmoothnessStalls">—</dd></div>
+            <div title="最近一次实时负载接口的往返耗时"><dt>接口耗时</dt><dd id="siteSmoothnessLatency">—</dd></div>
+          </dl>
+          <div class="site-smoothness-review">
+            <strong>可露希尔</strong>
+            <p id="siteSmoothnessReview">等我测一下这台终端的状态。</p>
+          </div>
+        </section>
       </section>
     </div>
   </div>
@@ -1438,10 +1464,98 @@ function getDeviceId(){ try { var d = localStorage.getItem('ds_dev'); if(!d){ d 
 function authHeaders(){ return { 'Content-Type':'application/json', 'Authorization':'Bearer ' + (authToken||''), 'X-Device-Id': getDeviceId() }; }
 var siteLoadTimer = null, siteLoadRequest = null;
 var siteLoadToggle = $('siteLoadToggle'), siteLoadPanel = $('siteLoadPanel');
+var siteLoadTiming = null, siteSmoothnessFrames = null;
+var siteSmoothnessFrame = null, siteSmoothnessTimer = null;
+
+function assessSiteSmoothness(gaps, timing){
+  var reading = { fps:null, stalls:null, score:null, state:'正在测量', review:'等我测一下这台终端的状态。' };
+  var pageScore;
+  if (gaps && gaps.length) {
+    // 取较快帧间隔作本机参考，兼顾高刷屏和稳定的 30 FPS。很慢的帧率仍会扣分。
+    var sorted = gaps.slice().sort(function(a, b){ return a - b; });
+    var baseline = Math.min(1000 / 30, sorted[Math.floor(sorted.length * 0.2)]);
+    var elapsed = 0, lateTime = 0, stalls = 0;
+    for (var gap of gaps) {
+      elapsed += gap;
+      if (gap >= 50 || gap > 1.5 * baseline) lateTime += gap - baseline;
+      if (gap >= 50) stalls++;
+    }
+    var longest = sorted[sorted.length - 1];
+    var cadenceScore = 100 * (1 - lateTime / elapsed);
+    var stallScore = Math.max(0, 100 - Math.max(0, longest - 50) / 2 - stalls * 5);
+    pageScore = (2 * cadenceScore + stallScore) / 3;
+    reading.fps = Math.round(1000 * gaps.length / elapsed);
+    reading.stalls = stalls;
+  }
+  if (timing && timing.state !== 'ok') {
+    reading.state = timing.state === 'auth' ? '需要登录' : '接口异常';
+    reading.review = timing.state === 'auth' ? '登录过期了，重新登录后我再测。' : '负载接口没正常回话，等它恢复我再打分。';
+    return reading;
+  }
+  if (pageScore === undefined) return reading;
+  if (!timing) {
+    reading.state = '等待接口';
+    reading.review = '画面测完了，等接口回话就能打分。';
+    return reading;
+  }
+  var latencyScore = Math.max(0, 100 - Math.max(0, timing.ms - 250) / 15);
+  // 帧节奏占 50%，明显卡顿占 25%，负载接口耗时占 25%。
+  reading.score = Math.round(0.75 * pageScore + 0.25 * latencyScore);
+  reading.state = reading.score >= 88 ? '流畅' : reading.score >= 70 ? '轻微波动' : '卡顿明显';
+  if (pageScore < 80 && timing.ms >= 800) reading.review = '画面有点卡，接口也慢了些。我继续盯着。';
+  else if (pageScore < 80) reading.review = '接口回得还行，倒是画面有几下跟不上。';
+  else if (timing.ms >= 800) reading.review = '画面挺稳，接口回得慢了点。';
+  else if (reading.state === '流畅') reading.review = '画面稳，接口也回得快。这台终端状态不错！';
+  else reading.review = '有一点波动，还能稳得住。';
+  return reading;
+}
+
+function renderSiteSmoothness(){
+  if (siteLoadPanel.hidden) return;
+  var reading = assessSiteSmoothness(siteSmoothnessFrames, siteLoadTiming);
+  $('siteSmoothnessState').textContent = reading.score === null ? reading.state : reading.score + '/100 ' + reading.state;
+  $('siteSmoothnessFps').textContent = reading.fps === null ? '—' : reading.fps + ' FPS';
+  $('siteSmoothnessStalls').textContent = reading.stalls === null ? '—' : reading.stalls + ' 次';
+  $('siteSmoothnessLatency').textContent = siteLoadTiming && siteLoadTiming.state === 'ok' ? Math.round(siteLoadTiming.ms) + ' ms' : '—';
+  $('siteSmoothnessReview').textContent = reading.review;
+}
+
+function sampleSiteSmoothness(){
+  siteSmoothnessTimer = null;
+  var first = null, previous = null;
+  var gaps = [];
+  function frame(now){
+    if (first === null) first = now;
+    if (previous !== null && now > previous) gaps.push(now - previous);
+    previous = now;
+    if (now - first < 1600) {
+      siteSmoothnessFrame = requestAnimationFrame(frame);
+      return;
+    }
+    siteSmoothnessFrame = null;
+    siteSmoothnessFrames = gaps;
+    renderSiteSmoothness();
+    siteSmoothnessTimer = setTimeout(sampleSiteSmoothness, 4000);
+  }
+  siteSmoothnessFrame = requestAnimationFrame(frame);
+}
+
+function syncSiteSmoothness(){
+  clearTimeout(siteSmoothnessTimer);
+  siteSmoothnessTimer = null;
+  if (siteSmoothnessFrame !== null) cancelAnimationFrame(siteSmoothnessFrame);
+  siteSmoothnessFrame = null;
+  siteSmoothnessFrames = null;
+  if (!siteLoadPanel.hidden && !document.hidden) {
+    renderSiteSmoothness();
+    sampleSiteSmoothness();
+  }
+}
 function setSiteLoadOpen(open){
   siteLoadPanel.hidden = !open;
   siteLoadToggle.setAttribute('aria-expanded', String(open));
   document.body.classList.toggle('site-load-open', open);
+  syncSiteSmoothness();
 }
 siteLoadToggle.addEventListener('click', function(){
   if ($('thinkBox').classList.contains('open')) setEffortCard(false);
@@ -1467,6 +1581,7 @@ function renderSiteLoad(data, status){
 async function pollSiteLoad(){
   var request = new AbortController();
   siteLoadRequest = request;
+  var start = performance.now();
   var timeout = setTimeout(function(){ request.abort(); }, 8000);
   var retry = true;
   try {
@@ -1475,9 +1590,17 @@ async function pollSiteLoad(){
     if (!response.ok) throw new Error('统计请求失败');
     var data = await response.json();
     if (!data.ok || ![data.registered, data.online, data.working].every(Number.isFinite)) throw new Error('统计数据无效');
-    if (siteLoadRequest === request) renderSiteLoad(data, '每分钟更新');
+    if (siteLoadRequest === request) {
+      siteLoadTiming = { state:'ok', ms:performance.now() - start };
+      renderSiteLoad(data, '每分钟更新');
+      renderSiteSmoothness();
+    }
   } catch(e) {
-    if (siteLoadRequest === request) renderSiteLoad(null, retry ? '暂不可用' : '请重新登录');
+    if (siteLoadRequest === request) {
+      siteLoadTiming = { state:retry ? 'error' : 'auth' };
+      renderSiteLoad(null, retry ? '暂不可用' : '请重新登录');
+      renderSiteSmoothness();
+    }
   } finally {
     clearTimeout(timeout);
     if (siteLoadRequest === request) {
@@ -1490,8 +1613,10 @@ function syncSiteLoad(){
   clearTimeout(siteLoadTimer);
   if (siteLoadRequest) siteLoadRequest.abort();
   siteLoadRequest = null;
+  siteLoadTiming = null;
   $('siteLoad').hidden = !authToken;
   if (!authToken) setSiteLoadOpen(false);
+  else syncSiteSmoothness();
   if (authToken && !document.hidden) {
     renderSiteLoad(null, '更新中…');
     pollSiteLoad();
