@@ -486,7 +486,7 @@
       }
     }
 
-    $c('clPromptClose').onclick = function () { promptBox.hidden = true; };
+    $c('clPromptClose').onclick = function () { hidePrompt(); };
     $c('clOpenChatBtn').onclick = function () { openChat(); };
     $c('clChatBackdrop').onclick = closeChat;
     $c('clChatCloseBtn').onclick = closeChat;
@@ -500,7 +500,7 @@
         if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
       }
       if (e.key === 'Escape') {
-        promptBox.hidden = true;
+        hidePrompt();
         if (imgZoom.classList.contains('show')) imgZoom.classList.remove('show');
         else if (chatOpen) closeChat();
       }
@@ -522,28 +522,63 @@
     $c('clImgInput').onchange = function () { if ($c('clImgInput').files && $c('clImgInput').files[0]) setPick($c('clImgInput').files[0]); };
     $c('clPickClear').onclick = clearPick;
 
+    var followRaf = 0;
+    function stopFollowPrompt() {
+      if (followRaf) {
+        cancelAnimationFrame(followRaf);
+        followRaf = 0;
+      }
+    }
+    function startFollowPrompt() {
+      stopFollowPrompt();
+      function tick() {
+        followRaf = 0;
+        if (promptBox.hidden) return;
+        placePrompt();
+        followRaf = requestAnimationFrame(tick);
+      }
+      followRaf = requestAnimationFrame(tick);
+    }
+    function hidePrompt() {
+      promptBox.hidden = true;
+      stopFollowPrompt();
+    }
     function placePrompt() {
-      const pet = document.getElementById('dsh-closure-pet');
+      var pet = document.getElementById('dsh-closure-pet');
       if (!pet || promptBox.hidden) return;
-      const rect = pet.getBoundingClientRect();
-      const width = promptBox.offsetWidth, height = promptBox.offsetHeight;
-      const left = rect.left + rect.width / 2 - width / 2;
-      const below = rect.top < height + 16;
+      var rect = pet.getBoundingClientRect();
+      var width = promptBox.offsetWidth, height = promptBox.offsetHeight;
+      var left = rect.left + rect.width / 2 - width / 2;
+      var below = rect.top < height + 16;
       petWrap.classList.toggle('below', below);
       petWrap.style.left = Math.max(8, Math.min(innerWidth - width - 8, left)) + 'px';
       petWrap.style.top = Math.max(8, Math.min(innerHeight - height - 8, below ? rect.bottom + 6 : rect.top - height - 6)) + 'px';
     }
-    let inviteTimer;
+    function forceHidePetBubble() {
+      try { window.__dshClosurePet && window.__dshClosurePet.hideBubble && window.__dshClosurePet.hideBubble(); } catch (e) {}
+      var bubble = document.getElementById('dsh-closure-pet-bubble');
+      if (bubble) {
+        try { bubble.getAnimations().forEach(function (a) { a.cancel(); }); } catch (e) {}
+        bubble.style.opacity = '0';
+        bubble.style.transform = '';
+      }
+    }
+    var inviteTimer;
     function invite(text) {
       if (chatOpen) return;
-      window.__dshClosurePet?.hideBubble?.();
+      forceHidePetBubble();
       promptText.textContent = text;
       promptBox.hidden = false;
-      const action = $c('clOpenChatBtn');
+      var action = $c('clOpenChatBtn');
       action.style.visibility = 'hidden';
       placePrompt();
+      startFollowPrompt();
       clearTimeout(inviteTimer);
-      inviteTimer = setTimeout(function () { action.style.visibility = 'visible'; if (document.activeElement?.id === 'dsh-closure-pet-hit') action.focus(); }, 420);
+      inviteTimer = setTimeout(function () {
+        forceHidePetBubble();
+        action.style.visibility = 'visible';
+        if (document.activeElement && document.activeElement.id === 'dsh-closure-pet-hit') action.focus();
+      }, 420);
     }
     window.addEventListener('cola-pet-feedback', function () {
       invite('博士，遇到什么问题了吗？要我帮你联系站长吗？');
@@ -551,8 +586,14 @@
       startStatusPoll();
     });
     window.addEventListener('resize', placePrompt);
+    window.addEventListener('scroll', placePrompt, true);
     document.addEventListener('pointerdown', function (event) {
-      if (!petWrap.contains(event.target)) promptBox.hidden = true;
+      if (promptBox.hidden) return;
+      if (petWrap.contains(event.target)) return;
+      // 点在桌宠上：不关邀请，跟着拖；点别处才收起
+      var pet = document.getElementById('dsh-closure-pet');
+      if (pet && (event.target === pet || pet.contains(event.target))) return;
+      hidePrompt();
     }, true);
     function startStatusPoll() {
       clearTimeout(statusTimer);

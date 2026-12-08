@@ -848,6 +848,16 @@
       bubbleDialogUntil = 0;
       bubbleEventRows = null;
       bubbleEventText = "";
+      bubbleEventUntil = 0;
+      bubbleMode = "info";
+      if (bubbleHideTimer) {
+        clearTimeout(bubbleHideTimer);
+        bubbleHideTimer = 0;
+      }
+      if (bubbleTickTimer) {
+        clearInterval(bubbleTickTimer);
+        bubbleTickTimer = 0;
+      }
       if (bubbleEl) {
         try {
           bubbleEl.getAnimations().forEach(function(a) {
@@ -856,10 +866,7 @@
         } catch (err) {
         }
         bubbleEl.style.opacity = "0";
-      }
-      if (bubbleTickTimer) {
-        clearInterval(bubbleTickTimer);
-        bubbleTickTimer = 0;
+        bubbleEl.style.transform = "";
       }
     }
     var bubbleEventText = "";
@@ -2218,6 +2225,7 @@
     var settle = deps.settle;
     var refreshBubble = deps.refreshBubble;
     var followBubble = deps.followBubble;
+    var hideBubble = deps.hideBubble;
     var playSegment = deps.playSegment;
     var showValleySticker = deps.showValleySticker;
     var openPanel = deps.openPanel;
@@ -2388,13 +2396,20 @@
         if (!tapCount || now - firstTapAt > 1000) { firstTapAt = now; tapCount = 0; }
         if (++tapCount === 3) {
           tapCount = 0;
+          if (hideBubble) hideBubble();
           window.dispatchEvent(new Event("cola-pet-feedback"));
           return;
         }
       }
       if (wasDrag) {
         settle();
-        refreshBubble();
+        var promptEl = document.getElementById("clPetPrompt");
+        var promptOpen = promptEl && !promptEl.hidden;
+        if (promptOpen) {
+          if (hideBubble) hideBubble();
+        } else {
+          refreshBubble();
+        }
       } else if (e.type !== "pointercancel" && !pet.segment) {
         playSegment();
         showValleySticker();
@@ -2434,6 +2449,7 @@
     listen(document, "keydown", function(e) {
       if (e.target === hitLayer && !e.repeat && (e.key === "Enter" || e.key === " ")) {
         e.preventDefault();
+        if (hideBubble) hideBubble();
         window.dispatchEvent(new Event("cola-pet-feedback"));
       }
       if (e.key === "Escape" && panelIsOpen()) closePanel();
@@ -4864,6 +4880,7 @@
       settle,
       refreshBubble,
       followBubble,
+      hideBubble,
       playSegment: function() {
         runtime.click();
       },
