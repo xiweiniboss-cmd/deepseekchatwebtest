@@ -247,7 +247,9 @@
     var ns = "http://www.w3.org/2000/svg";
     var svg = document.createElementNS(ns, "svg");
     svg.id = "dsh-closure-pet-hit";
-    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("role", "button");
+    svg.setAttribute("tabindex", "0");
+    svg.setAttribute("aria-label", "可露希尔桌宠，连点三次或按回车打开反馈邀请");
     svg.setAttribute("viewBox", FRAME.x + " " + -(FRAME.y + FRAME.h) + " " + FRAME.w + " " + FRAME.h);
     svg.setAttribute("preserveAspectRatio", "none");
     svg.style.cssText = "position:absolute;inset:0;width:100%;height:100%;z-index:3;pointer-events:none;overflow:hidden";
@@ -2228,6 +2230,8 @@
       listeners.push([target, type, fn, opts]);
     }
     var drag = null;
+    var tapCount = 0;
+    var firstTapAt = 0;
     var dragShield = null;
     var dragStyle = null;
     var swallowClick = false;
@@ -2300,9 +2304,10 @@
       if (!window.__dshClosurePet || window.__dshClosurePet.phase !== "running") return;
       swallowClick = false;
       if (insidePanel(e.target)) return;
-      if (e.button !== 0) return;
+      if (e.button !== 0 || e.isPrimary === false) { tapCount = 0; return; }
       var hit = isPetTarget(e.target) || (e.target === window || e.target === document || !hitLayer ? hitTest(e.clientX, e.clientY) : false);
       if (!hit) {
+        tapCount = 0;
         if (panelIsOpen()) closePanel();
         return;
       }
@@ -2332,6 +2337,7 @@
         pointerType: e.pointerType || "mouse",
         startX: e.clientX,
         startY: e.clientY,
+        startedAt: Date.now(),
         originX: pet.pos.x,
         originY: pet.pos.y,
         moved: false,
@@ -2375,16 +2381,27 @@
       releaseCapture(cur);
       if (cur.locked) endDragLock();
       swallowClick = !(e && e.type === "pointercancel");
-      if (passive) return;
+      if (passive) { tapCount = 0; return; }
+      if (wasDrag || e.type === "pointercancel" || Date.now() - cur.startedAt > 500) tapCount = 0;
+      else {
+        const now = Date.now();
+        if (!tapCount || now - firstTapAt > 1000) { firstTapAt = now; tapCount = 0; }
+        if (++tapCount === 3) {
+          tapCount = 0;
+          window.dispatchEvent(new Event("cola-pet-feedback"));
+          return;
+        }
+      }
       if (wasDrag) {
         settle();
         refreshBubble();
-      } else if (!pet.segment) {
+      } else if (e.type !== "pointercancel" && !pet.segment) {
         playSegment();
         showValleySticker();
       }
     }
     function cancelDrag() {
+      tapCount = 0;
       if (!drag) return;
       var cur = drag;
       var wasDrag = cur.moved;
@@ -2415,6 +2432,10 @@
       openPanel();
     }, true);
     listen(document, "keydown", function(e) {
+      if (e.target === hitLayer && !e.repeat && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        window.dispatchEvent(new Event("cola-pet-feedback"));
+      }
       if (e.key === "Escape" && panelIsOpen()) closePanel();
     }, true);
     function dispose() {
