@@ -749,9 +749,15 @@ function addMsgReceipt(div, receipt){
   if (validChatReceipt(receipt)) {
     var context = document.createElement('span');
     context.textContent = '上下文 ' + receipt.inputTokens.toLocaleString('zh-CN') + ' tokens';
+    line.appendChild(context);
+    if (Number.isSafeInteger(receipt.totalTokens) && receipt.totalTokens >= receipt.inputTokens) {
+      var total = document.createElement('span');
+      total.textContent = '总用量 ' + receipt.totalTokens.toLocaleString('zh-CN') + ' tokens';
+      line.appendChild(total);
+    }
     var cost = document.createElement('span');
     cost.textContent = '额度消耗 ' + formatReceiptCost(receipt);
-    line.append(context, cost);
+    line.appendChild(cost);
   } else {
     line.textContent = '用量和费用未返回';
   }

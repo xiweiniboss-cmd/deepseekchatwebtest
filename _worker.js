@@ -362,6 +362,9 @@ function cleanMessages(messages){
         Number.isSafeInteger(receipt.inputTokens) && receipt.inputTokens >= 0 &&
         Number.isSafeInteger(receipt.costMicros) && receipt.costMicros >= 0) {
       out.receipt = { inputTokens: receipt.inputTokens, costMicros: receipt.costMicros };
+      if (Number.isSafeInteger(receipt.totalTokens) && receipt.totalTokens >= receipt.inputTokens) {
+        out.receipt.totalTokens = receipt.totalTokens;
+      }
     }
     return out;
   });
@@ -1261,6 +1264,8 @@ async function handleChat(request, env, ctx) {
                   Number.isSafeInteger(j.usage.completion_tokens) && j.usage.completion_tokens >= 0) {
                 const { inputTokens, costMicros } = chatUsageCharge(model, j.usage, searched, pricing0, t0);
                 receipt = { inputTokens, costMicros };
+                const totalTokens = j.usage.total_tokens;
+                if (Number.isSafeInteger(totalTokens) && totalTokens >= inputTokens) receipt.totalTokens = totalTokens;
               }
             }
           } catch(e){}
