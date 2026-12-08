@@ -848,6 +848,11 @@
       bubbleDialogUntil = 0;
       bubbleEventRows = null;
       bubbleEventText = "";
+      bubbleEventUntil = 0;
+      if (bubbleHideTimer) {
+        clearTimeout(bubbleHideTimer);
+        bubbleHideTimer = 0;
+      }
       if (bubbleEl) {
         try {
           bubbleEl.getAnimations().forEach(function(a) {
@@ -856,6 +861,7 @@
         } catch (err) {
         }
         bubbleEl.style.opacity = "0";
+        bubbleEl.style.visibility = "hidden";
       }
       if (bubbleTickTimer) {
         clearInterval(bubbleTickTimer);
@@ -1370,6 +1376,7 @@
     var bubbleShown = false;
     function popBubbleIn() {
       if (!bubbleEl) return;
+      bubbleEl.style.visibility = "visible";
       bubbleEl.style.opacity = "1";
       bubbleEl.style.transform = "";
       try {
@@ -1457,7 +1464,10 @@
       refreshBubble();
       bubbleShown = true;
       if (!wasVisible || eventText) popBubbleIn();
-      else bubbleEl.style.opacity = "1";
+      else {
+        bubbleEl.style.visibility = "visible";
+        bubbleEl.style.opacity = "1";
+      }
       clearTimeout(bubbleHideTimer);
       var hideIn = bubbleMode === "event" ? Math.max(700, bubbleEventUntil - Date.now()) : BUBBLE_HIDE_MS;
       bubbleHideTimer = setTimeout(function() {
@@ -1498,7 +1508,10 @@
       refreshBubble();
       bubbleShown = true;
       if (!wasVisible) popBubbleIn();
-      else bubbleEl.style.opacity = "1";
+      else {
+        bubbleEl.style.visibility = "visible";
+        bubbleEl.style.opacity = "1";
+      }
       clearTimeout(bubbleHideTimer);
       var hideIn = Math.max(1200, bubbleDialogUntil - Date.now());
       bubbleHideTimer = setTimeout(function() {
