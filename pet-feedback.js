@@ -523,6 +523,7 @@
     $c('clPickClear').onclick = clearPick;
 
     var followRaf = 0;
+    var hideBurstTimer = 0;
     function stopFollowPrompt() {
       if (followRaf) {
         cancelAnimationFrame(followRaf);
@@ -566,6 +567,8 @@
       promptBox.hidden = true;
       setPromptOpen(false);
       try { window.__dshPetBubbleMuteUntil = 0; } catch (e) {}
+      clearTimeout(hideBurstTimer);
+      hideBurstTimer = 0;
     }
     function placePrompt() {
       var pet = document.getElementById('dsh-closure-pet');
@@ -579,8 +582,23 @@
       petWrap.style.top = Math.max(8, Math.min(innerHeight - height - 8, below ? rect.bottom + 6 : rect.top - height - 6)) + 'px';
     }
     var inviteTimer;
+    function burstHidePetBubble(ms) {
+      forceHidePetBubble();
+      clearTimeout(hideBurstTimer);
+      var until = Date.now() + (ms || 800);
+      function tick() {
+        forceHidePetBubble();
+        if (Date.now() >= until || promptBox.hidden) {
+          hideBurstTimer = 0;
+          return;
+        }
+        hideBurstTimer = setTimeout(tick, 50);
+      }
+      hideBurstTimer = setTimeout(tick, 50);
+    }
     function invite(text) {
       if (chatOpen) return;
+      burstHidePetBubble(900);
       promptText.textContent = text;
       promptBox.hidden = false;
       setPromptOpen(true);

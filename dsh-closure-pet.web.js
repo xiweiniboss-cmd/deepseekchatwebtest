@@ -1452,7 +1452,7 @@
       }
     }
     function bubbleSuppressed() {
-      return feedbackPromptOpen() || Date.now() < (window.__dshPetBubbleMuteUntil || 0);
+      return feedbackPromptOpen() || Date.now() < (window.__dshPetBubbleMuteUntil || 0) || !!(deps.tapLock && deps.tapLock());
     }
     function showBubble(eventText, eventMs) {
       if (!settings2.bubble) return;
@@ -1513,7 +1513,10 @@
     }
     function showDialog(text, eventMs) {
       if (!settings2.bubble || !text) return;
-      if (bubbleSuppressed()) return;
+      if (bubbleSuppressed()) {
+        if (deps.tapLock && deps.tapLock() && deps.queueDialog) deps.queueDialog(text, eventMs);
+        return;
+      }
       ensureFont();
       var wasVisible = bubbleShown;
       bubbleEventRows = null;
@@ -2248,6 +2251,8 @@
     var refreshBubble = deps.refreshBubble;
     var followBubble = deps.followBubble;
     var hideBubble = deps.hideBubble;
+    var armTapLock = deps.armTapLock;
+    var releaseTapLock = deps.releaseTapLock;
     var playSegment = deps.playSegment;
     var showValleySticker = deps.showValleySticker;
     var openPanel = deps.openPanel;
@@ -2420,30 +2425,38 @@
       if (cur.locked) endDragLock();
       swallowClick = !(e && e.type === "pointercancel");
       if (passive) { tapCount = 0; return; }
-      if (wasDrag || e.type === "pointercancel" || Date.now() - cur.startedAt > 500) tapCount = 0;
-      else {
+      if (wasDrag || e.type === "pointercancel" || Date.now() - cur.startedAt > 500) {
+        tapCount = 0;
+        if (releaseTapLock) releaseTapLock(false);
+      } else {
         const now = Date.now();
         if (!tapCount || now - firstTapAt > 1000) { firstTapAt = now; tapCount = 0; }
         if (++tapCount === 3) {
           tapCount = 0;
+          if (releaseTapLock) releaseTapLock(true);
+          else if (hideBubble) hideBubble();
           // 打开反馈后短暂静音，挡住前两下异步迟到的交互气泡/tok/s
           try { window.__dshPetBubbleMuteUntil = Date.now() + 1600; } catch (err) {}
-          if (hideBubble) hideBubble();
           window.dispatchEvent(new Event("cola-pet-feedback"));
           return;
         }
-      }
-      if (feedbackPromptOpen()) {
+        if (armTapLock) armTapLock();
         if (hideBubble) hideBubble();
-        if (wasDrag) settle();
-        return;
       }
       if (wasDrag) {
         settle();
-        refreshBubble();
+        if (feedbackPromptOpen()) {
+          if (hideBubble) hideBubble();
+        } else {
+          refreshBubble();
+        }
       } else if (e.type !== "pointercancel" && !pet.segment) {
-        playSegment();
-        showValleySticker();
+        if (feedbackPromptOpen()) {
+          if (hideBubble) hideBubble();
+        } else {
+          playSegment();
+          showValleySticker();
+        }
       }
     }
     function cancelDrag() {
@@ -2480,7 +2493,8 @@
     listen(document, "keydown", function(e) {
       if (e.target === hitLayer && !e.repeat && (e.key === "Enter" || e.key === " ")) {
         e.preventDefault();
-        if (hideBubble) hideBubble();
+        if (releaseTapLock) releaseTapLock(true);
+        else if (hideBubble) hideBubble();
         window.dispatchEvent(new Event("cola-pet-feedback"));
       }
       if (e.key === "Escape" && panelIsOpen()) closePanel();
@@ -4805,6 +4819,38 @@
     });
     voice.load();
     var bubbleApi = null;
+    var tapLock = false;
+    var tapSettleTimer = 0;
+    var queuedDialog = null;
+    function clearQueuedDialog() { queuedDialog = null; }
+    function flushQueuedDialog() {
+      if (!queuedDialog || !bubbleApi) return;
+      var promptEl = document.getElementById("clPetPrompt");
+      if (promptEl && !promptEl.hidden) {
+        queuedDialog = null;
+        return;
+      }
+      var q = queuedDialog;
+      queuedDialog = null;
+      tapLock = false;
+      bubbleApi.dialog(q.text, q.eventMs);
+    }
+    function armTapLock() {
+      tapLock = true;
+      clearTimeout(tapSettleTimer);
+      tapSettleTimer = setTimeout(function() {
+        tapSettleTimer = 0;
+        tapLock = false;
+        flushQueuedDialog();
+      }, 280);
+    }
+    function releaseTapLock(hide) {
+      clearTimeout(tapSettleTimer);
+      tapSettleTimer = 0;
+      tapLock = false;
+      clearQueuedDialog();
+      if (hide) hideBubble();
+    }
     function showBubble(eventText, eventMs) {
       if (bubbleApi) bubbleApi.show(eventText, eventMs);
     }
@@ -4884,7 +4930,9 @@
       voiceDuration: function(text) {
         return voice ? voice.duration(text) : 0;
       },
-      container: petOverlayRoot
+      container: petOverlayRoot,
+      tapLock: function() { return !!tapLock; },
+      queueDialog: function(text, eventMs) { queuedDialog = { text: text, eventMs: eventMs }; }
     });
     stickerApi = createSticker({
       getState: function() {
@@ -4924,6 +4972,8 @@
       refreshBubble,
       followBubble,
       hideBubble,
+      armTapLock,
+      releaseTapLock,
       playSegment: function() {
         runtime.click();
       },
