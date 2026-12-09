@@ -125,7 +125,6 @@
     return isFinite(v) && v >= 0 ? v : fallback;
   }
   var STARTUP_DELAY = numOverride("dshcl-startup-delay", 5e3);
-  var STARTUP_GAP = numOverride("dshcl-startup-gap", 2e3);
   var log = function() {
     try {
       console.info.apply(console, ["[closure-pet]"].concat([].slice.call(arguments)));
