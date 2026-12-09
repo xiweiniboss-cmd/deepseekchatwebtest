@@ -44,6 +44,7 @@ test('navigation flushes the old conversation with its own id, snapshot and bear
   a.messages[0].content='mutation after scheduling';
   const b=s.makeConversation();
   s.activateConversation(b);
+  await later();
   assert.equal(requests.length,1);
   assert.equal(requests[0].payload.id,a.id);
   assert.equal(requests[0].payload.messages[0].content,'A');
@@ -54,7 +55,7 @@ test('navigation flushes the old conversation with its own id, snapshot and bear
   await later();
   assert.equal(s.activeConv,b);
 });
-test('in-flight saves serialize writes per ID and never overwrite a different conversation',async()=>{
+test('all conversation saves go through one queue: one request in flight, repeated saves coalesce',async()=>{
   const {state:s,requests}=fixture();
   const a=s.activeConv;
   a.messages.push(item('A'));
@@ -65,15 +66,70 @@ test('in-flight saves serialize writes per ID and never overwrite a different co
   s.activateConversation(b);
   b.messages.push(item('B'));
   s.saveHistory(b,true);
-  assert.deepEqual(requests.map(r=>r.payload.id),[a.id,b.id]);
-  requests[1].complete({ok:true,id:b.id,title:'B'});
+  await later();
+  assert.deepEqual(requests.map(r=>r.payload.id),[a.id],'B waits for A instead of racing it');
+  assert.deepEqual(requests[0].payload.messages.map(m=>m.content),['A','final from A'],'two saves of A before it ran became one');
+  // A changes again while its request is in flight: it is queued behind B, never sent in parallel
+  a.messages.push({role:'user',content:'A edited in flight',t:3});
+  s.saveHistory(a,true);
+  await later();
+  assert.equal(requests.length,1);
   requests[0].complete({ok:true,id:a.id,title:'A'});
   await later();
+  assert.deepEqual(requests.map(r=>r.payload.id),[a.id,b.id],'next queued save starts only after the previous one finished');
+  requests[1].complete({ok:true,id:b.id,title:'B'});
+  await later();
   assert.deepEqual(requests.map(r=>r.payload.id),[a.id,b.id,a.id]);
-  assert.deepEqual(requests[2].payload.messages.map(m=>m.content),['A','final from A']);
+  assert.deepEqual(requests[2].payload.messages.map(m=>m.content),['A','final from A','A edited in flight']);
   requests[2].complete({ok:true,id:a.id,title:'A'});
   await later();
   assert.equal(s.activeConv,b);
+  assert.equal(requests.length,3);
+});
+test('many saves of one conversation queued behind another collapse to one request with the latest snapshot',async()=>{
+  const {state:s,requests}=fixture();
+  const a=s.activeConv, b=s.makeConversation();
+  a.messages.push(item('A1')); s.saveHistory(a,true);
+  b.messages.push(item('B1')); s.saveHistory(b,true);
+  for (const text of ['B2','B3','B4']) { b.messages.push(item(text)); s.saveHistory(b,true); }
+  await later();
+  assert.equal(requests.length,1);
+  requests[0].complete({ok:true,id:a.id,title:'A'});
+  await later();
+  assert.equal(requests.length,2);
+  assert.deepEqual(requests[1].payload.messages.map(m=>m.content),['B1','B2','B3','B4']);
+  requests[1].complete({ok:true,id:b.id,title:'B'});
+  await later();
+  assert.equal(requests.length,2);
+});
+test('a failed save retries on its own timer without blocking other conversations',async()=>{
+  const {state:s,requests,timers}=fixture();
+  const a=s.activeConv, b=s.makeConversation();
+  a.messages.push(item('A')); s.saveHistory(a,true);
+  b.messages.push(item('B')); s.saveHistory(b,true);
+  await later();
+  requests[0].complete({ok:false,error:'busy'},503);
+  await later();
+  assert.deepEqual(requests.map(r=>r.payload.id),[a.id,b.id]);
+  assert.equal(timers.size,1);
+  requests[1].complete({ok:true,id:b.id,title:'B'});
+  await later();
+  const retry=[...timers.values()][0]; timers.clear(); retry();
+  await later();
+  assert.deepEqual(requests.map(r=>r.payload.id),[a.id,b.id,a.id]);
+});
+test('server says the conversation was deleted: no retry, conversation stays deleted',async()=>{
+  const {state:s,requests,timers}=fixture();
+  const a=s.activeConv;
+  a.messages.push(item('A')); s.saveHistory(a,true);
+  await later();
+  requests[0].complete({ok:false,deleted:true,error:'gone'},409);
+  await later();
+  assert.equal(a.deleted,true);
+  assert.equal(a.pending,null);
+  assert.equal(timers.size,0);
+  s.saveHistory(a,true);
+  assert.equal(requests.length,1);
 });
 test('cloud history snapshot keeps newest 60 and copies receipt but does not upload image bytes',()=>{
   const {state:s}=fixture();
