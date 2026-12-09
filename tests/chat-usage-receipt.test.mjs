@@ -1,4 +1,5 @@
 import { siteAssets } from './site-assets.mjs';
+import { makeD1 } from './d1-shim.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -21,6 +22,7 @@ function session() {
       put: async (key, value) => data.set(key, value),
       delete: async key => data.delete(key),
     },
+    DB: makeD1(),
   };
   const pending = [];
   const ctx = { waitUntil: promise => pending.push(promise) };

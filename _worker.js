@@ -487,8 +487,10 @@ const CONV_DEL_TTL = 7 * 24 * 3600;
 const CONV_RECOVERY_MS = 60 * 60 * 1000;
 const convRecoveryAt = new Map(); // 每个 isolate 里每个用户上次做 metadata 找回的时间；只是个时间戳，不涉及跨请求 I/O
 async function readConvSummary(kv, username){
+  // 读失败要抛出去。迁移不能把“汇总读不到”当成“汇总是空的”，否则会把迁移标成 done。
+  const raw = await kv.get('convs_' + username);
   let list = [];
-  try { const raw = await kv.get('convs_' + username); if (raw) list = JSON.parse(raw); } catch(e){}
+  if (raw) list = JSON.parse(raw);
   return Array.isArray(list) ? list.filter(function(c){ return c && typeof c.id === 'string'; }) : [];
 }
 // 严格批量读：任何一批读失败都会抛错（不像 readAdminKeyBatch 那样把失败当成“没有这个键”），
@@ -553,40 +555,357 @@ async function collectUserConvs(kv, username, summary){
   // 所以不能拿 entries 当“该保留的”去清理，调用方必须跳过清理。
   return { entries, keyIds, markersOk: markers !== null };
 }
-async function handleConvsList(request, env){
-  const username = await getUserByToken(request, env);
-  if (!username) return json({ ok: false, error: '未登录' }, 401);
-  const kv = env.FEEDBACK_KV;
-  await migrateOldHist(kv, username);
-  const summary = await readConvSummary(kv, username);
-  let entries = summary.slice().sort(function(a, b){ return (b.t || 0) - (a.t || 0); });
-  // 汇总列表为空，或距上次找回超过 CONV_RECOVERY_MS 时，才读一次 metadata 找回丢失的条目
-  const now = Date.now(), last = convRecoveryAt.get(username) || 0;
-  if (!summary.length || now - last >= CONV_RECOVERY_MS) {
-    if (convRecoveryAt.size > 500) convRecoveryAt.clear();
-    convRecoveryAt.set(username, now);
-    const all = await collectUserConvs(kv, username, summary);
-    entries = await pruneUserConvs(kv, username, all);
+// ---- 对话索引：D1 是权威索引，KV 只存正文 ----
+// 正常的保存、列表、读取、删除都不调用 kv.list。
+// 正文写成独立版本键 convb_<用户>_<代际>_<对话>_<随机>，写完后用条件 SQL 把索引指针切过去。
+// 旧保存只有在 baseVersion 等于当前版本时才能切换指针；已删除的行不会被保存改回未删除。
+// 超出最新 50 条的对话只把 overflow 标成 1，不删 KV 正文。
+// 旧的 hist_ / convs_ / conv_ / convdel_ 只读入 D1，迁移过程不删除这些键。
+const CONV_KEEP = 50;
+const CONV_LIST_DAILY_BUDGET = 600;
+const convDbReady = new WeakSet();
+const convDbPending = new WeakMap();
+
+async function ensureConvDb(db) {
+  if (convDbReady.has(db)) return;
+  if (convDbPending.has(db)) return convDbPending.get(db);
+  const pending = ensureConvDbNow(db).finally(() => convDbPending.delete(db));
+  convDbPending.set(db, pending);
+  return pending;
+}
+
+async function ensureConvDbNow(db) {
+  if (convDbReady.has(db)) return;
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS conv_index (
+      user_name TEXT NOT NULL,
+      generation TEXT NOT NULL,
+      conv_id TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '新对话',
+      updated_at INTEGER NOT NULL,
+      version INTEGER NOT NULL DEFAULT 0,
+      deleted INTEGER NOT NULL DEFAULT 0,
+      overflow INTEGER NOT NULL DEFAULT 0,
+      quarantined INTEGER NOT NULL DEFAULT 0,
+      body_key TEXT,
+      think TEXT NOT NULL DEFAULT '',
+      web INTEGER NOT NULL DEFAULT 0,
+      last_save_id TEXT,
+      PRIMARY KEY (user_name, generation, conv_id)
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS conv_migration (
+      user_name TEXT NOT NULL,
+      generation TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      cursor TEXT,
+      updated_at INTEGER NOT NULL,
+      next_list_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_name, generation)
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS conv_kv_budget (
+      day TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, scope)
+    )`),
+
+    db.prepare(`CREATE TABLE IF NOT EXISTS conv_legacy_claim (
+      user_name TEXT PRIMARY KEY,
+      generation TEXT NOT NULL
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS conv_body_gc (
+      body_key TEXT PRIMARY KEY,
+      created_at INTEGER NOT NULL,
+      reason TEXT NOT NULL
+    )`),
+  ]);
+  try { await db.prepare(`ALTER TABLE conv_migration ADD COLUMN next_list_at INTEGER NOT NULL DEFAULT 0`).run(); } catch (e) {}
+  convDbReady.add(db);
+}
+
+function convUtcDay(now) {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+async function takeConvListBudget(db, now) {
+  const day = convUtcDay(now);
+  await db.prepare(`INSERT INTO conv_kv_budget (day, scope, used) VALUES (?, 'conv', 0) ON CONFLICT(day, scope) DO NOTHING`).bind(day).run();
+  const res = await db.prepare(`UPDATE conv_kv_budget SET used = used + 1 WHERE day = ? AND scope = 'conv' AND used < ?`).bind(day, CONV_LIST_DAILY_BUDGET).run();
+  return !!(res && res.meta && res.meta.changes === 1);
+}
+
+async function resolveConvGeneration(kv, username) {
+  let raw;
+  try { raw = await kv.get('user_' + username); } catch (e) { return { ok: false }; }
+  if (!raw) return { ok: false, missing: true };
+  try {
+    const u = JSON.parse(raw);
+    if (u && typeof u.g === 'string' && u.g) return { ok: true, generation: u.g };
+  } catch (e) {}
+  return { ok: true, generation: 'legacy' };
+}
+
+function convBodyKey(username, generation, id) {
+  const nonce = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  return 'convb_' + username + '_' + generation + '_' + id + '_' + nonce;
+}
+
+async function noteOrphanBody(db, bodyKey, reason) {
+  try {
+    await db.prepare(`INSERT OR IGNORE INTO conv_body_gc (body_key, created_at, reason) VALUES (?, ?, ?)`).bind(bodyKey, Date.now(), reason).run();
+  } catch (e) {}
+}
+
+// 只回收 convb_ 版本正文，且必须满 24 小时、D1 索引里已经没有任何行指向它。
+// 旧的 conv_ / hist_ 不回收。每次最多删 1 个，失败就留在表里下次再试。
+const CONV_GC_GRACE_MS = 24 * 60 * 60 * 1000;
+async function sweepConvBodyGc(env) {
+  if (!env.DB || !env.FEEDBACK_KV) return 0;
+  let rows = [];
+  try {
+    const res = await env.DB.prepare(`SELECT body_key FROM conv_body_gc WHERE created_at <= ? AND body_key LIKE 'convb_%' ORDER BY created_at ASC LIMIT 1`)
+      .bind(Date.now() - CONV_GC_GRACE_MS).all();
+    rows = (res && res.results) || [];
+  } catch (e) { return 0; }
+  if (!rows.length) return 0;
+  const key = rows[0].body_key;
+  try {
+    const ref = await env.DB.prepare(`SELECT 1 AS ok FROM conv_index WHERE body_key = ? LIMIT 1`).bind(key).all();
+    if (((ref && ref.results) || []).length) {
+      await env.DB.prepare(`DELETE FROM conv_body_gc WHERE body_key = ?`).bind(key).run();
+      return 0;
+    }
+    await env.FEEDBACK_KV.delete(key);
+    await env.DB.prepare(`DELETE FROM conv_body_gc WHERE body_key = ?`).bind(key).run();
+    return 1;
+  } catch (e) {
+    return 0;
   }
-  return json({ ok: true, convs: entries.slice(0, 50) });
+}
+
+async function readIndexRow(db, username, generation, id) {
+  const res = await db.prepare(`SELECT conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key, think, web, last_save_id
+    FROM conv_index WHERE user_name = ? AND generation = ? AND conv_id = ?`).bind(username, generation, id).all();
+  const rows = (res && res.results) || [];
+  return rows[0] || null;
+}
+
+async function applyConvRetention(db, username, generation) {
+  await db.prepare(`UPDATE conv_index SET overflow = CASE WHEN conv_id IN (
+      SELECT conv_id FROM conv_index
+      WHERE user_name = ? AND generation = ? AND deleted = 0 AND quarantined = 0
+      ORDER BY updated_at DESC, version DESC, conv_id DESC
+      LIMIT ${CONV_KEEP}
+    ) THEN 0 ELSE 1 END
+    WHERE user_name = ? AND generation = ? AND deleted = 0`).bind(username, generation, username, generation).run();
+}
+
+async function listIndexedConvs(db, username, generation) {
+  const res = await db.prepare(`SELECT conv_id AS id, title, updated_at AS t, think, web, version
+    FROM conv_index
+    WHERE user_name = ? AND generation = ? AND deleted = 0 AND quarantined = 0 AND overflow = 0
+    ORDER BY updated_at DESC, version DESC, conv_id DESC
+    LIMIT ${CONV_KEEP}`).bind(username, generation).all();
+  return ((res && res.results) || []).map(function (r) {
+    return { id: r.id, title: r.title || '新对话', t: r.t || 0, think: r.think || '', web: !!r.web, version: r.version || 0 };
+  });
+}
+
+async function importLegacyConversation(db, username, generation, entry, bodyKey, flags) {
+  const deleted = flags && flags.deleted ? 1 : 0;
+  const quarantined = flags && flags.quarantined ? 1 : 0;
+  await db.prepare(`INSERT INTO conv_index
+    (user_name, generation, conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key, think, web)
+    VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?)
+    ON CONFLICT(user_name, generation, conv_id) DO UPDATE SET
+      deleted = CASE WHEN conv_index.deleted = 1 OR excluded.deleted = 1 THEN 1 ELSE 0 END,
+      quarantined = CASE
+        WHEN conv_index.deleted = 1 OR excluded.deleted = 1 THEN conv_index.quarantined
+        WHEN excluded.quarantined = 0 THEN 0
+        ELSE conv_index.quarantined
+      END
+    WHERE conv_index.version = 0`)
+    .bind(username, generation, entry.id, entry.title || '新对话', entry.t || 0, deleted, quarantined, bodyKey, entry.think || '', entry.web ? 1 : 0)
+    .run();
+}
+
+async function migrateUserConversations(env, username, generation, options) {
+  const db = env.DB;
+  const kv = env.FEEDBACK_KV;
+  await ensureConvDb(db);
+  const mig = await db.prepare(`SELECT status, cursor FROM conv_migration WHERE user_name = ? AND generation = ?`).bind(username, generation).all();
+  const state = ((mig && mig.results) || [])[0];
+  if (state && state.status === 'done') return { status: 'done' };
+  await db.prepare(`INSERT INTO conv_migration (user_name, generation, status, cursor, updated_at) VALUES (?, ?, 'pending', NULL, ?)
+    ON CONFLICT(user_name, generation) DO NOTHING`).bind(username, generation, Date.now()).run();
+
+  // 汇总列表和旧单会话：各一次 KV get，不占 list 预算。
+  let summary = [];
+  let legacyUnread = false;
+  try { summary = await readConvSummary(kv, username); } catch (e) { summary = []; legacyUnread = true; }
+  const summaryIds = new Set(summary.map(function (c) { return c.id; }));
+  const claim = await db.prepare(`SELECT generation FROM conv_legacy_claim WHERE user_name = ?`).bind(username).all();
+  const claimed = ((claim && claim.results) || [])[0];
+  if (claimed && claimed.generation !== generation) {
+    await db.prepare(`INSERT INTO conv_migration (user_name, generation, status, cursor, updated_at) VALUES (?, ?, 'done', NULL, ?)
+      ON CONFLICT(user_name, generation) DO UPDATE SET status = 'done', updated_at = excluded.updated_at`)
+      .bind(username, generation, Date.now()).run();
+    return { status: 'done', skippedLegacy: true };
+  }
+  await db.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES (?, ?) ON CONFLICT(user_name) DO NOTHING`).bind(username, generation).run();
+  let summaryMarkers = null;
+  try { summaryMarkers = await readKeysStrict(kv, summary.map(function (c) { return convDelKey(username, c.id); })); } catch (e) { summaryMarkers = null; }
+  for (const c of summary) {
+    if (summaryMarkers === null) {
+      // 标记读失败时先隔离。这次不能标成 done，否则标记恢复后也清不掉隔离。
+      legacyUnread = true;
+      await importLegacyConversation(db, username, generation, c, 'conv_' + username + '_' + c.id, { quarantined: true });
+      continue;
+    }
+    const marked = !!summaryMarkers.get(convDelKey(username, c.id));
+    if (marked) {
+      await importLegacyConversation(db, username, generation, c, 'conv_' + username + '_' + c.id, { deleted: true });
+      continue;
+    }
+    // 旧删除会删掉 conv_ 正文。汇总里还留着、标记已过期、正文也不在，按已删除处理，避免空对话复活。
+    // 正文读失败时不判删除。
+    let rawBody;
+    try {
+      rawBody = await kv.get('conv_' + username + '_' + c.id);
+    } catch (e) {
+      // 读失败不能当成没有正文，这次不导入这一条。
+      // 只在汇总里的对话扫前缀也补不回来，所以这次不能把迁移标成 done。
+      legacyUnread = true;
+      continue;
+    }
+    await importLegacyConversation(db, username, generation, c, 'conv_' + username + '_' + c.id, rawBody == null ? { deleted: true } : {});
+  }
+  try {
+    const old = await kv.get('hist_' + username);
+    if (old) {
+      const msgs = JSON.parse(old);
+      if (Array.isArray(msgs) && msgs.length) {
+        const id = 'legacyhist';
+        await importLegacyConversation(db, username, generation, { id, title: '旧对话', t: 1 }, 'hist_' + username, {});
+      }
+    }
+  } catch (e) {
+    // 前缀扫描不扫 hist_。读失败时不能标成 done，下次再导入。
+    legacyUnread = true;
+  }
+
+  if (!options || !options.scan) return { status: 'summary' };
+
+  // 前缀扫描不跟在每次打开列表/保存后面连着跑。同一个用户两次扫描至少隔 1 小时，且每次只扫 1 页。
+  // 用 D1 条件更新抢这一次扫描资格，跨 isolate 也只有一个请求能扫。
+  const now = Date.now();
+  const gate = await db.prepare(`UPDATE conv_migration SET next_list_at = ? WHERE user_name = ? AND generation = ? AND next_list_at <= ?`)
+    .bind(now + CONV_RECOVERY_MS, username, generation, now).run();
+  if (!(gate && gate.meta && gate.meta.changes === 1)) {
+    return { status: 'partial', deferred: true };
+  }
+
+  // 扫描 conv_ 前缀：每次分页先扣 1 次预算。预算不够或分页失败就停在当前 cursor，不删任何正文。
+  let cursor = state && state.cursor ? state.cursor : undefined;
+  let complete = false;
+  for (let guard = 0; guard < 1; guard++) {
+    const allowed = await takeConvListBudget(db, Date.now());
+    if (!allowed) break;
+    let page;
+    try {
+      page = await kv.list({ prefix: 'conv_' + username + '_', cursor });
+    } catch (e) {
+      break;
+    }
+    const keys = (page && page.keys) || [];
+    const delKeys = keys.map(function (k) { return convDelKey(username, k.name.slice(('conv_' + username + '_').length)); });
+    let markers = null;
+    try { markers = await readKeysStrict(kv, delKeys); } catch (e) { markers = null; }
+    for (const k of keys) {
+      const id = k.name.slice(('conv_' + username + '_').length);
+      if (!CONV_ID_RE.test(id)) continue;
+      const md = k.metadata;
+      const meta = md && md.cv === 1 && Number.isFinite(md.t)
+        ? { id, title: String(md.title || '新对话'), t: md.t, think: md.think || '', web: !!md.web }
+        : { id, title: '旧对话', t: 0 };
+      const marked = markers ? !!markers.get(convDelKey(username, id)) : null;
+      const inSummary = summaryIds.has(id);
+      const hasMeta = !!(md && md.cv === 1);
+      let flags = {};
+      if (marked === true) flags = { deleted: true };
+      else if (marked === null) flags = { quarantined: !inSummary };
+      else if (!inSummary && !hasMeta) flags = { quarantined: true };
+      await importLegacyConversation(db, username, generation, meta, k.name, flags);
+    }
+    if (markers === null) { complete = false; break; }
+    if (!page || page.list_complete) { complete = !legacyUnread; break; }
+    cursor = page.cursor;
+    await db.prepare(`UPDATE conv_migration SET cursor = ?, status = 'partial', updated_at = ? WHERE user_name = ? AND generation = ?`)
+      .bind(cursor || null, Date.now(), username, generation).run();
+  }
+  if (complete) {
+    await db.prepare(`UPDATE conv_migration SET status = 'done', cursor = NULL, updated_at = ? WHERE user_name = ? AND generation = ?`)
+      .bind(Date.now(), username, generation).run();
+    await applyConvRetention(db, username, generation);
+    return { status: 'done' };
+  }
+  await db.prepare(`UPDATE conv_migration SET status = 'partial', updated_at = ? WHERE user_name = ? AND generation = ?`)
+    .bind(Date.now(), username, generation).run();
+  return { status: 'partial' };
+}
+
+async function convIdentity(request, env) {
+  const username = await getUserByToken(request, env);
+  if (!username) return { error: json({ ok: false, error: '未登录' }, 401) };
+  if (!env.DB) return { error: json({ ok: false, error: '对话索引暂时不可用，请重试' }, 503) };
+  const gen = await resolveConvGeneration(env.FEEDBACK_KV, username);
+  if (!gen.ok) return { error: json({ ok: false, error: gen.missing ? '未登录' : '对话索引暂时不可用，请重试' }, gen.missing ? 401 : 503) };
+  try { await ensureConvDb(env.DB); } catch (e) {
+    return { error: json({ ok: false, error: '对话索引暂时不可用，请重试' }, 503) };
+  }
+  return { username, generation: gen.generation };
+}
+
+async function handleConvsList(request, env){
+  const who = await convIdentity(request, env);
+  if (who.error) return who.error;
+  try { await migrateUserConversations(env, who.username, who.generation, { scan: true }); } catch (e) {}
+  try {
+    const convs = await listIndexedConvs(env.DB, who.username, who.generation);
+    return json({ ok: true, convs });
+  } catch (e) {
+    return json({ ok: false, error: '对话列表暂时读不到，请重试' }, 503);
+  }
 }
 async function handleConvGet(request, env){
-  const username = await getUserByToken(request, env);
-  if (!username) return json({ ok: false, error: '未登录' }, 401);
+  const who = await convIdentity(request, env);
+  if (who.error) return who.error;
   const id = new URL(request.url).searchParams.get('id') || '';
-  if (!/^[a-z0-9]{5,20}$/.test(id)) return json({ ok: false, error: '参数错误' }, 400);
+  if (!CONV_ID_RE.test(id)) return json({ ok: false, error: '参数错误' }, 400);
+  try { await migrateUserConversations(env, who.username, who.generation); } catch (e) {}
+  let row;
+  try { row = await readIndexRow(env.DB, who.username, who.generation, id); } catch (e) {
+    return json({ ok: false, error: '读取历史失败，请重试' }, 503);
+  }
+  if (row && row.deleted) return json({ ok: false, deleted: true, error: '这个对话已被删除' }, 409);
+  const bodyKey = row && row.body_key ? row.body_key : ('conv_' + who.username + '_' + id);
   let messages = [];
-  try { const raw = await env.FEEDBACK_KV.get('conv_' + username + '_' + id); if (raw) messages = JSON.parse(raw); } catch(e){}
-  return json({ ok: true, messages: Array.isArray(messages) ? messages : [] });
+  try {
+    const raw = await env.FEEDBACK_KV.get(bodyKey);
+    if (raw) messages = JSON.parse(raw);
+  } catch (e) {
+    return json({ ok: false, error: '读取历史失败，请重试' }, 503);
+  }
+  return json({ ok: true, messages: Array.isArray(messages) ? messages : [], version: row ? row.version : 0 });
 }
 async function handleConvSave(request, env){
-  const username = await getUserByToken(request, env);
-  if (!username) return json({ ok: false, error: '未登录' }, 401);
+  const who = await convIdentity(request, env);
+  if (who.error) return who.error;
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: '格式错误' }, 400); }
   const kv = env.FEEDBACK_KV;
   let id = String(body.id || '');
-  if (!/^[a-z0-9]{5,20}$/.test(id)) id = convId();
+  if (!CONV_ID_RE.test(id)) id = convId();
   const messages = cleanMessages(body.messages);
   if (!messages.length) return json({ ok: true, id });
   let title = String(body.title || '').slice(0,30);
@@ -598,60 +917,145 @@ async function handleConvSave(request, env){
     } else title = '新对话';
   }
   const saved = JSON.stringify(messages);
-  // Keep the KV value below the provider limit; reject rather than silently truncate.
   if (new TextEncoder().encode(saved).byteLength > 24 * 1024 * 1024)
     return json({ ok: false, error: '对话太长，无法云端保存，请开启新对话' }, 413);
-  const delKey = convDelKey(username, id);
   const gone = () => json({ ok: false, deleted: true, error: '这个对话已被删除' }, 409);
   const unavailable = () => json({ ok: false, error: '云端保存暂时失败，请重试' }, 503);
-  try { if (await kv.get(delKey)) return gone(); } catch (e) { return unavailable(); }
-  let summary = await readConvSummary(kv, username);
-  const oldEntry = summary.find(function(c){ return c.id === id; });
-  const thinkLabel = String(body.think || (oldEntry && oldEntry.think) || '').slice(0, 20);
-  const webFlag = !!(body.web || (oldEntry && oldEntry.web));
-  const entry = { id, title, t: Date.now(), think: thinkLabel, web: webFlag };
-  try {
-    await kv.put('conv_' + username + '_' + id, saved, { metadata: { cv: 1, title, t: entry.t, think: thinkLabel, web: webFlag } });
-  } catch (e) { return unavailable(); }
-  // 与删除并发时：写完再确认一次删除标记，已删除就把刚写的内容撤掉，避免“复活”。
-  // 标记读不出来就报失败让客户端重试，不当作“没删过”。
-  try {
-    if (await kv.get(delKey)) { try { await kv.delete('conv_' + username + '_' + id); } catch (e) {} return gone(); }
-  } catch (e) { return unavailable(); }
-  // 汇总列表：写之前重新读一遍，只更新自己这一条，其余条目原样保留；
-  // 顺手丢掉有删除标记的条目（被陈旧写入写回的已删对话）。标记读不出来时保持原样，不因 KV 抖动丢条目。
-  summary = (await readConvSummary(kv, username)).filter(function(c){ return c.id !== id; });
-  try {
-    const markers = await readKeysStrict(kv, summary.map(function(c){ return convDelKey(username, c.id); }));
-    summary = summary.filter(function(c){ return !markers.get(convDelKey(username, c.id)); });
-  } catch (e) {}
-  summary.unshift(entry);
-  let list = summary.slice(0, 50);
-  // 这次保存让汇总列表超过 50 个（新增了第 51 个对话）时，用并集（汇总 + metadata）清理最旧的，
-  // 不会误删汇总里丢了条目的对话；平时（已有对话的保存）不做 kv.list。
-  // 汇总没到 51 个但并集超过 50 的情况，由列表接口的定期找回顺带清理。
-  if (summary.length > 50) {
-    try {
-      const all = await collectUserConvs(kv, username, summary);
-      list = await pruneUserConvs(kv, username, all, id);
-    } catch(e){}
+  const uncertain = () => json({ ok: false, uncertain: true, error: '无法确认是否已保存，请重试' }, 503);
+  try { await migrateUserConversations(env, who.username, who.generation); } catch (e) {}
+
+  let row;
+  try { row = await readIndexRow(env.DB, who.username, who.generation, id); } catch (e) { return unavailable(); }
+  const saveId = typeof body.saveId === 'string' ? body.saveId.slice(0, 80) : '';
+  if (row && saveId && row.last_save_id === saveId && !row.deleted) {
+    return json({ ok: true, id, title: row.title, version: row.version });
   }
-  try { await kv.put('convs_' + username, JSON.stringify(list)); } catch (e) {}
-  return json({ ok: true, id, title });
+  if (row && row.deleted) return gone();
+  if (!row || Number(row.version) === 0) {
+    let legacyDeleted = false;
+    try {
+      const claimRes = await env.DB.prepare(`SELECT generation FROM conv_legacy_claim WHERE user_name = ?`).bind(who.username).all();
+      const claim = ((claimRes && claimRes.results) || [])[0];
+      const ownsLegacy = !claim || claim.generation === who.generation;
+      if (ownsLegacy) {
+        const marker = await kv.get(convDelKey(who.username, id));
+        legacyDeleted = !!marker;
+      }
+    } catch (e) {
+      return unavailable();
+    }
+    if (legacyDeleted) {
+      try {
+        await env.DB.prepare(`INSERT INTO conv_index
+          (user_name, generation, conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key)
+          VALUES (?, ?, ?, '新对话', ?, 0, 1, 0, 0, NULL)
+          ON CONFLICT(user_name, generation, conv_id) DO UPDATE SET deleted = 1`)
+          .bind(who.username, who.generation, id, Date.now()).run();
+      } catch (e) { return unavailable(); }
+      return gone();
+    }
+    // 汇总里有这个 id，但旧正文已经不在：旧删除删掉了正文，标记又过期了。保存不能把它复活。
+    // 正文读失败则 503，不把读失败当成没有正文。
+    let inSummary = false;
+    try {
+      const summaryRaw = await kv.get('convs_' + who.username);
+      const summary = summaryRaw ? JSON.parse(summaryRaw) : [];
+      inSummary = Array.isArray(summary) && summary.some(function (c) { return c && c.id === id; });
+    } catch (e) {
+      return unavailable();
+    }
+    if (inSummary) {
+      let legacyBody;
+      try {
+        legacyBody = await kv.get('conv_' + who.username + '_' + id);
+      } catch (e) {
+        return unavailable();
+      }
+      if (legacyBody == null) {
+        try {
+          await env.DB.prepare(`INSERT INTO conv_index
+            (user_name, generation, conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key)
+            VALUES (?, ?, ?, '新对话', ?, 0, 1, 0, 0, NULL)
+            ON CONFLICT(user_name, generation, conv_id) DO UPDATE SET deleted = 1`)
+            .bind(who.username, who.generation, id, Date.now()).run();
+        } catch (e) { return unavailable(); }
+        return gone();
+      }
+    }
+  }
+
+  const currentVersion = row ? Number(row.version) || 0 : 0;
+  const hasBase = body.baseVersion !== undefined && body.baseVersion !== null && body.baseVersion !== '';
+  const baseVersion = hasBase ? Number(body.baseVersion) : currentVersion;
+  if (!Number.isFinite(baseVersion) || baseVersion < 0) return json({ ok: false, error: '参数错误' }, 400);
+  if (row && baseVersion !== currentVersion) {
+    return json({ ok: false, stale: true, version: currentVersion, error: '这个对话已有更新的保存' }, 409);
+  }
+
+  const thinkLabel = String(body.think || (row && row.think) || '').slice(0, 20);
+  const webFlag = !!(body.web || (row && row.web));
+  const nextVersion = currentVersion + 1;
+  const bodyKey = convBodyKey(who.username, who.generation, id);
+  try {
+    await kv.put(bodyKey, saved);
+  } catch (e) {
+    return unavailable();
+  }
+
+  const now = Date.now();
+  let committed = false;
+  try {
+    const res = await env.DB.prepare(`INSERT INTO conv_index
+      (user_name, generation, conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key, think, web, last_save_id)
+      VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?)
+      ON CONFLICT(user_name, generation, conv_id) DO UPDATE SET
+        title = excluded.title,
+        updated_at = excluded.updated_at,
+        version = excluded.version,
+        body_key = excluded.body_key,
+        think = excluded.think,
+        web = excluded.web,
+        last_save_id = excluded.last_save_id,
+        quarantined = 0
+      WHERE conv_index.deleted = 0 AND conv_index.version = ?`)
+      .bind(who.username, who.generation, id, title, now, nextVersion, bodyKey, thinkLabel, webFlag ? 1 : 0, saveId || null, baseVersion)
+      .run();
+    committed = !!(res && res.meta && res.meta.changes === 1);
+  } catch (e) {
+    await noteOrphanBody(env.DB, bodyKey, 'index-uncertain');
+    return uncertain();
+  }
+  if (!committed) {
+    await noteOrphanBody(env.DB, bodyKey, 'index-rejected');
+    let again = null;
+    try { again = await readIndexRow(env.DB, who.username, who.generation, id); } catch (e) { return uncertain(); }
+    if (again && again.deleted) return gone();
+    if (again && saveId && again.last_save_id === saveId) return json({ ok: true, id, title: again.title, version: again.version });
+    return json({ ok: false, stale: true, version: again ? again.version : 0, error: '这个对话已有更新的保存' }, 409);
+  }
+  if (row && row.body_key && row.body_key !== bodyKey && String(row.body_key).startsWith('convb_')) {
+    await noteOrphanBody(env.DB, row.body_key, 'superseded');
+  }
+  try { await applyConvRetention(env.DB, who.username, who.generation); } catch (e) {}
+  try { await sweepConvBodyGc(env); } catch (e) {}
+  return json({ ok: true, id, title, version: nextVersion });
 }
 async function handleConvDelete(request, env){
-  const username = await getUserByToken(request, env);
-  if (!username) return json({ ok: false, error: '未登录' }, 401);
+  const who = await convIdentity(request, env);
+  if (who.error) return who.error;
   const id = new URL(request.url).searchParams.get('id') || '';
   if (!CONV_ID_RE.test(id)) return json({ ok: false, error: '参数错误' }, 400);
-  const kv = env.FEEDBACK_KV;
-  // 先写删除标记：并发或迟到的保存请求看到标记就不会再写回这个对话
-  try { await kv.put(convDelKey(username, id), '1', { expirationTtl: CONV_DEL_TTL }); } catch (e) {
+  try {
+    await env.DB.prepare(`INSERT INTO conv_index
+      (user_name, generation, conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key)
+      VALUES (?, ?, ?, '新对话', ?, 0, 1, 0, 0, NULL)
+      ON CONFLICT(user_name, generation, conv_id) DO UPDATE SET deleted = 1`)
+      .bind(who.username, who.generation, id, Date.now()).run();
+  } catch (e) {
     return json({ ok: false, error: '删除失败，请重试' }, 503);
   }
-  await kv.delete('conv_' + username + '_' + id);
-  const list = (await readConvSummary(kv, username)).filter(function(c){ return c.id !== id; });
-  await kv.put('convs_' + username, JSON.stringify(list));
+  // 旧删除标记不设过期，回滚到旧代码时也不会因为标记过期而复活。写失败不影响已经提交的 D1 墓碑。
+  try { await env.FEEDBACK_KV.put(convDelKey(who.username, id), '1'); } catch (e) {}
   return json({ ok: true });
 }
 
@@ -1068,9 +1472,17 @@ async function handleAdminUserConvs(request, env){
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
   const uname = (new URL(request.url).searchParams.get('user') || '').toLowerCase();
   if (!/^[a-z]{1,8}$/.test(uname)) return json({ ok: false, error: '参数错误' }, 400);
-  const kv = env.FEEDBACK_KV;
-  const { entries } = await collectUserConvs(kv, uname, await readConvSummary(kv, uname));
-  return json({ ok: true, convs: entries });
+  if (!env.DB) return json({ ok: false, error: '对话索引暂时不可用' }, 503);
+  const gen = await resolveConvGeneration(env.FEEDBACK_KV, uname);
+  if (!gen.ok) return json({ ok: true, convs: [] });
+  try {
+    await ensureConvDb(env.DB);
+    await migrateUserConversations(env, uname, gen.generation);
+    const convs = await listIndexedConvs(env.DB, uname, gen.generation);
+    return json({ ok: true, convs });
+  } catch (e) {
+    return json({ ok: false, error: '对话列表暂时读不到' }, 503);
+  }
 }
 async function handleAdminConvView(request, env){
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
@@ -1079,7 +1491,17 @@ async function handleAdminConvView(request, env){
   const id = url.searchParams.get('id') || '';
   if (!/^[a-z]{1,8}$/.test(uname) || !/^[a-z0-9]{5,20}$/.test(id)) return json({ ok: false, error: '参数错误' }, 400);
   try {
-    const raw = await env.FEEDBACK_KV.get('conv_' + uname + '_' + id);
+    let bodyKey = 'conv_' + uname + '_' + id;
+    if (env.DB) {
+      const gen = await resolveConvGeneration(env.FEEDBACK_KV, uname);
+      if (gen.ok) {
+        await ensureConvDb(env.DB);
+        const row = await readIndexRow(env.DB, uname, gen.generation, id);
+        if (row && row.deleted) return json({ ok: false, deleted: true, error: '这个对话已被删除' }, 409);
+        if (row && row.body_key) bodyKey = row.body_key;
+      }
+    }
+    const raw = await env.FEEDBACK_KV.get(bodyKey);
     const messages = raw === null ? [] : JSON.parse(raw);
     if (!Array.isArray(messages)) throw new Error('Invalid saved conversation');
     const result = json({ ok: true, messages });
@@ -1089,7 +1511,18 @@ async function handleAdminConvView(request, env){
     return json({ ok: false, error: '对话读取失败，请重试' }, 503);
   }
 }
+async function retireConvGeneration(db, uname, generation){
+  if (!db) return;
+  try {
+    await ensureConvDb(db);
+    const gen = generation || 'legacy';
+    await db.prepare(`UPDATE conv_index SET deleted = 1 WHERE user_name = ? AND generation = ?`).bind(uname, gen).run();
+    await db.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES (?, '__retired__')
+      ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).bind(uname).run();
+  } catch (e) {}
+}
 async function deleteUserData(kv, uname, db, generation){
+  await retireConvGeneration(db, uname, generation);
   try { await kv.delete('tokens_' + uname); } catch(e){}
   try { await kv.delete('umodel_' + uname); } catch(e){}
   const key = 'user_' + uname;

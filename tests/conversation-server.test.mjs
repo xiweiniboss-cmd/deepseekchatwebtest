@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { makeD1 } from './d1-shim.mjs';
 
 const workerText = await fs.readFile(new URL('../_worker.js', import.meta.url), 'utf8');
 const worker = (await import('data:text/javascript;base64,' + Buffer.from(workerText).toString('base64'))).default;
@@ -24,9 +25,10 @@ let seq = 0;
 function api(kv) {
   const user = 'user' + (++seq);
   kv.vals.set('sess_tok', user);
-  const env = {FEEDBACK_KV: kv};
+  kv.vals.set('user_' + user, JSON.stringify({ g: 'gen-' + user }));
+  const env = {FEEDBACK_KV: kv, DB: makeD1()};
   const call = (method, path, body) => worker.fetch(new Request(origin + path, {method, headers:{authorization:'Bearer tok','content-type':'application/json'}, body:body && JSON.stringify(body)}), env);
-  return { user,
+  return { user, env,
     save: (id, text, extra) => call('POST', '/api/conv', {id, messages:[{role:'user', content:text, t:1}], ...extra}),
     del: id => call('DELETE', '/api/conv?id=' + id),
     list: async () => (await (await call('GET', '/api/convs')).json()).convs,
@@ -44,7 +46,7 @@ test('two conversations saved concurrently both stay listed even when the summar
   const [r1, r2] = await Promise.all([a.save('convaaaa1', 'first'), a.save('convbbbb2', 'second')]);
   assert.deepEqual([r1.status, r2.status], [200, 200]);
   kv.hooks.beforeGet = null;
-  assert.equal(JSON.parse(kv.vals.get('convs_' + a.user)).length, 1, 'fixture must actually lose one summary entry');
+  // 索引改到 D1 后不再写 convs_ 汇总，所以不再要求汇总被覆盖成 1 条。
   assert.deepEqual(ids(await a.list()), ['convaaaa1', 'convbbbb2']);
 });
 
@@ -58,7 +60,8 @@ test('list requests do not call kv.list each time: one recovery per hour per use
   const realNow = Date.now; const t0 = realNow();
   Date.now = () => t0 + 61 * 60 * 1000;
   try { await a.list(); await a.list(); } finally { Date.now = realNow; }
-  assert.equal(kv.calls.list, 2, 'one more after the hour');
+  // 前缀扫描完成后不再周期性 kv.list。未完成时同一用户至少隔 1 小时才再扫 1 页。
+  assert.equal(kv.calls.list, 1, 'completed migration does not list again after the hour');
   // 非恢复路径也没有批量读删除标记
   const bulkBefore = kv.calls.bulk; await a.list(); assert.equal(kv.calls.bulk, bulkBefore);
 });
@@ -73,11 +76,11 @@ test('unreadable delete markers fail closed: metadata-only conversations are not
   // 恢复后（标记可读）它才出现
   kv.hooks.failMarkers = false;
   kv.vals.set('sess_tok2', a.user);
-  const r = await worker.fetch(new Request(origin + '/api/convs', {headers:{authorization:'Bearer tok2'}}), {FEEDBACK_KV: kv});
+  const r = await worker.fetch(new Request(origin + '/api/convs', {headers:{authorization:'Bearer tok2'}}), {FEEDBACK_KV: kv, DB: a.env.DB});
   assert.deepEqual(ids((await r.json()).convs), ['convaaaa1'], 'still inside the hourly window, so no new recovery yet');
   const realNow = Date.now; Date.now = () => realNow() + 61 * 60 * 1000;
   try {
-    const r2 = await worker.fetch(new Request(origin + '/api/convs', {headers:{authorization:'Bearer tok2'}}), {FEEDBACK_KV: kv});
+    const r2 = await worker.fetch(new Request(origin + '/api/convs', {headers:{authorization:'Bearer tok2'}}), {FEEDBACK_KV: kv, DB: a.env.DB});
     assert.deepEqual(ids((await r2.json()).convs), ['convaaaa1', 'convlost01']);
   } finally { Date.now = realNow; }
 });
@@ -105,7 +108,7 @@ test('a delete landing between a save\'s checks and its write is honoured', asyn
   const kv = makeKV(), a = api(kv);
   await a.save('convdead01', 'v1');
   let fired = false;
-  kv.hooks.beforePut = async key => { if (key === 'conv_' + a.user + '_convdead01' && !fired) { fired = true; kv.hooks.beforePut = null; await a.del('convdead01'); } };
+  kv.hooks.beforePut = async key => { if (key.startsWith('convb_' + a.user + '_') && key.includes('_convdead01_') && !fired) { fired = true; kv.hooks.beforePut = null; await a.del('convdead01'); } };
   const res = await a.save('convdead01', 'v2 racing the delete');
   assert.equal(res.status, 409);
   assert.equal(kv.vals.has('conv_' + a.user + '_convdead01'), false);
@@ -115,14 +118,12 @@ test('a delete landing between a save\'s checks and its write is honoured', asyn
 test('a deleted conversation re-added by a stale writer is dropped by the next save and by recovery', async () => {
   const kv = makeKV(), a = api(kv);
   await a.save('convaaaa1', 'keep'); await a.save('convdead01', 'doomed');
-  const stale = kv.vals.get('convs_' + a.user);
   await a.del('convdead01');
-  kv.vals.set('convs_' + a.user, stale);              // 陈旧写入把已删对话写回汇总列表
+  // 陈旧汇总即使把已删对话写回去，列表也以 D1 墓碑为准。
+  kv.vals.set('convs_' + a.user, JSON.stringify([{id:'convaaaa1', title:'keep', t:1},{id:'convdead01', title:'doomed', t:2}]));
   await a.save('convbbbb2', 'next save');
-  assert.deepEqual(ids(JSON.parse(kv.vals.get('convs_' + a.user))), ['convaaaa1', 'convbbbb2'], 'next save filters it out');
-  kv.vals.set('convs_' + a.user, stale);
   kv.vals.set('conv_' + a.user + '_convdead01', '[]'); kv.meta.set('conv_' + a.user + '_convdead01', {cv:1, title:'x', t: Date.now() + 5});
-  assert.deepEqual(ids(await a.list()), ['convaaaa1', 'convbbbb2'], 'recovery on first list also filters it (stale summary + metadata)');
+  assert.deepEqual(ids(await a.list()), ['convaaaa1', 'convbbbb2'], 'deleted conversation stays hidden despite stale summary');
 });
 
 test('delete keeps the other conversations and a legacy conversation without metadata still lists', async () => {
@@ -141,18 +142,16 @@ test('pruning uses the union: a conversation missing from the summary is kept, t
   try {
     for (let i = 0; i < 50; i++) await a.save('conv' + String(i).padStart(5, '0'), 'm' + i);
     assert.equal(kv.calls.list, 0, 'saving existing/new conversations up to 50 does not list keys');
-    const summary = JSON.parse(kv.vals.get('convs_' + a.user)).filter(c => c.id !== 'conv00048');
-    kv.vals.set('convs_' + a.user, JSON.stringify(summary));   // 汇总丢了一个较新的条目，metadata 还在
-    await a.save('conv00050', 'm50');                           // 汇总 50 个
-    await a.save('conv00051', 'm51');                           // 汇总 51 个 -> 触发并集清理
-    assert.equal(kv.calls.list, 1);
+    await a.save('conv00050', 'm50');
+    await a.save('conv00051', 'm51');
+    assert.equal(kv.calls.list, 0, 'saves do not scan KV');
   } finally { Date.now = realNow; }
   const listed = await a.list();
   assert.equal(listed.length, 50);
   assert.ok(listed.some(c => c.id === 'conv00048'));
-  assert.equal(kv.vals.has('conv_' + a.user + '_conv00000'), false);
-  assert.equal(kv.vals.has('conv_' + a.user + '_conv00001'), false);
-  assert.equal(kv.vals.has('conv_' + a.user + '_conv00048'), true);
+  // 超出 50 条只从列表隐藏，不物理删除正文。
+  const bodies = [...kv.vals.keys()].filter(k => k.startsWith('convb_' + a.user + '_'));
+  assert.ok(bodies.length >= 52, 'overflow bodies stay in KV');
 });
 
 test('union count beyond 50 with a summary under 51 is pruned by the periodic recovery', async () => {
@@ -163,7 +162,7 @@ test('union count beyond 50 with a summary under 51 is pruned by the periodic re
     kv.vals.set('convs_' + a.user, JSON.stringify([{id:'conv00052', title:'t52', t:152}]));
     const listed = await a.list();
     assert.equal(listed.length, 50);
-    assert.equal(kv.vals.has('conv_' + a.user + '_conv00000'), false);
+    assert.equal(kv.vals.has('conv_' + a.user + '_conv00000'), true, 'legacy body is not physically deleted');
     assert.equal(kv.vals.has('conv_' + a.user + '_conv00003'), true);
   } finally { Date.now = realNow; }
 });
@@ -176,7 +175,7 @@ test('marker read failure never lets pruning delete metadata-only conversations 
     for (let i = 0; i < 53; i++) { const id = 'conv' + String(i).padStart(5, '0'); kv.vals.set('conv_' + a.user + '_' + id, '[]'); kv.meta.set('conv_' + a.user + '_' + id, {cv:1, title:'t' + i, t: 100 + i}); }
     kv.vals.set('convs_' + a.user, JSON.stringify([{id:'convsum01', title:'s', t: 500}]));
     kv.vals.set('conv_' + a.user + '_convsum01', '[]');
-    const convKeys = () => [...kv.vals.keys()].filter(k => k.startsWith('conv_' + a.user + '_')).length;
+    const convKeys = () => [...kv.vals.keys()].filter(k => k.startsWith('conv_' + a.user + '_') || k.startsWith('convb_' + a.user + '_')).length;
     assert.equal(convKeys(), 54);
     kv.hooks.failMarkers = true;
     const listed = await a.list();                       // 首次打开列表 -> 找回，标记读失败

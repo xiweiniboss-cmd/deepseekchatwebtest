@@ -1906,7 +1906,7 @@ function conversationId(){
   return Date.now().toString(36) + Array.from(bytes, function(b){return b.toString(16).padStart(2,'0');}).join('');
 }
 function historySnapshot(conv) {
-  return {id:conv.id, think:conv.think, web:conv.web, messages:conv.messages.slice(-60).map(function(m){
+  return {id:conv.id, think:conv.think, web:conv.web, baseVersion:conv.cloudVersion || 0, saveId:conv.saveId || '', messages:conv.messages.slice(-60).map(function(m){
     var content = m.content;
     if (Array.isArray(content)) content = content.map(function(p){
       if (p && p.type === 'image_url') return {type:'text',text:'[图片]'};
@@ -1927,6 +1927,9 @@ function runConversationSave(conv){
   if (conv.deleted || !conv.pending) return Promise.resolve(null);
   var item = conv.pending;
   conv.pending = null;
+  // 排队时拍下的快照可能还带着上一次保存前的版本。同一标签页里前一次已经成功，发送前改用当前版本。
+  // 若已经冲突，不能抬版本，否则会盖掉别的标签页。
+  if (!conv.conflict && typeof conv.cloudVersion === 'number') item.payload.baseVersion = conv.cloudVersion;
   // 一个卡住的请求不能堵住整条队列：20 秒没返回就中止，按失败走下面的重试路径
   var abort = new AbortController();
   var timeout = setTimeout(function(){ abort.abort(); }, CONV_SAVE_TIMEOUT_MS);
@@ -1937,15 +1940,27 @@ function runConversationSave(conv){
         var e = new Error(j.error || '云端保存暂时失败');
         e.retry = r.status >= 500;
         if (j && j.deleted) { e.retry = false; e.gone = true; }
+        if (j && j.stale) { e.retry = false; e.stale = true; e.version = j.version; }
+        if (j && j.uncertain) e.retry = true;
         throw e;
       }
       conv.retries = 0; conv.publishedAt = Date.now();
+      if (typeof j.version === 'number') conv.cloudVersion = j.version;
+      conv.saveId = '';
       if (item.token !== authToken || conv.deleted) return;
       var latest = {id:conv.id,title:j.title || '新对话',t:Date.now(),think:item.payload.think,web:item.payload.web};
       convListCache = [latest].concat(convListCache.filter(function(x){return x.id !== conv.id;})).slice(0, 50);
       if ($('histWrap').classList.contains('show')) renderHistList();
     }).catch(function(e){
       if (conv.deleted || authToken !== item.token) return;
+      if (e.stale) {
+        // 不要把本地 baseVersion 抬到服务端新版本，否则下一次保存会盖掉别的标签页。
+        // 清掉 saveId，避免下一次保存被当成上一次成功请求的重试而空回 200。
+        conv.saveId = '';
+        conv.conflict = true;
+        fbToast('这个对话已有更新的保存，请重新打开后再改');
+        return;
+      }
       if (e.gone) {
         // 服务端记录这个对话已被删除（例如另一个标签页删的）：不再重试，也不再恢复它
         conv.deleted = true; conv.pending = null;
@@ -1980,6 +1995,7 @@ function saveHistory(conv, immediate){
   if (!authToken || conv.deleted || !conv.messages.length) return;
   if (!conv.id) conv.id = conversationId();
   convRecords.set(conv.id,conv);
+  conv.saveId = conversationId();
   conv.pending = {payload:historySnapshot(conv),headers:authHeaders(),token:authToken};
   conv.retries = 0;
   clearTimeout(conv.timer);
@@ -2026,10 +2042,11 @@ function closeHist(){ var w=$('histWrap'); if(w) w.classList.remove('show'); }
 async function openConv(id){
   var seq = cancelConvNavigation();
   closeHist();
-  if (id === activeConv.id) return;
   var cached = convRecords.get(id);
+  // 冲突后必须重新向服务端取版本和正文，不能因为还在 60 秒缓存窗口里就沿用旧 baseVersion。
+  if (id === activeConv.id && !(cached && cached.conflict)) return;
   // Prefer a local version only while a save is pending or may not yet be visible in KV.
-  if (cached && !cached.deleted && (cached.pending || cached.flight || cached.publishedAt > Date.now() - 60000)) {
+  if (cached && !cached.deleted && !cached.conflict && (cached.pending || cached.flight || cached.publishedAt > Date.now() - 60000)) {
     activateConversation(cached); return;
   }
   var req = convLoad = new AbortController();
@@ -2041,6 +2058,7 @@ async function openConv(id){
     if (!r.ok || !j.ok) { fbToast(j.error || '读取历史失败，请重试'); return; }
     var data = convListCache.find(function(x){return x.id===id;});
     var next = makeConversation(id, Array.isArray(j.messages) ? j.messages : [], data);
+    next.cloudVersion = typeof j.version === 'number' ? j.version : ((data && typeof data.version === 'number') ? data.version : 0);
     convRecords.set(id,next);
     activateConversation(next);
   } catch(e) {
