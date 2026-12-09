@@ -2,7 +2,7 @@
 <html class="cl-on-cola" lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>可乐站·DeepSeek</title>
 <style>
 :root{ --acc:#4D6BFE; --bg:#0f0f13; --card:#1a1a21; --text:#f1f1f3; --muted:#9a9aa3; --user:#2a2a34; }
@@ -253,7 +253,7 @@ body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-stick
 #effortRail .ds-stars i.l2{ box-shadow:0 0 4px 1px rgba(255,255,255,.6); }
 #effortRail .ds-stars i.l3{ box-shadow:0 0 6px 1px rgba(255,255,255,.75), 0 0 10px 2px rgba(196,181,253,.45); }
 @keyframes ds-star-flow{ 0%{ transform:translate3d(0,0,0); opacity:0; } 12%{ opacity:var(--o); } 82%{ opacity:var(--o); } 100%{ transform:translate3d(-440px,0,0); opacity:0; } }
-#thinkBox:not(.open) .ds-stars i{ animation-play-state:paused; }
+#thinkBox:not(.open) .ds-stars i,#thinkBox:not(.open) #effortRail.max::after{ animation-play-state:paused; }
 #effortRail #effortSlider{ z-index:2; }
 @media (prefers-reduced-motion: reduce){ #effortRail.max .ds-stars{ display:none; } }
 @media (prefers-reduced-motion: reduce){ #thinkBox, #thinkBox.open{ transition:none; transform:none; } #effortRail::after{ transition:none; } #effortRail.max::after{ animation:none; background-position:50% 0, 0 0; } #effortBtn .ds-chev{ transition:none; } }
@@ -311,35 +311,15 @@ body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-stick
 @keyframes ds-wl-in{ from{ opacity:0; transform:translateY(6px); } to{ opacity:1; transform:none; } }
 @media (max-width:480px){ .ds-welcome{ gap:14px; } .ds-welcome .ds-wl-logo{ width:54px; } .ds-welcome .ds-wl-line{ font-size:19px; height:30px; line-height:30px; } }
 @media (prefers-reduced-motion: reduce){ .ds-welcome{ animation:none; } .ds-welcome .ds-wl-caret{ display:none; } }
-body::after{content:"";position:fixed;inset:0;background:url('/bg-closure-v2.jpg') center/cover no-repeat;opacity:.17;pointer-events:none;z-index:2147483647}
-html.cl-on-cola:root::before{background:url('/bg-closure-v2.jpg') center/cover no-repeat;opacity:.17;}
-html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rgba(10,11,22,.83)) center/cover no-repeat,url('/bg-closure-v2.jpg') center/cover no-repeat #0a0b16 !important;}
-@media (max-width: 600px) and (orientation: portrait){body::after,html.cl-on-cola:root::before{background-position:74% center;}html.cl-on-cola:root #loginWrap{background-position:center,74% center !important;}}
+html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-position:center}
+html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rgba(10,11,22,.83)) center/cover no-repeat,var(--cola-wallpaper) var(--cola-wallpaper-position)/cover no-repeat #0a0b16 !important;}
+@media (max-width: 600px) and (orientation: portrait){html.cl-on-cola{--cola-wallpaper-position:74% center}}
 </style>
 
-<link rel="stylesheet" href="closure-on-cola.css">
-<link rel="stylesheet" href="/pet-feedback.css?v=20261209-tok-race">
+<link rel="stylesheet" href="closure-on-cola.css?v=20261209-audit">
+<link rel="stylesheet" href="/pet-feedback.css?v=20261209-audit">
 </head>
 <body>
-<script>
-/* Safari 常忽略禁止缩放，双击放大改拦同一位置的第二次触摸；不同按钮连点不受影响 */
-(function(){
-  var lastT = 0, lastX = 0, lastY = 0;
-  document.addEventListener('touchstart', function(e){
-    if (e.touches && e.touches.length > 1) return;
-    var t = e.touches && e.touches[0];
-    if (!t) return;
-    var now = Date.now();
-    var x = t.clientX, y = t.clientY;
-    var close = (now - lastT) <= 350 && Math.hypot(x - lastX, y - lastY) < 28;
-    lastT = now; lastX = x; lastY = y;
-    if (!close) return;
-    var el = e.target;
-    if (el && el.closest && el.closest('input, textarea, select, [contenteditable="true"], #siteLoadToggle')) return;
-    e.preventDefault();
-  }, { passive: false, capture: true });
-})();
-</script>
 <header>
   <div class="hrow">
     <span class="dot"></span>
@@ -634,17 +614,22 @@ function downloadTextFile(filename, content){
   document.body.removeChild(a);
   setTimeout(function(){ URL.revokeObjectURL(url); }, 1500);
 }
-function copyPlainText(text, btn){
+function copyPlainText(text, btn, successLabel, delay){
   if (!text) return;
   function done(){
-    if (btn) { var o = btn.textContent; btn.textContent = '已复制'; setTimeout(function(){ btn.textContent = o; }, 1400); }
+    if (!btn) return;
+    if (!btn._copyLabel) btn._copyLabel = btn.textContent;
+    btn.textContent = successLabel || '已复制';
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(function(){ btn.textContent = btn._copyLabel; delete btn._copyLabel; }, delay || 1400);
   }
   function fallback(){
     var ta = document.createElement('textarea');
     ta.value = text; ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
-    document.body.appendChild(ta); ta.focus(); ta.select();
-    try { document.execCommand('copy'); done(); } catch(e){}
-    document.body.removeChild(ta);
+    document.body.appendChild(ta);
+    ta.focus(); ta.select();
+    try { if (document.execCommand('copy')) done(); } catch(e){}
+    ta.remove();
   }
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text).then(done, fallback);
@@ -680,6 +665,97 @@ function md(t, opts){
   esc = esc.replace(/`([^`\n]+)`/g, '<code style="background:#101016;padding:2px 6px;border-radius:6px">$1</code>');
   esc = esc.replace(/\u0000CB(\d+)\u0000/g, function(m, idx){ return blocks[Number(idx)] || ''; });
   return esc;
+}
+function makeStreamingRenderer(container){
+  var usedNames = Object.create(null);
+  var openMarker = new RegExp(String.fromCharCode(96).repeat(3) + '([^\n\x60]*)\n', 'g');
+  var closeMarker = String.fromCharCode(96).repeat(3);
+  var draft = document.createElement('div');
+  draft.style.display = 'contents';
+  container.appendChild(draft);
+  var cursor = 0, current = null, draftValue = null, complete = false;
+  function plain(text){
+    return escHtml(text).replace(/\x60([^\x60\n]+)\x60/g, '<code style="background:#101016;padding:2px 6px;border-radius:6px">$1</code>');
+  }
+  function insert(html){
+    if (!html) return null;
+    var template = document.createElement('template');
+    template.innerHTML = html;
+    var first = template.content.firstElementChild;
+    container.insertBefore(template.content, draft);
+    return first;
+  }
+  function showPlain(value){
+    if (value === draftValue) return;
+    draftValue = value;
+    draft.innerHTML = plain(value);
+  }
+  return { render: function(raw, final){
+    if (complete) return;
+    while (cursor < raw.length || current) {
+      if (current) {
+        var end = raw.indexOf(closeMarker, current.search);
+        if (end !== -1) {
+          var opened = draft.firstElementChild && draft.firstElementChild.classList.contains('open');
+          var card = insert(renderCodeFileCard(current.info, raw.slice(current.body, end), current.before, usedNames, false));
+          if (card && opened) {
+            card.classList.add('open');
+            var toggle = card.querySelector('[data-cf-act="toggle"]:not(.code-file-info)');
+            if (toggle) toggle.textContent = '收起';
+          }
+          cursor = end + closeMarker.length;
+          current = null;
+          draftValue = null;
+          showPlain('');
+          continue;
+        }
+        if (final) {
+          insert(plain(raw.slice(cursor)));
+          current = null;
+          cursor = raw.length;
+          break;
+        }
+        current.search = Math.max(current.body, raw.length - closeMarker.length + 1);
+        if (!current.node) {
+          draft.innerHTML = renderCodeFileCard(current.info, '', current.before, Object.assign(Object.create(null), usedNames), true);
+          current.node = document.createTextNode('');
+          draft.querySelector('.code-file-body code').appendChild(current.node);
+          draftValue = null;
+        }
+        if (raw.length > current.painted) {
+          var addition = raw.slice(current.painted);
+          if (!current.node.length) addition = addition.replace(/^\n+/, '');
+          current.node.appendData(addition);
+          current.painted = raw.length;
+        }
+        return;
+      }
+      openMarker.lastIndex = cursor;
+      var opener = openMarker.exec(raw);
+      if (!opener) {
+        var lastLine = final ? raw.length : Math.max(cursor, raw.lastIndexOf('\n') + 1);
+        if (!final) {
+          // A suffix with no backtick cannot be changed by the next SSE fragment.
+          var firstTick = raw.indexOf(closeMarker[0], lastLine);
+          lastLine = firstTick === -1 ? raw.length : firstTick;
+          // Don't split a UTF-16 surrogate pair between two DOM text nodes.
+          var endCode = raw.charCodeAt(lastLine - 1);
+          if (lastLine > cursor && endCode >= 0xd800 && endCode <= 0xdbff) lastLine--;
+        }
+        insert(plain(raw.slice(cursor, lastLine)));
+        cursor = lastLine;
+        showPlain(raw.slice(cursor));
+        break;
+      }
+      insert(plain(raw.slice(cursor, opener.index)));
+      cursor = opener.index;
+      var body = openMarker.lastIndex;
+      current = { info: opener[1], body: body, painted: body, search: body,
+        before: raw.slice(Math.max(0, cursor - 200), cursor), node: null };
+      showPlain('');
+    }
+    if (final) { complete = true; draft.remove(); }
+  } };
 }
 function buildPreviewDoc(kind, code){
   if (kind === 'svg') {
@@ -754,6 +830,8 @@ function setDialogRate(toks, ms, approx){
   var bar = document.getElementById('tokRateBar');
   if (!bar) return;
   var label = fmtTokRate(toks, ms);
+  var text = label ? (approx ? '约 ' : '速率 ') + label : '';
+  if (text === (lastTokRateDetail ? lastTokRateDetail.label : '')) return;
   if (!label) {
     bar.hidden = true;
     bar.textContent = '';
@@ -763,7 +841,6 @@ function setDialogRate(toks, ms, approx){
   }
   bar.hidden = false;
   bar.classList.toggle('approx', !!approx);
-  var text = (approx ? '约 ' : '速率 ') + label;
   bar.textContent = text;
   bar.title = approx ? '生成中，按已输出字数估算' : '最近一次回复的生成速度';
   publishTokRate({ label: text, approx: !!approx });
@@ -778,7 +855,7 @@ function refreshDialogRate(){
   }
   setDialogRate();
 }
-function setMsgSpeed(div, toks, ms){
+function setMsgSpeed(div, toks, ms, silent){
   if (!div) return;
   var label = fmtTokRate(toks, ms);
   if (!label) return;
@@ -792,7 +869,7 @@ function setMsgSpeed(div, toks, ms){
     tm.appendChild(el);
   }
   el.textContent = label;
-  setDialogRate(toks, ms);
+  if (!silent) setDialogRate(toks, ms);
 }
 function validChatReceipt(receipt){
   return receipt && Number.isSafeInteger(receipt.inputTokens) && receipt.inputTokens >= 0 &&
@@ -828,7 +905,7 @@ function pinMsgFooter(div){
   var act = div.querySelector('.msg-actions');
   if (act) div.appendChild(act);
 }
-function addMsg(role, html, ts, msgIdx, speed){
+function addMsg(role, html, ts, msgIdx, speed, batch){
   var d = document.createElement('div');
   d.className = 'msg ' + role;
   if (html) d.innerHTML = html;
@@ -842,12 +919,17 @@ function addMsg(role, html, ts, msgIdx, speed){
     d.appendChild(tm);
   }
   if (role === 'ai' && typeof msgIdx === 'number') attachActions(d, msgIdx);
-  if (speed) setMsgSpeed(d, speed.toks, speed.ms);
+  if (speed) setMsgSpeed(d, speed.toks, speed.ms, !!batch);
   pinMsgFooter(d);
-  $('chat').appendChild(d);
-  $('chat').scrollTop = $('chat').scrollHeight;
+  (batch || $('chat')).appendChild(d);
+  if (!batch) scrollChatToEnd();
   return d;
 }
+function chatNearEnd(){
+  var chat = $('chat');
+  return chat.scrollHeight - chat.scrollTop - chat.clientHeight < 100;
+}
+function scrollChatToEnd(){ var chat = $('chat'); chat.scrollTop = chat.scrollHeight; }
 // ---------- AI消息操作：复制 / 重新回答 ----------
 function attachActions(div, idx){
   if (!div || div.querySelector('.msg-actions')) return;
@@ -887,24 +969,11 @@ function msgText(idx){
   return String(m.content || '');
 }
 function copyMsg(idx, btn){
-  var t = msgText(idx);
-  if (!t) return;
-  function done(){
-    if (btn) { var o = btn.textContent; btn.textContent = '✅ 已复制'; setTimeout(function(){ btn.textContent = o; }, 1500); }
-  }
-  function fallback(){
-    var ta = document.createElement('textarea');
-    ta.value = t; ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
-    document.body.appendChild(ta); ta.focus(); ta.select();
-    try { document.execCommand('copy'); done(); } catch(e){}
-    document.body.removeChild(ta);
-  }
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(t).then(done, fallback);
-  } else fallback();
+  copyPlainText(msgText(idx), btn, '✅ 已复制', 1500);
 }
 function regenMsg(idx){
   if (sending) return;
+  var owner = activeConv;
   var ai = messages[idx];
   if (!ai || ai.role !== 'assistant') return;
   var user = messages[idx - 1];
@@ -912,12 +981,9 @@ function regenMsg(idx){
   if (!confirm('重新生成这条回答？')) return;
   function go(){
     if (sending) return;
-    if (messages[idx] !== ai) return;
+    if (activeConv !== owner || messages[idx] !== ai) return;
     if (!requireChatTs(go)) return;
-    messages.splice(idx, 1);
-    renderMessages();
-    saveHistory();
-    doSend();
+    doSend({ replaceIndex: idx, replaceMessage: ai });
   }
   go();
 }
@@ -931,16 +997,23 @@ function fmtTime(t){
 function showErr(t){
   var d = document.createElement('div');
   d.className = 'err'; d.textContent = t;
+  var follow = chatNearEnd();
   $('chat').appendChild(d);
-  $('chat').scrollTop = $('chat').scrollHeight;
+  if (follow) scrollChatToEnd();
 }
 // newBtn 绑定见下方 bindLogin 后
+var inputSizeFrame = 0;
 $('input').addEventListener('input', function(){
-  this.style.height = 'auto';
-  this.style.height = Math.min(this.scrollHeight, 120) + 'px';
+  if (inputSizeFrame) return;
+  var field = this;
+  inputSizeFrame = requestAnimationFrame(function(){
+    inputSizeFrame = 0;
+    field.style.height = 'auto';
+    if (field.value) field.style.height = Math.min(field.scrollHeight, 120) + 'px';
+  });
 });
 $('input').addEventListener('keydown', function(e){
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
 });
 $('sendBtn').onclick = function(){ sending ? stopGen() : send(); };
 // 推理等级滑杆：关闭 / 低(low) / 高(high) / 最高(max)
@@ -952,7 +1025,6 @@ var effortIdx = 0, webOn = false, curModel = 'deepseek-v4-flash';
 try {
   var se = localStorage.getItem('ds_effort');
   if (se) { for (var ei = 0; ei < EFFORTS.length; ei++) if (EFFORTS[ei].k === se) effortIdx = ei; }
-  else if (localStorage.getItem('ds_think') === '0') { effortIdx = 0; }
   var sm = localStorage.getItem('ds_model');
   if (MODELS.indexOf(sm) >= 0) curModel = sm;
   // 旧版迁移：以前推理等级>关闭就是 Pro，关闭就是 Flash —— 保持原来的模型不变
@@ -982,6 +1054,7 @@ function setModel(m){
   syncThinkUI();
 }
 function setEffort(i){
+  if (!EFFORTS[i] || effortIdx === i) return;
   effortIdx = i;
   try { localStorage.setItem('ds_effort', EFFORTS[i].k); } catch(e){}
   syncThinkUI();
@@ -1014,34 +1087,61 @@ $('webSwitch').onclick = function(){
 syncThinkUI();
 // 图片上传（仅 deepseek-v4-flash 支持看图）
 var pendingImage = null; // dataURL
+var imageSelection = 0, imageBusy = false;
+function clearImage(){
+  ++imageSelection;
+  imageBusy = false;
+  pendingImage = null;
+  $('imgPreview').style.display = 'none';
+  $('imgInput').value = '';
+  $('imgBtn').classList.remove('has');
+}
 $('imgBtn').onclick = function(){
   if (this.classList.contains('off')) { fbToast('Pro 不能看图，把模型换成 Flash 就能传图'); return; }
   $('imgInput').click();
 };
-$('imgRemove').onclick = function(){ $('imgBtn').classList.remove('has'); pendingImage = null; $('imgPreview').style.display = 'none'; $('imgInput').value = ''; };
+$('imgRemove').onclick = clearImage;
 $('imgInput').onchange = function(){
   var f = this.files[0];
   if (!f) return;
+  clearImage();
   if (f.size > 10*1024*1024) { alert('图片太大，请选10MB以内的'); return; }
-  var rd = new FileReader();
-  rd.onload = function(){
-    // 压缩到最长边1024
-    var img = new Image();
-    img.onload = function(){
-      var max = 1024, w = img.width, h = img.height;
-      if (w > max || h > max) {
-        var r = Math.min(max/w, max/h); w = Math.round(w*r); h = Math.round(h*r);
-      }
-      var c = document.createElement('canvas'); c.width = w; c.height = h;
-      c.getContext('2d').drawImage(img, 0, 0, w, h);
-      pendingImage = c.toDataURL('image/jpeg', 0.85);
-      $('imgPrevImg').src = pendingImage;
-      $('imgPreview').style.display = 'block';
-      $('imgBtn').classList.add('has');
-    };
-    img.src = rd.result;
+  var selected = imageSelection;
+  imageBusy = true;
+  var objectUrl = URL.createObjectURL(f);
+  var img = new Image();
+  function fail(){
+    if (selected !== imageSelection) return;
+    imageBusy = false;
+    fbToast('无法读取这张图片，请重新选择');
+  }
+  img.onerror = function(){ URL.revokeObjectURL(objectUrl); fail(); };
+  img.onload = function(){
+    URL.revokeObjectURL(objectUrl);
+    if (selected !== imageSelection) return;
+    try {
+      var scale = Math.min(1, 1024 / Math.max(img.width, img.height));
+      var c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.width * scale));
+      c.height = Math.max(1, Math.round(img.height * scale));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      c.toBlob(function(blob){
+        if (selected !== imageSelection) return;
+        if (!blob) { fail(); return; }
+        var rd = new FileReader();
+        rd.onerror = fail;
+        rd.onload = function(){
+          if (selected !== imageSelection) return;
+          imageBusy = false; pendingImage = rd.result;
+          $('imgPrevImg').src = pendingImage;
+          $('imgPreview').style.display = 'block';
+          $('imgBtn').classList.add('has');
+        };
+        rd.readAsDataURL(blob);
+      }, 'image/jpeg', 0.85);
+    } catch(e) { fail(); }
   };
-  rd.readAsDataURL(f);
+  img.src = objectUrl;
 };
 // 模型下拉框只切换模型，不动推理等级滑杆
 $('modelSel').onchange = function(){
@@ -1060,15 +1160,28 @@ function chatTsToken(){
 function setChatTsVisible(on){
   var w = document.getElementById('chatTsWrap');
   if (!w) return;
-  if (on) w.classList.remove('ts-hide');
-  else w.classList.add('ts-hide');
-  try { window.dispatchEvent(new Event('resize')); } catch(e){}
+  var hidden = !on;
+  if (w.classList.contains('ts-hide') === hidden) return;
+  w.classList.toggle('ts-hide', hidden);
+  if (!window.ResizeObserver) window.dispatchEvent(new Event('resize'));
 }
 function requireChatTs(resume){
+  if (!chatTsReady) {
+    chatTsResume = resume;
+    ensureChatTs().then(function(){
+      if (chatTsResume !== resume) return;
+      if (!chatTsHasKey || chatTsToken()) { chatTsResume = null; resume(); }
+      else setChatTsVisible(true);
+    }).catch(function(){
+      if (chatTsResume === resume) { chatTsResume = null; fbToast('人机验证组件未加载，请重试'); }
+    });
+    return false;
+  }
   if (chatTsHasKey && !chatTsToken()) {
+    var alreadyWaiting = !!chatTsResume;
     chatTsResume = resume;
     setChatTsVisible(true);
-    try { if (chatTsId !== null && window.turnstile) turnstile.reset(chatTsId); } catch(e){}
+    if (!alreadyWaiting) try { if (chatTsId !== null) window.turnstile.reset(chatTsId); } catch(e){}
     return false;
   }
   chatTsResume = null;
@@ -1077,9 +1190,11 @@ function requireChatTs(resume){
 async function send(){
   var text = $('input').value.trim();
   if (!text || sending) return;
+  if (imageBusy) { fbToast('正在处理图片，请稍候'); return; }
   if (!requireChatTs(send)) return;
+  cancelConvNavigation();
   var imgData = pendingImage;
-  pendingImage = null; $('imgPreview').style.display = 'none'; $('imgInput').value = ''; $('imgBtn').classList.remove('has');
+  clearImage();
   var useVision = imgData && $('modelSel').value === 'deepseek-v4-flash';
   if (imgData && !useVision) { showErr('Pro 不能看图，已忽略图片（把模型换成 Flash 就能传图）'); imgData = null; }
   if (useVision && effortIdx > 0) fbToast('带图片时 Flash 会自动关闭推理来看图');
@@ -1095,19 +1210,34 @@ async function send(){
   if (useVision) userHtml = '<img src="' + imgData + '" style="max-width:100%;border-radius:10px;margin-bottom:8px"><br>' + userHtml;
   addMsg('user', userHtml, msgTs);
   $('input').value = ''; $('input').style.height = 'auto';
+  saveHistory(activeConv);
   doSend();
 }
 async function doSend(sendOpts){
   if (sending) return;
-  if (!requireChatTs(function(){ doSend(sendOpts); })) return;
+  var owner = activeConv;
+  var requestToken = authToken;
+  if (!requireChatTs(function(){ if (activeConv === owner && authToken === requestToken) doSend(sendOpts); })) return;
   sendOpts = sendOpts || null;
   var reqEffortIdx = (sendOpts && typeof sendOpts.effortIdx === 'number') ? sendOpts.effortIdx : effortIdx;
   if (reqEffortIdx < 0 || reqEffortIdx >= EFFORTS.length) reqEffortIdx = effortIdx;
-  var reqMessages = messages;
+  var replacing = sendOpts && Number.isInteger(sendOpts.replaceIndex) && owner.messages[sendOpts.replaceIndex] === sendOpts.replaceMessage;
+  var reqMessages = (replacing ? owner.messages.slice(0, sendOpts.replaceIndex) : owner.messages).slice(-30);
+  function retryArgs(extra){
+    if (replacing) return Object.assign({}, extra, {replaceIndex:sendOpts.replaceIndex,replaceMessage:sendOpts.replaceMessage});
+    return extra;
+  }
+  function recordReply(message){
+    if (replacing && owner.messages[sendOpts.replaceIndex] === sendOpts.replaceMessage) {
+      owner.messages[sendOpts.replaceIndex] = message;
+      return sendOpts.replaceIndex;
+    }
+    return owner.messages.push(message) - 1;
+  }
   if (sendOpts && sendOpts.resumeThink) {
     var tip = '\n\n【已完成的思考过程（直接基于以下结论输出最终正文或完整代码，不要重复长篇思考）】\n' + String(sendOpts.resumeThink).slice(-12000);
-    reqMessages = messages.map(function(m, idx){
-      if (idx !== messages.length - 1 || m.role !== 'user') return m;
+    reqMessages = reqMessages.map(function(m, idx){
+      if (idx !== reqMessages.length - 1 || m.role !== 'user') return m;
       if (Array.isArray(m.content)) {
         return { role: m.role, content: m.content.concat([{ type: 'text', text: tip }]) };
       }
@@ -1128,13 +1258,13 @@ async function doSend(sendOpts){
     wb.textContent = '🌐 联网搜索已开启';
     aiDiv.appendChild(wb);
   }
-  var thinkDiv = null, bodyDiv = null;
+  var thinkDiv = null, bodyDiv = null, bodyRenderer = null;
   var thinkText = '', bodyText = '', earlyAnswerThink = '';
   var renderFrame = null, thinkDirty = false, bodyDirty = false;
   var tGen0 = 0, liveRateTimer = null;
   function updateLiveRate(){
-    if (!tGen0) return;
-    var ms = Date.now() - tGen0;
+    if (!tGen0 || activeConv !== owner || !aiDiv.isConnected) return;
+    var ms = genMs || (Date.now() - tGen0);
     if (usageToks && fmtTokRate(usageToks, ms)) { setDialogRate(usageToks, ms); return; }
     var chars = thinkText.length + bodyText.length;
     if (fmtTokRate(chars, ms)) setDialogRate(chars, ms, true);
@@ -1159,42 +1289,41 @@ async function doSend(sendOpts){
     var skipBtn = thinkDiv.querySelector('.think-skip');
     if (skipBtn) skipBtn.style.display = (!bodyText && thinkText.length >= 1500) ? 'inline-block' : 'none';
   }
-  function renderReply(){
+  function renderReply(final){
     renderFrame = null;
+    var attached = activeConv === owner && aiDiv.isConnected;
+    var follow = attached && chatNearEnd();
     if (thinkDirty) {
       thinkDiv.querySelector('.think-body').textContent = thinkText.slice(-2000);
-      updateThinkHead();
       thinkDirty = false;
     }
-    if (bodyDirty) {
-      bodyDiv.innerHTML = md(bodyText, { asFiles: true, streaming: true });
-      updateThinkHead();
+    if (bodyRenderer && (bodyDirty || final === true)) {
+      bodyRenderer.render(bodyText, final === true);
       bodyDirty = false;
     }
-    $('chat').scrollTop = $('chat').scrollHeight;
+    updateThinkHead();
+    if (follow) scrollChatToEnd();
   }
   function flushReply(){
-    if (renderFrame !== null) {
-      cancelAnimationFrame(renderFrame);
-      renderReply();
-    }
+    if (renderFrame !== null) cancelAnimationFrame(renderFrame);
+    if (thinkDirty || bodyRenderer) renderReply(true);
     updateLiveRate();
   }
-  aborter = new AbortController();
+  var controller = aborter = new AbortController();
   try {
     var tsToken = '';
     try { if (chatTsId !== null && window.turnstile) tsToken = turnstile.getResponse(chatTsId); } catch(e){}
-    if (reqEffortIdx > 0) curThink = EFFORTS[reqEffortIdx].n;
-    if (webOn) curWeb = true;
+    if (reqEffortIdx > 0) owner.think = EFFORTS[reqEffortIdx].n;
+    if (webOn) owner.web = true;
     var resp = await fetch('/api/chat', {
       method:'POST',
       headers: authHeaders(),
       body: JSON.stringify({ model: $('modelSel').value, messages: reqMessages, turnstile: tsToken, websearch: webOn, effort: EFFORTS[reqEffortIdx].k }),
-      signal: aborter.signal,
+      signal: controller.signal,
     });
     if (!resp.ok) {
       var ej = await resp.json().catch(function(){ return {}; });
-      if (resp.status === 401) { showLogin(); throw new Error('请先登录'); }
+      if (resp.status === 401) { if (authToken === requestToken) showLogin(); throw new Error('请先登录'); }
       throw new Error(ej.error || ('请求失败(' + resp.status + ')'));
     }
     var reader = resp.body.getReader();
@@ -1203,7 +1332,7 @@ async function doSend(sendOpts){
     var sseError = '', finishReason = '', gotDone = false;
     usageToks = 0;
     tGen0 = Date.now();
-    liveRateTimer = setInterval(updateLiveRate, 200);
+    liveRateTimer = setInterval(updateLiveRate, 400);
     function takeUsage(j){
       if (!j || !j.usage) return;
       var ct = Number(j.usage.completion_tokens);
@@ -1225,9 +1354,9 @@ async function doSend(sendOpts){
           ab.textContent = '✨ 按思路直接答';
           ab.onclick = function(ev){
             ev.stopPropagation();
-            if (sending) return;
+            if (sending || activeConv !== owner) return;
             aiDiv.remove();
-            doSend({ effortIdx: 0, resumeThink: retryOpts.resumeThink });
+            doSend(retryArgs({ effortIdx: 0, resumeThink: retryOpts.resumeThink }));
           };
           acts.appendChild(ab);
         }
@@ -1238,9 +1367,9 @@ async function doSend(sendOpts){
           lb.textContent = '⚡ 用「' + EFFORTS[retryOpts.lowerEffortIdx].n + '」档重试';
           lb.onclick = function(ev){
             ev.stopPropagation();
-            if (sending) return;
+            if (sending || activeConv !== owner) return;
             aiDiv.remove();
-            doSend({ effortIdx: retryOpts.lowerEffortIdx });
+            doSend(retryArgs({ effortIdx: retryOpts.lowerEffortIdx }));
           };
           acts.appendChild(lb);
         }
@@ -1250,9 +1379,9 @@ async function doSend(sendOpts){
         rb.textContent = '🔄 重试';
         rb.onclick = function(ev){
           ev.stopPropagation();
-          if (sending) return;
+          if (sending || activeConv !== owner) return;
           aiDiv.remove();
-          doSend();
+          doSend(retryArgs());
         };
         acts.appendChild(rb);
         note.appendChild(acts);
@@ -1285,9 +1414,9 @@ async function doSend(sendOpts){
             if (sbtn) {
               sbtn.onclick = function(ev){
                 ev.stopPropagation();
-                if (!sending || bodyText) return;
+                if (!sending || bodyText || activeConv !== owner) return;
                 earlyAnswerThink = thinkText || ' ';
-                if (aborter) aborter.abort();
+                controller.abort();
               };
             }
             thinkDiv.onclick = function(){
@@ -1300,9 +1429,12 @@ async function doSend(sendOpts){
         }
         if (delta.content) {
           bodyText += delta.content;
-          if (!bodyDiv) { bodyDiv = document.createElement('div'); aiDiv.appendChild(bodyDiv); }
+          if (!bodyDiv) {
+            bodyDiv = document.createElement('div'); aiDiv.appendChild(bodyDiv);
+            bodyRenderer = makeStreamingRenderer(bodyDiv);
+          }
           bodyDirty = true;
-          if (chatWorkMode === 'thinking' && /\S/.test(delta.content)) setChatWorkMode('outputting');
+          if (activeConv === owner && chatWorkMode === 'thinking' && /\S/.test(delta.content)) setChatWorkMode('outputting');
         }
       } catch(e){}
       return false;
@@ -1317,13 +1449,13 @@ async function doSend(sendOpts){
       for (var i = 0; i < lines.length; i++) {
         parseSseLine(lines[i]);
       }
-      if ((thinkDirty || bodyDirty) && renderFrame === null) renderFrame = requestAnimationFrame(renderReply);
+      if ((thinkDirty || bodyDirty) && renderFrame === null) renderFrame = requestAnimationFrame(function(){ renderReply(false); });
     }
+    buf += dec.decode();
     if (buf) parseSseLine(buf);
     genMs = Date.now() - tGen0;
     stopLiveRate();
     flushReply();
-    if (bodyDiv) bodyDiv.innerHTML = md(bodyText, { asFiles: true });
     aiDiv.classList.remove('cursor');
     if (!bodyText.trim()) {
       var statInfo = usageToks ? ('，已用 ' + usageToks + ' tokens') : (thinkText ? ('，已思考 ' + thinkText.length + ' 字') : '');
@@ -1341,7 +1473,7 @@ async function doSend(sendOpts){
         appendRetryNote('⚠️ ' + reason, rOpts);
       } else {
         aiDiv.remove();
-        showErr(reason);
+        if (activeConv === owner) showErr(reason);
       }
     } else {
       if (thinkDiv) {
@@ -1350,10 +1482,10 @@ async function doSend(sendOpts){
       if (sseError) appendRetryNote('⚠️ 生成中途异常：' + sseError, false);
       else if (finishReason === 'length') appendRetryNote('⚠️ 回复达到长度上限，内容可能未完整输出', false);
       var aiMsg = { role:'assistant', content: bodyText, t: Date.now() };
-      if (usageToks && genMs) { aiMsg.toks = usageToks; aiMsg.ms = genMs; setMsgSpeed(aiDiv, usageToks, genMs); }
-      messages.push(aiMsg);
+      if (usageToks && genMs) { aiMsg.toks = usageToks; aiMsg.ms = genMs; setMsgSpeed(aiDiv, usageToks, genMs, activeConv !== owner); }
+      var replyIndex = recordReply(aiMsg);
       replyMessage = aiMsg;
-      attachActions(aiDiv, messages.length - 1);
+      attachActions(aiDiv, replyIndex);
       pinMsgFooter(aiDiv);
     }
   } catch(e) {
@@ -1365,16 +1497,15 @@ async function doSend(sendOpts){
       if (earlyAnswerThink) {
         aiDiv.remove();
       } else if (bodyText && bodyText.trim()) {
-        if (bodyDiv) bodyDiv.innerHTML = md(bodyText, { asFiles: true });
         if (thinkDiv) {
           finishThinking('💭 思考过程 ', false);
         }
         var stopMsg = { role:'assistant', content: bodyText, t: Date.now() };
-        if (usageToks && genMs) { stopMsg.toks = usageToks; stopMsg.ms = genMs; setMsgSpeed(aiDiv, usageToks, genMs); }
+        if (usageToks && genMs) { stopMsg.toks = usageToks; stopMsg.ms = genMs; setMsgSpeed(aiDiv, usageToks, genMs, activeConv !== owner); }
         else if (genMs) updateLiveRate();
-        messages.push(stopMsg);
+        var replyIndex = recordReply(stopMsg);
         replyMessage = stopMsg;
-        attachActions(aiDiv, messages.length - 1);
+        attachActions(aiDiv, replyIndex);
         pinMsgFooter(aiDiv);
       } else if (thinkDiv) {
         finishThinking('💭 思考过程（已停止）', false);
@@ -1383,13 +1514,12 @@ async function doSend(sendOpts){
       }
     } else {
       if (bodyText && bodyText.trim()) {
-        if (bodyDiv) bodyDiv.innerHTML = md(bodyText, { asFiles: true });
         var partMsg = { role:'assistant', content: bodyText, t: Date.now() };
-        messages.push(partMsg);
+        var replyIndex = recordReply(partMsg);
         replyMessage = partMsg;
-        attachActions(aiDiv, messages.length - 1);
+        attachActions(aiDiv, replyIndex);
         pinMsgFooter(aiDiv);
-        showErr('连接中断（已保留部分回复）：' + (e.message || '请求失败'));
+        if (activeConv === owner) showErr('连接中断（已保留部分回复）：' + (e.message || '请求失败'));
       } else if (thinkDiv) {
         finishThinking('💭 思考过程（连接中断）', true);
         var errNote = document.createElement('div');
@@ -1397,20 +1527,22 @@ async function doSend(sendOpts){
         errNote.innerHTML = '<span>⚠️ 连接中断：' + escHtml(e.message || '请求失败') + '</span>';
         var rb2 = document.createElement('button');
         rb2.type = 'button'; rb2.className = 'act-btn'; rb2.textContent = '🔄 重试';
-        rb2.onclick = function(ev){ ev.stopPropagation(); if (sending) return; aiDiv.remove(); doSend(); };
+        rb2.onclick = function(ev){ ev.stopPropagation(); if (sending || activeConv !== owner) return; aiDiv.remove(); doSend(retryArgs()); };
         errNote.appendChild(rb2);
         aiDiv.appendChild(errNote);
         pinMsgFooter(aiDiv);
       } else {
         aiDiv.remove();
-        showErr(e.message || '请求失败');
+        if (activeConv === owner) showErr(e.message || '请求失败');
       }
     }
   }
   if (replyMessage) {
     if (receipt) replyMessage.receipt = receipt;
+    var followReceipt = activeConv === owner && aiDiv.isConnected && chatNearEnd();
     addMsgReceipt(aiDiv, receipt);
-    if (aiDiv.isConnected) $('chat').scrollTop = $('chat').scrollHeight;
+    if (activeConv === owner && (replacing || !aiDiv.isConnected)) renderMessages();
+    else if (followReceipt) scrollChatToEnd();
   }
   sending = false;
   setChatWorkMode('idle');
@@ -1419,59 +1551,75 @@ async function doSend(sendOpts){
   try { if (chatTsId !== null && window.turnstile) turnstile.reset(chatTsId); } catch(e){}
   if (chatTsHasKey) setChatTsVisible(false);
   chatTsResume = null;
-  saveHistory();
+  if (!owner.deleted && authToken === requestToken) saveHistory(owner, activeConv !== owner);
+  if (activeConv !== owner) refreshDialogRate();
   var pet = window.__dshClosurePet;
-  if (receipt && authToken && pet && pet.phase === 'running' && typeof pet.showBubble === 'function') {
+  if (receipt && activeConv === owner && authToken && pet && pet.phase === 'running' && typeof pet.showBubble === 'function') {
     pet.showBubble('本次消耗额度 ' + formatReceiptCost(receipt), 5000);
   }
   if (earlyAnswerThink) {
     var carriedThink = earlyAnswerThink;
-    setTimeout(function(){ doSend({ effortIdx: 0, resumeThink: carriedThink }); }, 0);
+    setTimeout(function(){ if (activeConv === owner && authToken === requestToken) doSend(retryArgs({ effortIdx: 0, resumeThink: carriedThink })); }, 0);
   }
 }
 
 function fbToast(m){ var t=$('fbToast'); t.textContent=m; t.style.display='block'; clearTimeout(t._t); t._t=setTimeout(function(){t.style.display='none'},2200); }
-var chatTsId = null;
-var chatTsHasKey = false;
-var chatTsResume = null;
-function renderChatTs(){
-  fetch('/api/turnstile-key').then(function(r){return r.json()}).then(function(j){
-    var el = document.getElementById('chatTs');
-    if (j.siteKey && el && el.children.length === 0 && window.turnstile) {
-      chatTsHasKey = true;
-      chatTsId = turnstile.render('#chatTs', {
-        sitekey: j.siteKey,
-        theme: 'dark',
-        callback: function(){
+window.colaTurnstile = (function(){
+  var keyPromise, scriptPromise;
+  function getSiteKey(){
+    if (!keyPromise) keyPromise = fetch('/api/turnstile-key', {cache:'no-store'})
+      .then(function(r){ if (!r.ok) throw new Error('无法读取人机验证配置'); return r.json(); })
+      .then(function(data){ if (!data || !data.ok) throw new Error('人机验证配置无效'); return String(data.siteKey || '').trim(); })
+      .catch(function(error){ keyPromise = null; throw error; });
+    return keyPromise;
+  }
+  function load(){
+    if (window.turnstile && typeof window.turnstile.render === 'function') return Promise.resolve(window.turnstile);
+    if (!scriptPromise) {
+      scriptPromise = new Promise(function(resolve,reject){
+        var sc = document.createElement('script');
+        var timer;
+        function fail(){
+          clearTimeout(timer); sc.remove(); reject(new Error('人机验证组件未加载，请重试'));
+        }
+        sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        sc.async = true;
+        sc.onload = function(){
+          if (!window.turnstile || typeof window.turnstile.render !== 'function') { fail(); return; }
+          clearTimeout(timer); resolve(window.turnstile);
+        };
+        sc.onerror = fail;
+        timer = setTimeout(fail, 15000);
+        document.head.appendChild(sc);
+      }).catch(function(error){ scriptPromise = null; throw error; });
+    }
+    return scriptPromise;
+  }
+  return {getSiteKey:getSiteKey,load:load};
+})();
+var chatTsId = null, chatTsHasKey = false, chatTsReady = false, chatTsInit = null, chatTsResume = null;
+function ensureChatTs(){
+  if (chatTsReady) return Promise.resolve();
+  if (!chatTsInit) chatTsInit = window.colaTurnstile.getSiteKey().then(function(key){
+    var el = $('chatTs');
+    if (!key) { chatTsReady = true; return; }
+    chatTsHasKey = true;
+    return window.colaTurnstile.load().then(function(ts){
+      function resetPending(){ if (chatTsResume && chatTsId !== null) ts.reset(chatTsId); }
+      chatTsId = ts.render(el, {
+        sitekey:key, theme:'dark',
+        callback:function(){
           setChatTsVisible(false);
-          var fn = chatTsResume;
-          chatTsResume = null;
+          var fn = chatTsResume; chatTsResume = null;
           if (fn && !sending) fn();
         },
-        'expired-callback': function(){
-          if (chatTsResume) {
-            try { if (chatTsId !== null && window.turnstile) turnstile.reset(chatTsId); } catch(e){}
-          }
-        },
-        'error-callback': function(){
-          if (chatTsResume) {
-            try { if (chatTsId !== null && window.turnstile) turnstile.reset(chatTsId); } catch(e){}
-          }
-        }
+        'expired-callback':resetPending,
+        'error-callback':resetPending
       });
-    } else if (!j.siteKey && el) {
-      chatTsHasKey = false;
-      el.innerHTML = '<div class="ts-tip">未配置验证（可直接发送）</div>';
-    }
-  }).catch(function(){});
-}
-function ensureChatTs(){
-  if (!window.turnstile) {
-    var sc = document.createElement('script');
-    sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
-    sc.onload = renderChatTs;
-    document.head.appendChild(sc);
-  } else renderChatTs();
+      chatTsReady = true;
+    });
+  }).finally(function(){ chatTsInit = null; });
+  return chatTsInit;
 }
 // ---------- 登录 + 云端历史 ----------
 var authToken = null, authUser = null;
@@ -1643,7 +1791,7 @@ function syncSiteLoad(){
   if (authToken && !document.hidden) pollSiteLoad();
 }
 document.addEventListener('visibilitychange', syncSiteLoad);
-function showLogin(){ var w=document.getElementById('loginWrap'); if(w) w.classList.remove('hide'); ; ensureLoginTs(); }
+function showLogin(){ var w=document.getElementById('loginWrap'); if(w) w.classList.remove('hide'); ensureLoginTs().catch(function(){}); }
 function hideLogin(){ var w=document.getElementById('loginWrap'); if(w) w.classList.add('hide'); }
 function loginErr(m){ var e=document.getElementById('loginErr'); if(e){ e.textContent=m; e.style.display='block'; } }
 async function doAuth(action){
@@ -1655,8 +1803,10 @@ async function doAuth(action){
   if(!/^[0-9]{1,10}$/.test(p)){ loginErr('密码为1-10位数字'); return; }
   loginErr('请求中…'); e.style.display='block'; e.style.color='#9a9aa3';
   try{
+    var needsChallenge = await ensureLoginTs();
     var tsToken='';
   try { if (loginTsId !== null && window.turnstile) tsToken = turnstile.getResponse(loginTsId); } catch(e){}
+  if (needsChallenge && !tsToken) { loginErr('请先完成人机验证'); e.style.color='#ff8ba0'; return; }
   var r=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json','X-Device-Id':getDeviceId()},body:JSON.stringify({action:action,username:u,password:p,turnstile:tsToken})});
     var txt=await r.text(), j={};
     try{ j=JSON.parse(txt); }catch(je){ loginErr('服务器返回异常: '+txt.slice(0,80)); e.style.color='#ff8ba0'; return; }
@@ -1665,6 +1815,7 @@ async function doAuth(action){
     authToken=j.token; authUser=j.username;
     try{ localStorage.setItem('ds_token',authToken); localStorage.setItem('ds_user',authUser); }catch(e2){}
     hideLogin();
+    ensureChatTs().catch(function(){});
     var b=document.getElementById('userBadge'); if(b) b.textContent=authUser;
     syncSiteLoad();
     loadHistory();
@@ -1678,50 +1829,122 @@ function closeUserModal(){ var m=document.getElementById('userModal'); if(m) m.c
 function doLogout(){
   lastSiteLoadTime = '';
   closeUserModal();
+  cancelConvNavigation();
+  activateConversation(makeConversation());
+  convRecords.forEach(function(conv){ flushConversation(conv); });
+  convRecords.clear(); convListCache = [];
+  clearImage();
   authToken=null; authUser=null;
   syncSiteLoad();
   try{ localStorage.removeItem('ds_token'); localStorage.removeItem('ds_user'); }catch(e){}
-  messages=[]; document.getElementById('chat').innerHTML='';
+  $('chat').textContent = '';
   refreshDialogRate();
   var ub=document.getElementById('userBadge'); if(ub) ub.textContent='';
   showLogin();
 }
-var loginTsId = null;
-function renderLoginTs(){
-  fetch('/api/turnstile-key').then(function(r){return r.json()}).then(function(j){
-    var el = document.getElementById('loginTs');
-    if (j.siteKey && el && el.children.length === 0 && window.turnstile) {
-      loginTsId = turnstile.render('#loginTs', { sitekey: j.siteKey, theme: 'dark' });
-    }
-  }).catch(function(){});
-}
+var loginTsId = null, loginTsInit = null;
 function ensureLoginTs(){
-  if (!window.turnstile) {
-    var sc = document.createElement('script');
-    sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
-    sc.onload = function(){ renderLoginTs(); renderChatTs(); };
-    document.head.appendChild(sc);
-  } else renderLoginTs();
+  if (loginTsId !== null) return Promise.resolve(true);
+  if (!loginTsInit) loginTsInit = window.colaTurnstile.getSiteKey().then(function(key){
+    if (!key) return false;
+    return window.colaTurnstile.load().then(function(ts){
+      loginTsId = ts.render($('loginTs'), {sitekey:key, theme:'dark'});
+      return true;
+    });
+  }).finally(function(){ loginTsInit = null; });
+  return loginTsInit;
 }
 function bindLogin(){
   var pe=document.getElementById('loginPass');
-  if(pe) pe.addEventListener('keydown',function(ev){ if(ev.key==='Enter') doAuth('login'); });
+  if(pe) pe.addEventListener('keydown',function(ev){ if(ev.key==='Enter' && !ev.isComposing && ev.keyCode !== 229) doAuth('login'); });
   var ub=document.getElementById('userBadge');
   if(ub) ub.onclick=function(){ showUserModal(); };
 }
-var saveTimer=null;
-var curConvId=null, convListCache=[];
-var curThink='', curWeb=false; // 当前对话用过的推理等级（''/低/高/最高）/联网
-function saveHistory(){
-  if(!authToken) return;
-  clearTimeout(saveTimer);
-  saveTimer=setTimeout(function(){
-    if(!messages.length && !curConvId) return;
-    fetch('/api/conv',{method:'POST',headers:authHeaders(),body:JSON.stringify({id:curConvId,messages:messages,think:curThink,web:curWeb})})
-    .then(function(r){return r.json();}).then(function(j){
-      if(j.ok && j.id && !curConvId){ curConvId=j.id; }
-    }).catch(function(){});
-  },1500);
+var convListCache = [], convRecords = new Map(), navigation = 0, convLoad = null, listRequest = 0;
+function makeConversation(id, items, data) {
+  return {id:id || null, messages:items || [], think:data && data.think || '', web:!!(data && data.web),
+    pending:null, timer:null, flight:null, deleted:false, publishedAt:0, retries:0};
+}
+var activeConv = makeConversation(null, messages);
+function cancelConvNavigation(){
+  navigation++;
+  if (convLoad) convLoad.abort();
+  convLoad = null;
+  return navigation;
+}
+function activateConversation(next){
+  if (next === activeConv) return;
+  var prior = activeConv;
+  chatTsResume = null; setChatTsVisible(false);
+  if (imageBusy) clearImage();
+  if (aborter) aborter.abort();
+  if (!prior.deleted) flushConversation(prior);
+  activeConv = next;
+  messages = next.messages;
+  renderMessages();
+}
+function conversationId(){
+  var bytes = new Uint8Array(5);
+  crypto.getRandomValues(bytes);
+  return Date.now().toString(36) + Array.from(bytes, function(b){return b.toString(16).padStart(2,'0');}).join('');
+}
+function historySnapshot(conv) {
+  return {id:conv.id, think:conv.think, web:conv.web, messages:conv.messages.slice(-60).map(function(m){
+    var content = m.content;
+    if (Array.isArray(content)) content = content.map(function(p){
+      if (p && p.type === 'image_url') return {type:'text',text:'[图片]'};
+      if (p && p.type === 'text') return {type:'text',text:String(p.text == null ? '' : p.text)};
+      return null;
+    }).filter(Boolean);
+    var copy = {role:m.role,content:content,t:m.t};
+    if (m.toks && m.ms) { copy.toks = m.toks; copy.ms = m.ms; }
+    if (m.receipt) copy.receipt = Object.assign({}, m.receipt);
+    return copy;
+  })};
+}
+function flushConversation(conv){
+  clearTimeout(conv.timer);
+  conv.timer = null;
+  if (conv.deleted || !conv.pending || conv.flight) return conv.flight;
+  var item = conv.pending;
+  conv.pending = null;
+  conv.flight = fetch('/api/conv',{method:'POST',headers:item.headers,body:JSON.stringify(item.payload)})
+    .then(async function(r){
+      var j = await r.json();
+      if (!r.ok || !j.ok || j.id !== conv.id) {
+        var e = new Error(j.error || '云端保存暂时失败');
+        e.retry = r.status >= 500; throw e;
+      }
+      conv.retries = 0; conv.publishedAt = Date.now();
+      if (item.token !== authToken || conv.deleted) return;
+      var latest = {id:conv.id,title:j.title || '新对话',t:Date.now(),think:item.payload.think,web:item.payload.web};
+      convListCache = [latest].concat(convListCache.filter(function(x){return x.id !== conv.id;})).slice(0, 50);
+      if ($('histWrap').classList.contains('show')) renderHistList();
+    }).catch(function(e){
+      if (conv.deleted || authToken !== item.token) return;
+      if (!conv.pending) {
+        conv.pending = item;
+        if (e.retry !== false && (e.retry || e instanceof TypeError) && conv.retries++ < 2) {
+          conv.timer = setTimeout(function(){ flushConversation(conv); }, 1500 * conv.retries);
+        } else { fbToast(e.message || '云端保存暂时失败'); }
+      }
+    }).finally(function(){
+      conv.flight = null;
+      if (conv.pending && conv.pending !== item && !conv.timer) flushConversation(conv);
+    });
+  return conv.flight;
+}
+function saveHistory(conv, immediate){
+  conv = conv || activeConv;
+  if (!authToken || conv.deleted || !conv.messages.length) return;
+  if (!conv.id) conv.id = conversationId();
+  convRecords.set(conv.id,conv);
+  conv.pending = {payload:historySnapshot(conv),headers:authHeaders(),token:authToken};
+  conv.retries = 0;
+  clearTimeout(conv.timer);
+  conv.timer = null;
+  if (immediate) flushConversation(conv);
+  else conv.timer = setTimeout(function(){ flushConversation(conv); }, 1500);
 }
 function renderHistList(){
   var el=document.getElementById('histList'); if(!el) return;
@@ -1730,52 +1953,93 @@ function renderHistList(){
   convListCache.forEach(function(c){
     var d=new Date(c.t); var ds=(d.getMonth()+1)+'-'+d.getDate()+' '+d.getHours()+':'+String(d.getMinutes()).padStart(2,'0');
     var t=String(c.title||'新对话').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    h+='<div class="hist-item'+(c.id===curConvId?' active':'')+'" onclick="openConv(\''+c.id+'\')"><div class="t">'+t+'</div><div class="d"><span>'+ds+'</span><span class="del" onclick="event.stopPropagation();delConv(\''+c.id+'\')">删除</span></div></div>';
+    h+='<div class="hist-item'+(c.id===activeConv.id?' active':'')+'" onclick="openConv(\''+c.id+'\')"><div class="t">'+t+'</div><div class="d"><span>'+ds+'</span><span class="del" onclick="event.stopPropagation();delConv(\''+c.id+'\')">删除</span></div></div>';
   });
   el.innerHTML=h;
 }
+function useConversationList(data){
+  var fresh = new Map(data.filter(function(x){ return x && x.id; }).map(function(x){ return [x.id,x]; }));
+  var deadline = Date.now() - 60000;
+  convListCache.forEach(function(x){
+    var conv = convRecords.get(x.id), remote = fresh.get(x.id);
+    if (conv && !conv.deleted && conv.publishedAt > deadline && (!remote || remote.t < x.t)) fresh.set(x.id,x);
+  });
+  convListCache = Array.from(fresh.values()).sort(function(a,b){ return (b.t || 0) - (a.t || 0); }).slice(0,50);
+  var listed = new Set(convListCache.map(function(x){ return x.id; }));
+  convRecords.forEach(function(conv,id){
+    if (conv !== activeConv && !conv.pending && !conv.flight && !listed.has(id)) convRecords.delete(id);
+  });
+  renderHistList();
+}
 async function refreshConvList(){
   if(!authToken) return;
+  var token = authToken, seq = ++listRequest;
   try{
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
-    if(j.ok){ convListCache=j.convs||[]; renderHistList(); }
+    if(token === authToken && seq === listRequest && j.ok) useConversationList(j.convs || []);
   }catch(e){}
 }
-function openHist(){ refreshConvList(); var w=document.getElementById('histWrap'); if(w) w.classList.add('show'); }
-function closeHist(){ var w=document.getElementById('histWrap'); if(w) w.classList.remove('show'); }
+function openHist(){ refreshConvList(); var w=$('histWrap'); if(w) w.classList.add('show'); }
+function closeHist(){ var w=$('histWrap'); if(w) w.classList.remove('show'); }
 async function openConv(id){
+  var seq = cancelConvNavigation();
   closeHist();
-  if(id===curConvId) return;
+  if (id === activeConv.id) return;
+  var cached = convRecords.get(id);
+  // Prefer a local version only while a save is pending or may not yet be visible in KV.
+  if (cached && !cached.deleted && (cached.pending || cached.flight || cached.publishedAt > Date.now() - 60000)) {
+    activateConversation(cached); return;
+  }
+  var req = convLoad = new AbortController();
+  var token = authToken;
   try{
-    var r=await fetch('/api/conv?id='+encodeURIComponent(id),{headers:authHeaders()});
-    var j=await r.json();
-    if(!j.ok) return;
-    curConvId=id;
-    messages=Array.isArray(j.messages)?j.messages:[];
-    var ce=convListCache.find(function(x){return x.id===id;});
-    curThink=(ce&&ce.think)||''; curWeb=!!(ce&&ce.web);
-    renderMessages();
-  }catch(e){}
+    var r = await fetch('/api/conv?id='+encodeURIComponent(id),{headers:authHeaders(),signal:req.signal});
+    var j = await r.json();
+    if (seq !== navigation || token !== authToken) return;
+    if (!r.ok || !j.ok) { fbToast(j.error || '读取历史失败，请重试'); return; }
+    var data = convListCache.find(function(x){return x.id===id;});
+    var next = makeConversation(id, Array.isArray(j.messages) ? j.messages : [], data);
+    convRecords.set(id,next);
+    activateConversation(next);
+  } catch(e) {
+    if (e.name !== 'AbortError' && seq === navigation) fbToast('读取历史失败，请重试');
+  } finally { if (convLoad === req) convLoad = null; }
 }
 async function delConv(id){
   if(!confirm('删除这个对话？')) return;
+  cancelConvNavigation();
+  var token = authToken, conv = convRecords.get(id);
+  if (conv) { conv.deleted = true; clearTimeout(conv.timer); conv.timer = null; }
+  if (conv === activeConv && aborter) aborter.abort();
   try{
-    await fetch('/api/conv?id='+encodeURIComponent(id),{method:'DELETE',headers:authHeaders()});
+    if (conv && conv.flight) await conv.flight;
+    if (authToken !== token) return;
+    var r = await fetch('/api/conv?id='+encodeURIComponent(id),{method:'DELETE',headers:authHeaders()});
+    var j = await r.json();
+    if (!r.ok || !j.ok) throw new Error('删除失败，请重试');
+    if (authToken !== token) return;
+    convRecords.delete(id);
     convListCache=convListCache.filter(function(c){return c.id!==id;});
-    if(curConvId===id){ curConvId=null; messages=[]; curThink=''; curWeb=false; renderMessages(); }
+    if(activeConv.id===id) activateConversation(makeConversation());
     renderHistList();
-  }catch(e){}
+  }catch(e){
+    if (conv) conv.deleted = false;
+    if (authToken === token) {
+      if (conv && conv.pending) flushConversation(conv);
+      fbToast(e.message || '删除失败，请重试');
+    }
+  }
 }
 function newConversation(){
+  cancelConvNavigation();
   closeHist();
-  curConvId=null; messages=[]; curThink=''; curWeb=false;
-  document.getElementById('chat').innerHTML=welcomeHtml();
-  refreshDialogRate();
+  activateConversation(makeConversation());
 }
 function renderMessages(){
-  var chat=document.getElementById('chat'); chat.innerHTML='';
+  var chat=$('chat');
   if(!messages.length){ chat.innerHTML=welcomeHtml(); refreshDialogRate(); return; }
+  var fragment = document.createDocumentFragment();
   messages.forEach(function(m, i){
     var isAi = m.role === 'assistant';
     var mdOpts = isAi ? { asFiles: true } : null;
@@ -1786,25 +2050,24 @@ function renderMessages(){
         return md(String(p.text||''), mdOpts);
       }).join('');
     }else html=md(String(m.content||''), mdOpts);
-    var div = addMsg(isAi?'ai':'user',html,m.t, isAi ? i : null, (m.toks && m.ms) ? { toks:m.toks, ms:m.ms } : null);
+    var div = addMsg(isAi?'ai':'user',html,m.t, isAi ? i : null, (m.toks && m.ms) ? { toks:m.toks, ms:m.ms } : null, fragment);
     if (isAi && validChatReceipt(m.receipt)) addMsgReceipt(div, m.receipt);
   });
-  chat.scrollTop = chat.scrollHeight;
+  chat.replaceChildren(fragment);
+  scrollChatToEnd();
   refreshDialogRate();
 }
 async function loadHistory(){
   if(!authToken) return;
+  var token = authToken, seq = navigation, listSeq = ++listRequest;
   try{
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
+    if (token !== authToken || seq !== navigation || listSeq !== listRequest) return;
     if(!j.ok){ if(r.status===401) showLogin(); return; }
-    convListCache=j.convs||[];
-    renderHistList();
-    if(convListCache.length){
-      openConv(convListCache[0].id);
-    }else{
-      renderMessages();
-    }
+    useConversationList(j.convs || []);
+    if(convListCache.length) openConv(convListCache[0].id);
+    else renderMessages();
   }catch(e){}
 }
 // ---------- 新对话欢迎区：鲸鱼标志 + 随机短语打字机 ----------
@@ -1855,6 +2118,7 @@ var welcomeTw = (function(){
   function sync(){
     var chat = document.getElementById('chat'); if (!chat) return;
     var el = chat.querySelector('.ds-welcome');
+    if (document.hidden) { if (curEl) stop(); return; }
     var active = el && !chat.querySelector('.msg');
     if (!active) { if (el) el.remove(); if (curEl) stop(); return; }
     if (el !== curEl) start(el);
@@ -1864,6 +2128,7 @@ var welcomeTw = (function(){
 (function(){
   var chat = document.getElementById('chat'); if (!chat) return;
   if (window.MutationObserver) new MutationObserver(welcomeTw.sync).observe(chat, { childList: true });
+  document.addEventListener('visibilitychange', welcomeTw.sync);
   welcomeTw.sync();
 })();
 bindLogin();
@@ -1889,8 +2154,7 @@ function openNotice(){ var w = document.getElementById('noticeWrap'); if (w) w.c
   var nb=document.getElementById('newBtn'); if(nb) nb.onclick=function(){ newConversation(); };
   var hb=document.getElementById('histBtn'); if(hb) hb.onclick=function(){ openHist(); };
 })();
-ensureChatTs();
-if(authToken&&authUser){ hideLogin(); var _b=document.getElementById('userBadge'); if(_b) _b.textContent=authUser; loadHistory(); }
+if(authToken&&authUser){ ensureChatTs().catch(function(){}); hideLogin(); var _b=document.getElementById('userBadge'); if(_b) _b.textContent=authUser; loadHistory(); }
 else{ showLogin(); }
 syncSiteLoad();
 </script>
@@ -1937,8 +2201,8 @@ syncSiteLoad();
   } catch (e) {}
 })();
 </script>
-<script src="/pet-feedback.js?v=20261209-taplock" defer></script>
-<script src="/dsh-closure-pet.web.js?v=20261209-taplock"></script>
+<script src="/pet-feedback.js?v=20261209-audit" defer></script>
+<script src="/dsh-closure-pet.web.js?v=20261209-audit"></script>
 
 </body>
 </html>

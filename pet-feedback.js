@@ -89,8 +89,6 @@
     var pickUrl = '';
 
     /* ---------- Cloudflare Turnstile 人机验证（发消息前） ---------- */
-    var tsKeyP = null;
-    var tsScriptP = null;
     var tsWid = null;
     var tsToken = '';
     var tsWaiters = [];
@@ -101,39 +99,11 @@
       list.forEach(function (pair) { ok ? pair[0](val) : pair[1](val); });
     }
 
-    function fetchTurnstileKey() {
-      if (!tsKeyP) {
-        tsKeyP = fetch('/api/turnstile-key', { cache: 'no-store' })
-          .then(function (r) { return r.json(); })
-          .then(function (j) { return (j && j.ok && j.siteKey) ? String(j.siteKey).trim() : ''; })
-          .catch(function () { tsKeyP = null; return ''; });
-      }
-      return tsKeyP;
-    }
-
-    function loadTurnstileScript() {
-      if (window.turnstile && typeof window.turnstile.render === 'function') return Promise.resolve();
-      if (!tsScriptP) {
-        tsScriptP = new Promise(function (resolve, reject) {
-          var existing = document.querySelector('script[src*="challenges.cloudflare.com/turnstile"]');
-          if (existing) {
-            var waited = 0;
-            var iv = setInterval(function () {
-              if (window.turnstile && typeof window.turnstile.render === 'function') { clearInterval(iv); resolve(); return; }
-              waited += 150;
-              if (waited >= 15000) { clearInterval(iv); tsScriptP = null; reject(new Error('人机验证组件加载超时，请刷新重试')); }
-            }, 150);
-            return;
-          }
-          var s = document.createElement('script');
-          s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-          s.async = true;
-          s.onload = function () { resolve(); };
-          s.onerror = function () { tsScriptP = null; reject(new Error('人机验证组件加载失败，请检查网络后重试')); };
-          document.head.appendChild(s);
-        });
-      }
-      return tsScriptP;
+    // index owns the shared SDK/key promises; resolve lazily so deferred bundles may load first.
+    function captchaLoader() {
+      var api = window.colaTurnstile;
+      if (!api) throw new Error('验证组件暂不可用，请刷新重试');
+      return api;
     }
 
     function hideTurnstileBox() {
@@ -141,10 +111,10 @@
     }
 
     function ensureTurnstileWidget() {
-      return fetchTurnstileKey().then(function (key) {
+      return Promise.resolve().then(function () { return captchaLoader().getSiteKey(); }).then(function (key) {
         if (!key) return '';
         chatTsWrap.hidden = false;
-        return loadTurnstileScript().then(function () {
+        return captchaLoader().load().then(function () {
           if (tsWid === null) {
             tsToken = '';
             chatTsTip.textContent = '发送前请完成人机验证';
@@ -184,6 +154,7 @@
 
     function getTurnstileToken() {
       return ensureTurnstileWidget().then(function (key) {
+        if (!chatOpen) throw new Error('反馈已关闭');
         if (!key) return '';
         var cur = tsToken;
         if (!cur && tsWid !== null && window.turnstile) {
@@ -191,13 +162,15 @@
         }
         if (cur) return cur;
         return new Promise(function (resolve, reject) {
-          var timer = setTimeout(function () {
-            reject(new Error('请先完成输入框上方的人机验证后再发送'));
-          }, 90000);
-          tsWaiters.push([
+          var pair = [
             function (v) { clearTimeout(timer); resolve(v); },
             function (err) { clearTimeout(timer); reject(err); },
-          ]);
+          ];
+          tsWaiters.push(pair);
+          var timer = setTimeout(function () {
+            tsWaiters = tsWaiters.filter(function (item) { return item !== pair; });
+            pair[1](new Error('请先完成输入框上方的人机验证后再发送'));
+          }, 90000);
         });
       });
     }
@@ -358,7 +331,7 @@
     }
 
     async function pollMessages(initial) {
-      if (!sess) { refreshStatus(false); return; }
+      if (!sess) { await refreshStatus(false); return; }
       try {
         var r = await fetch('/api/chat/messages?sessionId=' + encodeURIComponent(sess.sessionId) + '&afterId=' + lastMsgId, {
           headers: { 'X-Chat-Token': sess.token },
@@ -384,16 +357,17 @@
 
     function startChatPoll() {
       clearTimeout(pollTimer);
-      if (!chatOpen) return;
+      if (!chatOpen || document.hidden) return;
       pollTimer = setTimeout(async function () {
         if (chatOpen && !document.hidden) await pollMessages(false);
         startChatPoll();
-      }, 2500);
+      }, sess ? 2500 : 25000);
     }
 
     function openChat() {
-      promptBox.hidden = true;
+      hidePrompt();
       chatOpen = true;
+      clearTimeout(statusTimer);
       addWelcome();
       chatWrap.classList.add('show');
       document.body.style.overflow = 'hidden';
@@ -408,7 +382,9 @@
 
     function closeChat() {
       chatOpen = false;
+      flushTsWaiters(false, new Error('反馈已关闭'));
       clearTimeout(pollTimer);
+      startStatusPoll();
       chatWrap.classList.remove('show');
       document.body.style.overflow = '';
       document.getElementById('dsh-closure-pet-hit')?.focus({ preventScroll: true });
@@ -470,7 +446,7 @@
           showToast('发送失败：' + ((j && j.error) || ('HTTP ' + r.status)));
           return;
         }
-        if (j.sessionId && j.token) saveSess({ sessionId: j.sessionId, token: j.token });
+        if (j.sessionId && j.token) { saveSess({ sessionId: j.sessionId, token: j.token }); startChatPoll(); }
         if (j.humanVerified) { humanVerified = true; hideTurnstileBox(); }
         paintOnline(j);
         chatInput.value = '';
@@ -523,52 +499,40 @@
     $c('clPickClear').onclick = clearPick;
 
     var followRaf = 0;
-    var hideBurstTimer = 0;
-    function stopFollowPrompt() {
-      if (followRaf) {
-        cancelAnimationFrame(followRaf);
+    var followObserver = null, transitionUntil = 0;
+    function schedulePlace() {
+      if (followRaf || promptBox.hidden || document.hidden) return;
+      followRaf = requestAnimationFrame(function () {
         followRaf = 0;
-      }
-    }
-    function startFollowPrompt() {
-      stopFollowPrompt();
-      function tick() {
-        followRaf = 0;
-        if (promptBox.hidden) {
-          document.body.classList.remove('cl-pet-feedback-open');
-          return;
-        }
+        if (promptBox.hidden) return;
         placePrompt();
-        followRaf = requestAnimationFrame(tick);
-      }
-      followRaf = requestAnimationFrame(tick);
-    }
-    function forceHidePetBubble() {
-      try { window.__dshClosurePet && window.__dshClosurePet.hideBubble && window.__dshClosurePet.hideBubble(); } catch (e) {}
-      var bubble = document.getElementById('dsh-closure-pet-bubble');
-      if (bubble) {
-        try { bubble.getAnimations().forEach(function (a) { a.cancel(); }); } catch (e) {}
-        bubble.style.opacity = '0';
-        bubble.style.visibility = 'hidden';
-        bubble.style.transform = '';
-      }
+        if (transitionUntil > performance.now()) schedulePlace();
+      });
     }
     function setPromptOpen(open) {
-      document.body.classList.toggle('cl-pet-feedback-open', !!open);
-      if (open) {
-        forceHidePetBubble();
-        startFollowPrompt();
-      } else {
-        stopFollowPrompt();
+      document.body.classList.toggle('cl-pet-feedback-open', open);
+      if (followObserver) { followObserver.disconnect(); followObserver = null; }
+      if (!open) {
+        if (followRaf) cancelAnimationFrame(followRaf);
+        followRaf = transitionUntil = 0;
+        return;
       }
+      var api = window.__dshClosurePet;
+      if (api && api.hideBubble) api.hideBubble();
+      var pet = $c('dsh-closure-pet');
+      if (window.ResizeObserver) {
+        followObserver = new ResizeObserver(schedulePlace);
+        followObserver.observe(promptBox);
+        if (pet) followObserver.observe(pet);
+      }
+      schedulePlace();
     }
     function hidePrompt() {
       if (promptBox.hidden) return;
       promptBox.hidden = true;
       setPromptOpen(false);
-      try { window.__dshPetBubbleMuteUntil = 0; } catch (e) {}
-      clearTimeout(hideBurstTimer);
-      hideBurstTimer = 0;
+      clearTimeout(inviteTimer);
+      window.__dshPetBubbleMuteUntil = 0;
     }
     function placePrompt() {
       var pet = document.getElementById('dsh-closure-pet');
@@ -582,32 +546,15 @@
       petWrap.style.top = Math.max(8, Math.min(innerHeight - height - 8, below ? rect.bottom + 6 : rect.top - height - 6)) + 'px';
     }
     var inviteTimer;
-    function burstHidePetBubble(ms) {
-      forceHidePetBubble();
-      clearTimeout(hideBurstTimer);
-      var until = Date.now() + (ms || 800);
-      function tick() {
-        forceHidePetBubble();
-        if (Date.now() >= until || promptBox.hidden) {
-          hideBurstTimer = 0;
-          return;
-        }
-        hideBurstTimer = setTimeout(tick, 50);
-      }
-      hideBurstTimer = setTimeout(tick, 50);
-    }
     function invite(text) {
       if (chatOpen) return;
-      burstHidePetBubble(900);
       promptText.textContent = text;
       promptBox.hidden = false;
       setPromptOpen(true);
       var action = $c('clOpenChatBtn');
       action.style.visibility = 'hidden';
-      placePrompt();
       clearTimeout(inviteTimer);
       inviteTimer = setTimeout(function () {
-        forceHidePetBubble();
         action.style.visibility = 'visible';
         if (document.activeElement && document.activeElement.id === 'dsh-closure-pet-hit') action.focus();
       }, 420);
@@ -617,9 +564,24 @@
       refreshStatus(false);
       startStatusPoll();
     });
-    window.addEventListener('resize', placePrompt);
-    window.addEventListener('scroll', placePrompt, true);
-    if (window.visualViewport) window.visualViewport.addEventListener('resize', placePrompt);
+    window.addEventListener('cola-pet-position', schedulePlace);
+    window.addEventListener('resize', schedulePlace);
+    window.addEventListener('scroll', schedulePlace, {capture:true, passive:true});
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', schedulePlace);
+    // CSS snapping can continue for .22 s after pointerup; follow only that transition.
+    document.addEventListener('transitionrun', function (ev) {
+      if (!promptBox.hidden && ev.target.id === 'dsh-closure-pet' && ev.propertyName === 'transform') {
+        transitionUntil = performance.now() + 250;
+        schedulePlace();
+      }
+    });
+    function settled(ev) {
+      if (ev.target.id === 'dsh-closure-pet' && ev.propertyName === 'transform') {
+        transitionUntil = 0; schedulePlace();
+      }
+    }
+    document.addEventListener('transitionend', settled);
+    document.addEventListener('transitioncancel', settled);
     document.addEventListener('pointerdown', function (event) {
       if (promptBox.hidden) return;
       if (petWrap.contains(event.target)) return;
@@ -632,19 +594,22 @@
     }, true);
     function startStatusPoll() {
       clearTimeout(statusTimer);
-      if (!sess && promptBox.hidden) return;
+      if (chatOpen || document.hidden || (!sess && promptBox.hidden)) return;
       statusTimer = setTimeout(async function () {
         if (!document.hidden && !chatOpen && (sess || !promptBox.hidden)) await refreshStatus(true);
         startStatusPoll();
       }, 25000);
     }
     document.addEventListener('visibilitychange', function () {
+      clearTimeout(pollTimer);
+      clearTimeout(statusTimer);
       if (!document.hidden) {
-        if (chatOpen) pollMessages(false);
-        else if (sess || !promptBox.hidden) refreshStatus(true);
+        if (!promptBox.hidden) schedulePlace();
+        if (chatOpen) { pollMessages(false); startChatPoll(); }
+        else if (sess || !promptBox.hidden) { refreshStatus(true); startStatusPoll(); }
       }
     });
-    if (sess) { refreshStatus(true); startStatusPoll(); }
+    if (sess && !document.hidden) { refreshStatus(true); startStatusPoll(); }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);

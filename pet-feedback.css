@@ -1,13 +1,10 @@
 #clPetWrap,#clChatWrap,#clImgZoom,#clToast{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;}
 #clPetWrap *,#clChatWrap *,#clImgZoom *{box-sizing:border-box;}
-#clPetWrap{position:fixed;right:12px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:42;display:flex;flex-direction:column;align-items:flex-end;pointer-events:none;}
-#clPetWrap.is-left{align-items:flex-start;}
+#clPetWrap{position:fixed;display:flex;flex-direction:column;align-items:flex-end;pointer-events:none;}
 .cl-prompt{pointer-events:auto;position:relative;width:min(264px,calc(100vw - 28px));margin-bottom:8px;padding:12px 14px;border-radius:16px;border:1px solid var(--jx-line-strong,var(--line-strong,rgba(31,27,22,.22)));background:var(--jx-card,var(--card,#fbf7eb));color:var(--jx-text,var(--text,#1f1b16));box-shadow:0 12px 32px rgba(31,27,22,.16);animation:clPop .22s cubic-bezier(.16,1,.3,1) both;transform-origin:bottom right;}
-#clPetWrap.is-left .cl-prompt{transform-origin:bottom left;}
 .cl-prompt[hidden]{display:none !important;}
 @keyframes clPop{from{opacity:0;transform:translateY(8px) scale(.94);}to{opacity:1;transform:none;}}
 .cl-prompt::after{content:"";position:absolute;right:36px;bottom:-6px;width:12px;height:12px;background:var(--jx-card,var(--card,#fbf7eb));border-right:1px solid var(--jx-line-strong,var(--line-strong,rgba(31,27,22,.22)));border-bottom:1px solid var(--jx-line-strong,var(--line-strong,rgba(31,27,22,.22)));transform:rotate(45deg);}
-#clPetWrap.is-left .cl-prompt::after{right:auto;left:36px;}
 .cl-prompt-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;}
 .cl-prompt-name{font-size:12px;font-weight:700;color:var(--jx-accent,var(--brand,#d3123a));letter-spacing:.02em;}
 .cl-prompt-x{width:24px;height:24px;border:none;border-radius:50%;background:transparent;color:var(--jx-muted,var(--muted,#8a7f70));display:grid;place-items:center;cursor:pointer;padding:0;font-size:16px;line-height:1;}
@@ -21,7 +18,7 @@
 .cl-prompt-cta{height:32px;padding:0 13px;border:none;border-radius:999px;background:var(--jx-accent,var(--brand,#d3123a));color:#fff;font:600 13px/1 inherit;cursor:pointer;white-space:nowrap;box-shadow:0 4px 12px rgba(211,18,58,.26);transition:transform .12s,opacity .15s;}
 .cl-prompt-cta:hover{opacity:.92;}
 .cl-prompt-cta:active{transform:scale(.96);}
-#clChatWrap{display:none;position:fixed;inset:0;z-index:80;}
+#clChatWrap{display:none;position:fixed;inset:0;}
 #clChatWrap.show{display:block;}
 #clChatWrap .cl-backdrop{position:absolute;inset:0;background:rgba(31,27,22,.38);}
 #clChatWrap .cl-sheet{position:absolute;left:0;right:0;bottom:0;max-width:600px;margin:0 auto;display:flex;flex-direction:column;height:min(640px,88vh);max-height:88vh;overflow:hidden;background:var(--jx-card,var(--card,#fbf7eb));color:var(--jx-text,var(--text,#1f1b16));border-radius:16px 16px 0 0;box-shadow:0 -8px 28px rgba(31,27,22,.16);animation:clChatUp .26s cubic-bezier(.16,1,.3,1) both;}
@@ -45,13 +42,11 @@
 .cl-c-vid{background:#000;}
 .cl-bub .cl-c-img:first-child,.cl-bub .cl-c-vid:first-child{margin-top:0;}
 .cl-c-meta{margin-top:3px;font-size:11px;color:var(--jx-muted,var(--muted,#8a7f70));padding:0 4px;}
-.cl-chat-quick,.cl-chat-pick{display:flex;align-items:center;gap:8px;padding:8px 14px 0;background:var(--jx-card,var(--card,#fbf7eb));flex:none;}
-.cl-chat-quick[hidden],.cl-chat-pick[hidden],.cl-chat-ts[hidden]{display:none !important;}
+.cl-chat-pick{display:flex;align-items:center;gap:8px;padding:8px 14px 0;background:var(--jx-card,var(--card,#fbf7eb));flex:none;}
+.cl-chat-pick[hidden],.cl-chat-ts[hidden]{display:none !important;}
 .cl-chat-ts{padding:8px 14px 2px;background:var(--jx-card,var(--card,#fbf7eb));border-top:1px solid var(--jx-line,var(--line,rgba(31,27,22,.12)));flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;}
 .cl-chat-ts-tip{font-size:12px;color:var(--jx-muted,var(--muted,#8a7f70));align-self:flex-start;}
 .cl-chat-ts-box{min-height:66px;width:100%;display:flex;justify-content:center;align-items:center;}
-.cl-quick-btn{height:28px;padding:0 10px;border-radius:999px;border:1px solid var(--jx-line-strong,var(--line-strong,rgba(31,27,22,.22)));background:var(--jx-bg,var(--bg,#f4eedc));color:var(--jx-text-2,var(--text-2,#5c5347));font-size:12px;cursor:pointer;}
-.cl-quick-btn:hover{background:var(--jx-raised,var(--raised,#f1e9d5));}
 .cl-chat-pick img{width:40px;height:40px;border-radius:8px;object-fit:cover;border:1px solid var(--jx-line,var(--line,rgba(31,27,22,.12)));}
 .cl-chat-pick img[hidden]{display:none !important;}
 .cl-chat-pick span{flex:1;min-width:0;font-size:12px;color:var(--jx-muted,var(--muted,#8a7f70));overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
@@ -64,7 +59,7 @@
 #clChatSendBtn{height:40px;padding:0 16px;border:none;border-radius:10px;background:var(--jx-accent,var(--brand,#d3123a));color:#fff;font:600 14px/1 inherit;flex:none;cursor:pointer;}
 #clChatSendBtn:disabled{opacity:.6;cursor:not-allowed;}
 @media (min-width:720px){#clChatWrap .cl-sheet{left:auto;right:24px;bottom:24px;width:min(410px,calc(100vw - 48px));margin:0;border-radius:18px;box-shadow:0 18px 50px rgba(31,27,22,.18);animation:clChatCard .24s cubic-bezier(.16,1,.3,1) both;}@keyframes clChatCard{from{transform:translateY(24px) scale(.97);opacity:0;}to{transform:none;opacity:1;}}}
-@media (prefers-reduced-motion:reduce){#clPetWrap .cl-prompt,#clChatWrap .cl-sheet{animation:none;}#clPetBtn,.cl-prompt-cta{transition:none;}#clPetBtn:active,.cl-prompt-cta:active{transform:none;}}
+@media (prefers-reduced-motion:reduce){#clPetWrap .cl-prompt,#clChatWrap .cl-sheet{animation:none;}.cl-prompt-cta{transition:none;}.cl-prompt-cta:active{transform:none;}}
 #clImgZoom{display:none;position:fixed;inset:0;z-index:95;background:rgba(20,18,15,.92);align-items:center;justify-content:center;padding:24px;}
 #clImgZoom.show{display:flex;}
 #clImgZoom img{max-width:100%;max-height:86vh;object-fit:contain;border-radius:8px;}
@@ -87,3 +82,6 @@ body.cl-pet-feedback-open #dsh-closure-pet-bubble{
   visibility:hidden !important;
   pointer-events:none !important;
 }
+
+@media (max-width:719px) and (pointer:coarse){#clChatWrap .cl-sheet{background:rgba(31,22,41,.94);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);}}
+@media (prefers-reduced-transparency: reduce){#clChatWrap .cl-sheet{background:#201929;backdrop-filter:none;-webkit-backdrop-filter:none;}}

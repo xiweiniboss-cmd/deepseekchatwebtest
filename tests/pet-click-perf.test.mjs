@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 import worker from '../_worker.js';
 
 test('桌宠静态资源响应头带长缓存与 stale-while-revalidate', async () => {
@@ -30,10 +31,11 @@ test('桌宠静态资源响应头带长缓存与 stale-while-revalidate', async 
   assert.equal(htmlRes.headers.get('cache-control'), null);
 });
 
-async function runPetHarness({ safariSprite = false } = {}) {
+async function runPetHarness({ safariSprite = false, warm = true, connection = {}, canvasFallback = false } = {}) {
   const code = fs.readFileSync(new URL('../dsh-closure-pet.web.js', import.meta.url), 'utf8');
   const listeners = new Map();
   const docListeners = new Map();
+  const requests = [], images = [], intervals = [];
   let loadCalls = 0;
   let decodeCalls = 0;
   let fetchCalls = 0;
@@ -74,7 +76,7 @@ async function runPetHarness({ safariSprite = false } = {}) {
       playbackRate: 1,
       _src: '',
       get src() { return this._src; },
-      set src(v) { this._src = v; },
+      set src(v) { this._src = v; if (this.tagName === "IMG") images.push(v); },
       get className() { return [...classes].join(' '); },
       set className(v) {
         classes.clear();
@@ -177,7 +179,7 @@ async function runPetHarness({ safariSprite = false } = {}) {
   function FakeElement() {}
   FakeElement.prototype.animate = function () { return { onfinish: null, cancel() {} }; };
   function FakeImage() { return makeEl('img'); }
-  FakeImage.prototype.decode = function () { return Promise.resolve(); };
+  if (!canvasFallback) FakeImage.prototype.decode = function () { return Promise.resolve(); };
 
   const head = makeEl('head');
   const body = makeEl('body');
@@ -224,7 +226,7 @@ async function runPetHarness({ safariSprite = false } = {}) {
     HTMLImageElement: FakeImage,
     Image: FakeImage,
     console: { info() {}, warn() {}, error() {} },
-    navigator: { userAgent: safariSprite ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1' : 'Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36' },
+    navigator: { connection, userAgent: safariSprite ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1' : 'Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36' },
     location: { href: 'https://deepseekchatkele.pages.dev/', search: '' },
     URL: class extends URL {
       static createObjectURL() { return 'blob:https://deepseekchatkele.pages.dev/' + (++fetchCalls); }
@@ -260,12 +262,12 @@ async function runPetHarness({ safariSprite = false } = {}) {
       return t;
     },
     clearTimeout(t) { if (t) t.cleared = true; },
-    setInterval() { return 1; },
-    clearInterval() {},
+    setInterval(fn, ms) { const t = {fn, ms, cleared:false}; intervals.push(t); return t; },
+    clearInterval(t) { if (t) t.cleared = true; },
     requestAnimationFrame(fn) { timers.push({ fn, ms: 16, cleared: false, raf: true }); return timers.length; },
     cancelAnimationFrame() {},
     fetch(input, init) {
-      const u = String(input);
+      const u = String(input); requests.push(u);
       if (u.includes('/api/pricing-period')) {
         return Promise.resolve(new Response(JSON.stringify({
           period: 'valley',
@@ -273,7 +275,7 @@ async function runPetHarness({ safariSprite = false } = {}) {
           nextChangeAt: Date.now() + 3600000,
         })));
       }
-      if (u.endsWith('.webm') || u.endsWith('.ogg')) {
+      if (/\.(webm|mp4|ogg)$/.test(u)) {
         assert.equal(init && init.cache, 'force-cache', '静态音视频应走浏览器缓存而非 no-store');
         return Promise.resolve(new Response(new Uint8Array([1, 2, 3, 4])));
       }
@@ -306,7 +308,15 @@ async function runPetHarness({ safariSprite = false } = {}) {
       await settleAsync();
     }
   }
+  async function runTimer(t) { t.cleared = true; t.fn(); await settleAsync(); }
+  if (warm) {
+    for (const stage of [1500, 650]) {
+      const t = timers.find(t => !t.cleared && t.ms === stage);
+      if (t) await runTimer(t);
+    }
+  }
   return {
+    requests, images, intervals, docListeners, settleAsync,
     api: sandbox.__dshClosurePet,
     document,
     docEl,
@@ -362,7 +372,6 @@ test('Chrome 视频桌宠：预热后零延迟同步响应点击，连续点击�
   assert.equal(getLoadCalls(), loadsAfterPrewarm, '点击已预热动作不应再次调用 video.load()');
   assert.equal(api.layers.queue.length, 0);
 
-  const bubbleTextEl = document.getElementById('dsh-closure-pet-bubble').children[1];
 
   // 动画播放中途立即再点：应立即切换到另一支交互动作；气泡延后到连点窗口结束再出，避免三连击反馈时闪 tok/s
   emit('pointerdown', { target: firstShape, clientX: posBefore.x + 100, clientY: posBefore.y + 80 });
@@ -372,6 +381,7 @@ test('Chrome 视频桌宠：预热后零延迟同步响应点击，连续点击�
   assert.equal(api.layers.queue.length, 0);
   assert.equal(getLoadCalls(), loadsAfterPrewarm, '连续点击也不应再次调用 video.load()');
   await flushTimers(300);
+  const bubbleTextEl = document.getElementById('dsh-closure-pet-bubble').children[1];
   assert.ok(String(bubbleTextEl.innerHTML || '').length > 0, '连点窗口结束后应出现气泡台词');
 
   // 真实拖拽：使用 GPU translate3d 更新坐标
@@ -440,4 +450,64 @@ test('桌宠只在第三次完整轻点时邀请反馈，取消、拖动和点�
   assert.equal(invites, 0);
   tap();
   assert.equal(invites, 1);
+});
+
+test('桌宠慢网/省流空闲只取 Idle；首次主动轻点按需取当前交互，不请求另一种格式', async () => {
+  for (const safariSprite of [false, true]) {
+    for (const connection of [{saveData:true}, {effectiveType:'3g'}]) {
+      const h = await runPetHarness({safariSprite, connection});
+      const media = () => [...h.requests, ...h.images].filter(u => /\.(webm|mp4|webp)$/.test(u));
+      assert.equal(media().length, 1);
+      assert.ok(!h.requests.some(u => /voice|\.ogg|hardware|config/.test(u)));
+      assert.ok(!h.intervals.some(t => !t.cleared && t.ms <= 15000));
+      const target = h.document.getElementById('dsh-closure-pet-hit').children[0].children[0];
+      for (const type of ['pointerdown','pointerup']) for (const fn of h.listeners.get(type)) {
+        fn({type, target, pointerId:1, button:0, clientX:50, clientY:50, stopImmediatePropagation(){}});
+      }
+      await h.settleAsync();
+      assert.match(h.api.animation, /^Interact_[12]$/);
+      assert.equal(media().length, 2);
+      assert.ok(media().every(u => u.endsWith(safariSprite?'.webp':'.webm')));
+    }
+  }
+});
+
+test('待机预热分开进行，后台停止、回到前台续跑；图片/字体/硬件不在首屏热身', async () => {
+  const h = await runPetHarness({safariSprite:true, warm:false});
+  assert.equal(h.images.length, 1);
+  assert.equal(h.document.getElementById('dsh-closure-pet-bubble'), null);
+  assert.equal(h.api.debug.plate, null);
+  h.document.hidden = true;
+  h.docListeners.get('visibilitychange').forEach(f => f());
+  await h.flushTimers(2000);
+  assert.equal(h.images.length, 1);
+  assert.ok(!h.intervals.some(t => !t.cleared));
+  h.document.hidden = false;
+  h.docListeners.get('visibilitychange').forEach(f => f());
+  await h.flushTimers(1500);
+  assert.equal(h.images.length, 2);
+  await h.flushTimers(650);
+  assert.equal(h.images.length, 3);
+});
+
+test('双 MP4 降级只请求同动作的彩色和 alpha，保留公开路径', async () => {
+  const h = await runPetHarness({safariSprite:true, canvasFallback:true});
+  assert.deepEqual(h.requests.filter(u=>/\.(webm|mp4)$/.test(u)).map(u=>u.split('/').pop()).sort(), ['idle.a.mp4','idle.mp4']);
+  assert.equal(h.api.animation, 'Idle');
+  assert.equal(h.images.length, 0);
+});
+
+test('分析命中测试的 13824 个单元与发布版遮罩逐位一致，透明边界仍不可点', async () => {
+  const {api, document} = await runPetHarness({warm:false});
+  api.setSettings({mirror:'never'}, false);
+  const {x,y} = api.position;
+  const host = document.getElementById('dsh-closure-pet');
+  const w = parseFloat(host.style.width), h = parseFloat(host.style.height);
+  const cells = Buffer.alloc(128*108);
+  for (let iy=0; iy<108; iy++) for (let ix=0; ix<128; ix++) {
+    cells[iy*128+ix] = +api.hitTest(x + (ix + .5)*w/128, y + (iy + .5)*h/108);
+  }
+  assert.equal(createHash('sha256').update(cells).digest('hex'), '6f9941ee4af507983fe22a60fb88589f665c0fe5d44fa990a77898ae588f5929');
+  assert.equal(api.hitTest(x-1, y), false);
+  assert.equal(api.hitTest(x+w, y+h), false);
 });

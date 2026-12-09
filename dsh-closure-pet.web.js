@@ -217,29 +217,12 @@
     var ddx = x - px, ddy = y - py;
     return ddx * ddx + ddy * ddy <= rad * rad;
   }
-  function buildHitMask() {
-    var m = new Uint8Array(HIT_MASK_W * HIT_MASK_H);
-    for (var my = 0; my < HIT_MASK_H; my++) {
-      var wy = FRAME.y + FRAME.h - (my + 0.5) / HIT_MASK_H * FRAME.h;
-      for (var mx = 0; mx < HIT_MASK_W; mx++) {
-        var wx = FRAME.x + (mx + 0.5) / HIT_MASK_W * FRAME.w;
-        for (var k = 0; k < HIT_FORMS.length; k++) {
-          if (hitFormIn(HIT_FORMS[k], wx, wy)) {
-            m[my * HIT_MASK_W + mx] = 1;
-            break;
-          }
-        }
-      }
-    }
-    return m;
-  }
-  function maskHit(mask, nx, ny) {
+  // Preserve the original 128×108 cell-centre hit boundary without rasterising every cell at startup.
+  function maskHit(nx, ny) {
     if (!(nx >= 0 && nx < 1 && ny >= 0 && ny < 1)) return false;
-    var mx = Math.floor(nx * HIT_MASK_W);
-    var my = Math.floor(ny * HIT_MASK_H);
-    if (mx >= HIT_MASK_W) mx = HIT_MASK_W - 1;
-    if (my >= HIT_MASK_H) my = HIT_MASK_H - 1;
-    return mask[my * HIT_MASK_W + mx] === 1;
+    var wx = FRAME.x + (Math.floor(nx * HIT_MASK_W) + 0.5) / HIT_MASK_W * FRAME.w;
+    var wy = FRAME.y + FRAME.h - (Math.floor(ny * HIT_MASK_H) + 0.5) / HIT_MASK_H * FRAME.h;
+    return HIT_FORMS.some(function(form) { return hitFormIn(form, wx, wy); });
   }
   function buildHitSvg() {
     if (typeof document === "undefined" || !document.createElementNS) return null;
@@ -248,7 +231,7 @@
     svg.id = "dsh-closure-pet-hit";
     svg.setAttribute("role", "button");
     svg.setAttribute("tabindex", "0");
-    svg.setAttribute("aria-label", "可露希尔桌宠，连点三次或按回车打开反馈邀请");
+    svg.setAttribute("aria-label", "可露希尔桌宠，连点三次或按回车打开反馈邀请；长按或按 Shift+F10 打开设置");
     svg.setAttribute("viewBox", FRAME.x + " " + -(FRAME.y + FRAME.h) + " " + FRAME.w + " " + FRAME.h);
     svg.setAttribute("preserveAspectRatio", "none");
     svg.style.cssText = "position:absolute;inset:0;width:100%;height:100%;z-index:3;pointer-events:none;overflow:hidden";
@@ -332,21 +315,7 @@
   function createAudio(getSettings) {
     var audioCtx = null;
     var soundBuffers = {};
-    var rawBuffers = {};
-    var soundLoaded = false;
-    function decodePending(ctx) {
-      if (!ctx) return;
-      Object.keys(rawBuffers).forEach(function(name) {
-        var raw = rawBuffers[name];
-        if (!raw || soundBuffers[name]) return;
-        delete rawBuffers[name];
-        ctx.decodeAudioData(raw.slice(0)).then(function(decoded) {
-          soundBuffers[name] = decoded;
-        }).catch(function() {
-          delete soundBuffers[name];
-        });
-      });
-    }
+    var pending = Object.create(null);
     function audioEnsure() {
       if (!audioCtx) {
         try {
@@ -357,7 +326,6 @@
         }
       }
       if (audioCtx) {
-        decodePending(audioCtx);
         if (audioCtx.state === "suspended") {
           try {
             audioCtx.resume().catch(function() {
@@ -368,30 +336,17 @@
       }
       return audioCtx;
     }
-    function loadSounds() {
-      if (soundLoaded) return;
-      soundLoaded = true;
-      var ctx = audioEnsure();
-      SOUND_FILES.forEach(function(name) {
-        soundBuffers[name] = null;
-        fetch(PREFIX + "/assets/audio/" + name + ".ogg", { cache: "force-cache" }).then(function(r) {
-          return r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)));
-        }).then(function(buf) {
-          var c = audioCtx || ctx;
-          if (!c) {
-            rawBuffers[name] = buf;
-            return null;
-          }
-          return c.decodeAudioData(buf.slice(0)).catch(function() {
-            rawBuffers[name] = buf;
-            return null;
-          });
-        }).then(function(decoded) {
-          if (decoded) soundBuffers[name] = decoded;
-        }).catch(function() {
-          delete soundBuffers[name];
-        });
-      });
+    function loadSound(name, ctx) {
+      if (soundBuffers[name]) return Promise.resolve(soundBuffers[name]);
+      if (pending[name]) return pending[name];
+      soundBuffers[name] = null;
+      pending[name] = fetch(PREFIX + "/assets/audio/" + name + ".ogg", { cache: "force-cache" })
+        .then(function(r) { if (!r.ok) throw Error(String(r.status)); return r.arrayBuffer(); })
+        .then(function(buf) { return ctx.decodeAudioData(buf); })
+        .then(function(decoded) { return soundBuffers[name] = decoded; })
+        .catch(function() { delete soundBuffers[name]; return null; })
+        .finally(function() { delete pending[name]; });
+      return pending[name];
     }
     function startBuffer(ctx, buf, volume) {
       try {
@@ -406,33 +361,18 @@
       }
     }
     function playSound(name) {
-      if (name === "__unlock") {
-        audioEnsure();
-        return;
-      }
       var s = getSettings();
-      if (!s.sound) return;
-      if (s.volume <= 0.01) return;
+      if (!s.sound || s.volume <= 0.01 || document.hidden) return;
       var ctx = audioEnsure();
-      if (!ctx) return;
-      var buf = soundBuffers[name];
-      if (buf === void 0) {
-        loadSounds();
-        return;
+      if (!ctx || name === "__unlock" || SOUND_FILES.indexOf(name) < 0) return;
+      function startIfEnabled(buf) {
+        var current = getSettings();
+        if (buf && current.sound && current.volume > 0.01 && !document.hidden) startBuffer(ctx, buf, current.volume);
       }
-      if (!buf) return;
-      var vol = s.volume;
-      if (ctx.state === "suspended") {
-        try {
-          ctx.resume().then(function() {
-            startBuffer(ctx, buf, vol);
-          }).catch(function() {
-          });
-        } catch (err) {
-        }
-        return;
-      }
-      startBuffer(ctx, buf, vol);
+      if (soundBuffers[name] && ctx.state === "running") startIfEnabled(soundBuffers[name]);
+      else loadSound(name, ctx).then(function(buf) {
+        return ctx.state === "suspended" ? ctx.resume().then(function() { startIfEnabled(buf); }) : startIfEnabled(buf);
+      }).catch(function() {});
     }
     function getState() {
       var s = getSettings();
@@ -442,7 +382,7 @@
       });
       return { loaded: out, ctx: audioCtx ? audioCtx.state : null, enabled: s.sound, volume: s.volume };
     }
-    return { ensure: audioEnsure, loadSounds, playSound, getState };
+    return { ensure: audioEnsure, playSound, getState };
   }
 
   // dsh-closure-pet/assets/src/ui/layout.js
@@ -472,6 +412,9 @@
       appliedX = rx;
       appliedY = ry;
       host.style.transform = "translate3d(" + rx + "px," + ry + "px,0)";
+      if (document.body && document.body.classList.contains("cl-pet-feedback-open")) {
+        window.dispatchEvent(new Event("cola-pet-position"));
+      }
     }
     function setFlipped(next) {
       var value = !!next;
@@ -610,12 +553,10 @@
     var hideBubble = deps.hideBubble;
     var refreshBubble = deps.refreshBubble;
     var audioEnsure = deps.audioEnsure;
-    var loadSounds = deps.loadSounds;
     var playSound = deps.playSound;
     var size = deps.size;
     var pet = deps.pet;
     var resetPosition = deps.resetPosition;
-    var applyPlate = deps.applyPlate;
     var panel = null;
     function panelIsOpen() {
       return !!(panel && panel.style.display === "block");
@@ -741,7 +682,7 @@
       range(controls("透明度"), "opacity", OPACITY_MIN, 1, 0.05, applyOpacity);
       const sound = controls("音效");
       toggle(sound, "sound", function() {
-        if (settings2.sound) { audioEnsure(); loadSounds(); playSound("click"); }
+        if (settings2.sound) { audioEnsure(); playSound("click"); }
       });
       range(sound, "volume", 0, 1, 0.05).addEventListener("change", function() {
         if (settings2.sound) { audioEnsure(); playSound("click"); }
@@ -749,8 +690,6 @@
       toggle(row("语音"), "voice");
       choice("语音语言", "voiceLang", [["zh", "中文"], ["ja", "日语"]]);
       range(controls("语音音量"), "voiceVolume", 0, 1, 0.05);
-      toggle(row("硬件挂牌"), "plate", applyPlate);
-      choice("挂牌位置", "platePosition", [["bottom", "下方"], ["top", "上方"]], applyPlate);
       var actions = document.createElement("div");
       actions.style.cssText = "display:flex;gap:8px;margin-top:9px";
       function action(label, fn) {
@@ -799,6 +738,17 @@
   }
 
   // dsh-closure-pet/assets/src/ui/bubble.js
+  function feedbackPromptOpen() {
+    try {
+      var el = document.getElementById("clPetPrompt");
+      return !!(el && !el.hidden) || !!(document.body && document.body.classList.contains("cl-pet-feedback-open"));
+    } catch (err) {
+      return false;
+    }
+  }
+  function petFeedbackMuted() {
+    return feedbackPromptOpen() || Date.now() < (window.__dshPetBubbleMuteUntil || 0);
+  }
   function createBubble(deps) {
     var getState = deps.getState;
     var pet = deps.pet;
@@ -854,7 +804,7 @@
         bubbleHideTimer = 0;
       }
       if (bubbleTickTimer) {
-        clearInterval(bubbleTickTimer);
+        clearTimeout(bubbleTickTimer);
         bubbleTickTimer = 0;
       }
       if (bubbleEl) {
@@ -1442,16 +1392,8 @@
       var byChars = chars > 0 ? chars * BUBBLE_CHAR_MS : 0;
       return Math.max(BUBBLE_MIN_MS, byChars);
     }
-    function feedbackPromptOpen() {
-      try {
-        var el = document.getElementById("clPetPrompt");
-        return !!(el && !el.hidden) || !!(document.body && document.body.classList.contains("cl-pet-feedback-open"));
-      } catch (err) {
-        return false;
-      }
-    }
     function bubbleSuppressed() {
-      return feedbackPromptOpen() || Date.now() < (window.__dshPetBubbleMuteUntil || 0) || !!(deps.tapLock && deps.tapLock());
+      return petFeedbackMuted() || !!(deps.tapLock && deps.tapLock());
     }
     function showBubble(eventText, eventMs) {
       if (!settings2.bubble) return;
@@ -1482,33 +1424,30 @@
         bubbleEl.style.visibility = "visible";
         bubbleEl.style.opacity = "1";
       }
+      armBubbleTimers(bubbleMode === "event" ? Math.max(700, bubbleEventUntil - Date.now()) : BUBBLE_HIDE_MS);
+    }
+    function armBubbleTimers(hideIn) {
       clearTimeout(bubbleHideTimer);
-      var hideIn = bubbleMode === "event" ? Math.max(700, bubbleEventUntil - Date.now()) : BUBBLE_HIDE_MS;
+      clearTimeout(bubbleTickTimer);
+      bubbleTickTimer = 0;
+      var until = Date.now() + hideIn;
       bubbleHideTimer = setTimeout(function() {
-        bubbleShown = false;
-        popBubbleOut();
-        if (bubbleTickTimer) {
-          clearInterval(bubbleTickTimer);
-          bubbleTickTimer = 0;
-        }
+        bubbleHideTimer = 0;
+        clearTimeout(bubbleTickTimer); bubbleTickTimer = 0;
+        bubbleShown = false; popBubbleOut();
       }, hideIn);
-      if (!bubbleTickTimer) {
-        bubbleTickTimer = setInterval(function() {
-          if (!bubbleShown) {
-            clearInterval(bubbleTickTimer);
-            bubbleTickTimer = 0;
-            return;
-          }
-          if (bubbleMode === "event" && Date.now() > bubbleEventUntil) {
-            bubbleShown = false;
-            popBubbleOut();
-            clearInterval(bubbleTickTimer);
-            bubbleTickTimer = 0;
-            return;
-          }
-          refreshBubble();
-        }, 1e3);
+      function nextTick() {
+        var state = getState();
+        if (document.hidden || bubbleMode === "event" || !state || !state.periodNextChangeAt) return;
+        var left = state.periodNextChangeAt - Date.now();
+        if (left <= 0) return;
+        var delay = (left % 60000 || 60000) + 1;
+        if (Date.now() + delay < until) bubbleTickTimer = setTimeout(function() {
+          bubbleTickTimer = 0;
+          if (bubbleShown && !document.hidden) { refreshBubble(); nextTick(); }
+        }, delay);
       }
+      nextTick();
     }
     function showDialog(text, eventMs) {
       if (!settings2.bubble || !text) return;
@@ -1530,33 +1469,7 @@
         bubbleEl.style.visibility = "visible";
         bubbleEl.style.opacity = "1";
       }
-      clearTimeout(bubbleHideTimer);
-      var hideIn = Math.max(1200, bubbleDialogUntil - Date.now());
-      bubbleHideTimer = setTimeout(function() {
-        bubbleShown = false;
-        popBubbleOut();
-        if (bubbleTickTimer) {
-          clearInterval(bubbleTickTimer);
-          bubbleTickTimer = 0;
-        }
-      }, hideIn);
-      if (!bubbleTickTimer) {
-        bubbleTickTimer = setInterval(function() {
-          if (!bubbleShown) {
-            clearInterval(bubbleTickTimer);
-            bubbleTickTimer = 0;
-            return;
-          }
-          if (bubbleMode === "dialog" && Date.now() > bubbleDialogUntil) {
-            bubbleShown = false;
-            popBubbleOut();
-            clearInterval(bubbleTickTimer);
-            bubbleTickTimer = 0;
-            return;
-          }
-          refreshBubble();
-        }, 1e3);
-      }
+      armBubbleTimers(Math.max(1200, bubbleDialogUntil - Date.now()));
     }
     function extendDuration(ms) {
       var extra = Number(ms);
@@ -1571,15 +1484,7 @@
       } else {
         return;
       }
-      clearTimeout(bubbleHideTimer);
-      bubbleHideTimer = setTimeout(function() {
-        bubbleShown = false;
-        popBubbleOut();
-        if (bubbleTickTimer) {
-          clearInterval(bubbleTickTimer);
-          bubbleTickTimer = 0;
-        }
-      }, Math.max(700, until - Date.now()));
+      armBubbleTimers(Math.max(700, until - Date.now()));
     }
     function dispose() {
       hideBubble();
@@ -1592,7 +1497,7 @@
         bubbleHideTimer = 0;
       }
       if (bubbleTickTimer) {
-        clearInterval(bubbleTickTimer);
+        clearTimeout(bubbleTickTimer);
         bubbleTickTimer = 0;
       }
       if (bubbleEl && bubbleEl.parentNode) bubbleEl.parentNode.removeChild(bubbleEl);
@@ -1608,11 +1513,7 @@
       lastBubbleTop = null;
       lastBubbleBelow = null;
     }
-    function warmup() {
-      ensureFont();
-      ensureBubble();
-    }
-    return { show: showBubble, dialog: showDialog, extend: extendDuration, refresh: refreshBubble, follow: followBubble, hide: hideBubble, warmup, dispose, isShown: function() {
+    return { show: showBubble, dialog: showDialog, extend: extendDuration, refresh: refreshBubble, follow: followBubble, hide: hideBubble, dispose, isShown: function() {
       return bubbleShown;
     } };
   }
@@ -1704,20 +1605,13 @@
       if (!settings2.bubble) return;
       ensureSticker();
       if (!stickerReady) {
-        try {
-          document.fonts.load("12px ArkPixel12").then(function() {
-            drawSticker();
-            stickerReady = true;
-          }).catch(function() {
-            drawSticker();
-            stickerReady = true;
-          });
-        } catch (err) {
-          drawSticker();
-          stickerReady = true;
-        }
         drawSticker();
         stickerReady = true;
+        try {
+          document.fonts.load("12px ArkPixel12").then(function() {
+            if (stickerCanvas) drawSticker();
+          }).catch(function() {});
+        } catch (err) {}
       }
       var petSize = size();
       var b = colaBounds();
@@ -1755,488 +1649,16 @@
         }, 1e3);
       }
     }
-    function warmupSticker() {
-      ensureSticker();
-      if (!stickerReady) {
-        drawSticker();
-        stickerReady = true;
-        try {
-          document.fonts.load("12px ArkPixel12").then(function() {
-            if (stickerCanvas) drawSticker();
-          }).catch(function() {
-          });
-        } catch (err) {
-        }
-      }
-    }
     function dispose() {
       if (stickerEl && stickerEl.parentNode) stickerEl.parentNode.removeChild(stickerEl);
       stickerEl = null;
       stickerCanvas = null;
       stickerReady = false;
     }
-    return { show: showValleySticker, warmup: warmupSticker, dispose };
+    return { show: showValleySticker, dispose };
   }
 
-  // dsh-closure-pet/assets/src/ui/plate-format.js
-  var PLATE_MAX_ROW_WIDTH = 430;
-  var PLATE_LINE_HEIGHT = 18;
-  var PLATE_PADDING_Y = 4;
-  var PLATE_PADDING_X = 8;
-  var PLATE_GROUP_GAP = 12;
-  var PLATE_SEGMENT_GAP = 5;
-  var PLATE_DOT_SIZE = 5;
-  var PLATE_FONT_SIZE = 10.5;
-  var LEVEL_WARN = 75;
-  var LEVEL_ERROR = 90;
-  function normalizeScheme(raw) {
-    const text = String(raw === null || raw === void 0 ? "" : raw).trim().toLowerCase();
-    if (!text || text === "normal" || text === "no-preference") return null;
-    if (text === "dark") return "dark";
-    if (text === "light") return "light";
-    if (text.includes("dark") && !text.includes("light")) return "dark";
-    if (text.includes("light") && !text.includes("dark")) return "light";
-    return null;
-  }
-  function levelOf(percent) {
-    if (percent === null || percent === void 0) return "idle";
-    const value = Number(percent);
-    if (!Number.isFinite(value)) return "idle";
-    if (value >= LEVEL_ERROR) return "error";
-    if (value >= LEVEL_WARN) return "warn";
-    return "ok";
-  }
-  function formatPercent(percent) {
-    if (percent === null || percent === void 0) return "--";
-    const value = Number(percent);
-    if (!Number.isFinite(value)) return "--";
-    return Math.round(value) + "%";
-  }
-  function formatGigabytes(bytes) {
-    if (bytes === null || bytes === void 0) return "--";
-    const value = Number(bytes);
-    if (!Number.isFinite(value) || value < 0) return "--";
-    return (value / (1024 * 1024 * 1024)).toFixed(1) + "G";
-  }
-  function formatGpuLine(gpu) {
-    const g = gpu || {};
-    const index = Number.isFinite(Number(g.index)) ? Number(g.index) : 0;
-    const parts = ["GPU" + index, formatPercent(g.usage)];
-    const used = formatGigabytes(g.memUsed);
-    const total = formatGigabytes(g.memTotal);
-    if (used !== "--" && total !== "--") parts.push(used.replace(/G$/, "") + "/" + total);
-    if (Number.isFinite(Number(g.temp)) && g.temp !== null && g.temp !== void 0) {
-      parts.push(Math.round(Number(g.temp)) + "\xB0C");
-    }
-    return parts.join(" ");
-  }
-  function buildSegments(sample) {
-    const s = sample || {};
-    const segments = [{
-      key: "cpu",
-      tone: "cpu",
-      text: "CPU " + formatPercent(s.cpu),
-      level: levelOf(s.cpu)
-    }];
-    const gpus = Array.isArray(s.gpus) ? s.gpus : [];
-    for (let i = 0; i < gpus.length; i++) {
-      const gpu = gpus[i] || {};
-      const index = Number.isFinite(Number(gpu.index)) ? Number(gpu.index) : i;
-      segments.push({
-        key: "gpu" + index,
-        tone: "gpu",
-        text: formatGpuLine(gpu),
-        level: levelOf(gpu.usage)
-      });
-    }
-    const mem = s.mem && s.mem.percent !== void 0 ? s.mem.percent : null;
-    segments.push({
-      key: "mem",
-      tone: "mem",
-      text: "\u5185\u5B58 " + formatPercent(mem),
-      level: levelOf(mem)
-    });
-    return segments;
-  }
-
-  // dsh-closure-pet/assets/src/ui/plate.js
-  var POLL_MS = 2e3;
-  var FETCH_TIMEOUT_MS = 2500;
-  var GAP = 8;
-  var CHAMFER = 5;
-  var PALETTES = {
-    dark: {
-      surface: "#24112f",
-      border: "#7a3fa0",
-      drop: "#0b0610",
-      text: "#f4e7c3",
-      cpu: "#b98cff",
-      gpu: "#ff6b7a",
-      mem: "#ffd166",
-      ok: "#7ee787",
-      warn: "#ffd166",
-      error: "#ff5d73",
-      idle: "#8e7aa6"
-    },
-    light: {
-      surface: "#ffffff",
-      border: "#a77bd0",
-      drop: "#d9c2f0",
-      text: "#2d1b3d",
-      cpu: "#6d3b9e",
-      gpu: "#b23a48",
-      mem: "#8a6400",
-      ok: "#2f8f5b",
-      warn: "#b7791f",
-      error: "#b23a48",
-      idle: "#9a86b8"
-    }
-  };
-  function detectScheme() {
-    try {
-      var root = document.documentElement;
-      var scheme = normalizeScheme(root.style && root.style.colorScheme);
-      if (scheme) return scheme;
-      scheme = normalizeScheme(root.getAttribute("data-theme") || root.getAttribute("data-color-scheme"));
-      if (scheme) return scheme;
-      try {
-        scheme = normalizeScheme(window.getComputedStyle(root).colorScheme);
-        if (scheme) return scheme;
-      } catch (err) {
-      }
-      if (root.classList) {
-        if (root.classList.contains("dark")) return "dark";
-        if (root.classList.contains("light")) return "light";
-      }
-      if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) return "dark";
-    } catch (err) {
-    }
-    return "light";
-  }
-  function createPlate(deps) {
-    var settings2 = deps.settings;
-    var pet = deps.pet;
-    var size = deps.size;
-    var container = deps.container;
-    var el = null;
-    var boxEl = null;
-    var rowEl = null;
-    var segNodes = {};
-    var timer = 0;
-    var running = false;
-    var inflight = null;
-    var lastSample = null;
-    var lastError = null;
-    var lastPos = null;
-    var theme = detectScheme();
-    var palette = PALETTES[theme];
-    var mediaQuery = null;
-    var themeObserver = null;
-    function createSeg() {
-      var wrap = document.createElement("span");
-      wrap.style.cssText = "display:inline-flex;align-items:center;gap:" + PLATE_SEGMENT_GAP + "px;white-space:nowrap";
-      var dot = document.createElement("span");
-      dot.style.cssText = [
-        "display:inline-block",
-        "width:" + PLATE_DOT_SIZE + "px",
-        "height:" + PLATE_DOT_SIZE + "px",
-        "flex:0 0 auto",
-        "background:" + palette.idle
-      ].join(";");
-      var text = document.createElement("span");
-      text.style.cssText = "color:" + palette.text + ";white-space:nowrap";
-      wrap.appendChild(dot);
-      wrap.appendChild(text);
-      return { wrap, dot, text };
-    }
-    function ensure() {
-      if (el) return;
-      el = document.createElement("div");
-      el.id = "dsh-closure-pet-plate";
-      el.setAttribute("data-cl-pet-plate", "");
-      el.setAttribute("aria-hidden", "true");
-      el.setAttribute("data-cl-pet-plate-scheme", theme);
-      el.style.cssText = [
-        "position:fixed",
-        "left:0",
-        "top:0",
-        "display:none",
-        "z-index:2147482001",
-        "pointer-events:none",
-        "user-select:none",
-        "width:max-content",
-        "max-width:" + PLATE_MAX_ROW_WIDTH + "px",
-        'font-family:ui-monospace,"Cascadia Mono",Consolas,monospace',
-        "font-size:" + PLATE_FONT_SIZE + "px",
-        "line-height:" + PLATE_LINE_HEIGHT + "px",
-        "font-variant-numeric:tabular-nums",
-        "letter-spacing:0",
-        "image-rendering:pixelated"
-      ].join(";");
-      boxEl = document.createElement("div");
-      boxEl.style.cssText = [
-        "padding:2px",
-        "border-radius:0",
-        "clip-path:polygon(" + CHAMFER + "px 0,calc(100% - " + CHAMFER + "px) 0,100% " + CHAMFER + "px,100% calc(100% - " + CHAMFER + "px),calc(100% - " + CHAMFER + "px) 100%," + CHAMFER + "px 100%,0 calc(100% - " + CHAMFER + "px),0 " + CHAMFER + "px)"
-      ].join(";");
-      rowEl = document.createElement("div");
-      rowEl.style.cssText = [
-        "display:flex",
-        "flex-wrap:wrap",
-        "align-items:center",
-        "column-gap:" + PLATE_GROUP_GAP + "px",
-        "row-gap:0px",
-        "padding:" + PLATE_PADDING_Y + "px " + PLATE_PADDING_X + "px",
-        "clip-path:polygon(3px 0,calc(100% - 3px) 0,100% 3px,100% calc(100% - 3px),calc(100% - 3px) 100%,3px 100%,0 calc(100% - 3px),0 3px)"
-      ].join(";");
-      boxEl.appendChild(rowEl);
-      el.appendChild(boxEl);
-      (container || document.body).appendChild(el);
-      applyPalette();
-      render(null);
-    }
-    function applyPalette() {
-      if (!el) return;
-      el.setAttribute("data-cl-pet-plate-scheme", theme);
-      el.style.filter = "drop-shadow(4px 4px 0 " + palette.drop + ")";
-      el.style.color = palette.text;
-      if (boxEl) boxEl.style.background = palette.border;
-      if (rowEl) rowEl.style.background = palette.surface;
-    }
-    function syncTheme() {
-      var next = detectScheme();
-      if (next === theme) return;
-      theme = next;
-      palette = PALETTES[theme];
-      applyPalette();
-      render(lastSample);
-    }
-    function render(sample) {
-      if (!el) return;
-      var segments = buildSegments(sample);
-      var seen = {};
-      for (var i = 0; i < segments.length; i++) {
-        var seg = segments[i];
-        seen[seg.key] = true;
-        var node = segNodes[seg.key];
-        if (!node) {
-          node = createSeg();
-          segNodes[seg.key] = node;
-          rowEl.appendChild(node.wrap);
-        }
-        if (rowEl.childNodes[i] !== node.wrap) rowEl.insertBefore(node.wrap, rowEl.childNodes[i] || null);
-        node.dot.style.background = palette[seg.level] || palette.idle;
-        node.text.style.color = palette[seg.tone] || palette.text;
-        node.text.textContent = seg.text;
-      }
-      Object.keys(segNodes).forEach(function(key) {
-        if (seen[key]) return;
-        var stale = segNodes[key];
-        if (stale.wrap.parentNode) stale.wrap.parentNode.removeChild(stale.wrap);
-        delete segNodes[key];
-      });
-      position();
-    }
-    function position() {
-      if (!el || !pet.pos || !size) return;
-      var s = size();
-      var w = el.offsetWidth || 0;
-      var h = el.offsetHeight || 0;
-      if (!w || !h) return;
-      var wantsTop = settings2.platePosition === "top";
-      var top = wantsTop ? pet.pos.y - h - GAP : pet.pos.y + s.h + GAP;
-      if (wantsTop && top < 8) top = pet.pos.y + s.h + GAP;
-      if (!wantsTop && top + h > window.innerHeight - 8) top = pet.pos.y - h - GAP;
-      var left = pet.pos.x + s.w / 2 - w / 2;
-      left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
-      top = Math.max(8, Math.min(top, window.innerHeight - h - 8));
-      var next = { left: Math.round(left), top: Math.round(top) };
-      if (lastPos && lastPos.left === next.left && lastPos.top === next.top) return;
-      lastPos = next;
-      el.style.left = next.left + "px";
-      el.style.top = next.top + "px";
-    }
-    function shouldPoll() {
-      if (settings2.plate !== true) return false;
-      if (!running) return false;
-      if (document.hidden) return false;
-      try {
-        if (document.documentElement.hasAttribute("data-dsh-idle-crt")) return false;
-      } catch (err) {
-      }
-      return true;
-    }
-    function show() {
-      ensure();
-      if (el.style.display !== "block") {
-        el.style.display = "block";
-        lastPos = null;
-      }
-      position();
-    }
-    function hide() {
-      if (!el) return;
-      el.style.display = "none";
-      lastPos = null;
-    }
-    function abortInflight() {
-      if (inflight) {
-        try {
-          inflight.abort();
-        } catch (err) {
-        }
-        inflight = null;
-      }
-    }
-    function stopTimer() {
-      if (timer) {
-        clearInterval(timer);
-        timer = 0;
-      }
-    }
-    async function poll() {
-      if (!shouldPoll() || inflight) return;
-      var controller = typeof AbortController === "function" ? new AbortController() : null;
-      inflight = controller;
-      var timeout = controller ? setTimeout(function() {
-        try {
-          controller.abort();
-        } catch (err) {
-        }
-      }, FETCH_TIMEOUT_MS) : 0;
-      try {
-        var res = await fetch(HARDWARE_PATH, { cache: "no-store", signal: controller ? controller.signal : void 0 });
-        if (!res || !res.ok) throw new Error("HTTP " + (res && res.status || 0));
-        var data = await res.json();
-        if (!data || data.ok !== true) throw new Error("bad payload");
-        lastSample = data;
-        lastError = null;
-        render(data);
-      } catch (err) {
-        lastError = String(err && err.message || err);
-      } finally {
-        if (timeout) clearTimeout(timeout);
-        if (inflight === controller) inflight = null;
-      }
-    }
-    function sync() {
-      if (!shouldPoll()) {
-        abortInflight();
-        stopTimer();
-        hide();
-        return;
-      }
-      show();
-      if (!timer) {
-        timer = setInterval(poll, POLL_MS);
-        poll();
-      }
-    }
-    function watchTheme() {
-      if (!mediaQuery) {
-        try {
-          mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-          if (mediaQuery.addEventListener) mediaQuery.addEventListener("change", syncTheme);
-          else if (mediaQuery.addListener) mediaQuery.addListener(syncTheme);
-        } catch (err) {
-          mediaQuery = null;
-        }
-      }
-      if (!themeObserver) {
-        try {
-          themeObserver = new MutationObserver(syncTheme);
-          themeObserver.observe(document.documentElement, {
-            attributes: true,
-            attributeFilter: ["style", "class", "data-theme", "data-color-scheme", "data-ds-theme-source"]
-          });
-        } catch (err) {
-          themeObserver = null;
-        }
-      }
-    }
-    function unwatchTheme() {
-      try {
-        if (mediaQuery) {
-          if (mediaQuery.removeEventListener) mediaQuery.removeEventListener("change", syncTheme);
-          else if (mediaQuery.removeListener) mediaQuery.removeListener(syncTheme);
-        }
-      } catch (err) {
-      }
-      mediaQuery = null;
-      try {
-        if (themeObserver) themeObserver.disconnect();
-      } catch (err) {
-      }
-      themeObserver = null;
-    }
-    function start() {
-      running = true;
-      watchTheme();
-      syncTheme();
-      sync();
-    }
-    function pause() {
-      running = false;
-      abortInflight();
-      stopTimer();
-      hide();
-    }
-    function resume() {
-      running = true;
-      watchTheme();
-      syncTheme();
-      sync();
-    }
-    function follow() {
-      if (el && el.style.display === "block") position();
-    }
-    function applySettings() {
-      if (!settings2.plate) {
-        abortInflight();
-        stopTimer();
-        hide();
-        return;
-      }
-      if (running) sync();
-    }
-    function dispose() {
-      abortInflight();
-      stopTimer();
-      unwatchTheme();
-      running = false;
-      if (el && el.parentNode) el.parentNode.removeChild(el);
-      el = null;
-      boxEl = null;
-      rowEl = null;
-      segNodes = {};
-      lastSample = null;
-      lastPos = null;
-    }
-    function debug() {
-      return {
-        active: !!(el && el.style.display === "block"),
-        enabled: settings2.plate === true,
-        position: settings2.platePosition || "bottom",
-        theme,
-        running,
-        lastError,
-        sample: lastSample
-      };
-    }
-    return {
-      start,
-      pause,
-      resume,
-      follow,
-      applySettings,
-      dispose,
-      debug,
-      getSample: function() {
-        return lastSample;
-      }
-    };
-  }
-
+  // This web host has no hardware telemetry. Legacy plate settings/debug and the 404 bridge remain compatible.
   // dsh-closure-pet/assets/src/input/drag.js
   function createDrag(deps) {
     var hitTest = deps.hitTest;
@@ -2269,14 +1691,6 @@
     var dragShield = null;
     var dragStyle = null;
     var swallowClick = false;
-    function feedbackPromptOpen() {
-      try {
-        var el = document.getElementById("clPetPrompt");
-        return !!(el && !el.hidden) || !!(document.body && document.body.classList.contains("cl-pet-feedback-open"));
-      } catch (err) {
-        return false;
-      }
-    }
     var SHIELD_ID = "dsh-closure-pet-drag-shield";
     var BLOCK_EVENTS = ["mousedown", "selectstart", "dragstart"];
     var TOUCH_OPTS = { capture: true, passive: false };
@@ -2424,6 +1838,13 @@
       if (cur.locked) endDragLock();
       swallowClick = !(e && e.type === "pointercancel");
       if (passive) { tapCount = 0; return; }
+      if (!wasDrag && !passive && e.type !== "pointercancel" && cur.pointerType === "touch" &&
+          Date.now() - cur.startedAt >= 550 && !feedbackPromptOpen()) {
+        tapCount = 0;
+        if (releaseTapLock) releaseTapLock(true);
+        if (!panelIsOpen()) openPanel();
+        return;
+      }
       if (wasDrag || e.type === "pointercancel" || Date.now() - cur.startedAt > 500) {
         tapCount = 0;
         if (releaseTapLock) releaseTapLock(false);
@@ -2449,7 +1870,7 @@
         } else {
           refreshBubble();
         }
-      } else if (e.type !== "pointercancel" && !pet.segment) {
+      } else if (e.type !== "pointercancel") {
         if (feedbackPromptOpen()) {
           if (hideBubble) hideBubble();
         } else {
@@ -2495,6 +1916,9 @@
         if (releaseTapLock) releaseTapLock(true);
         else if (hideBubble) hideBubble();
         window.dispatchEvent(new Event("cola-pet-feedback"));
+      }
+      if (e.target === hitLayer && !e.repeat && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
+        e.preventDefault(); tapCount = 0; openPanel();
       }
       if (e.key === "Escape" && panelIsOpen()) closePanel();
     }, true);
@@ -3177,7 +2601,7 @@
         chatterTimer = 0;
       }
       chatterRate = chance === void 0 ? chatterRate : chance;
-      if (ms > 0) {
+      if (ms > 0 && !document.hidden) {
         chatterTimer = setInterval(() => {
           if (Math.random() <= chatterRate) dispatch({ type: "IDLE_CHATTER_DUE" });
         }, ms);
@@ -3257,6 +2681,39 @@
     try { t = v.canPlayType('video/webm; codecs="vp9"') || ""; } catch (e3) {}
     return t === "";
   }
+  function constrainedMedia() {
+    var conn = navigator.connection || {};
+    return !!conn.saveData || /^(slow-2g|2g|3g)$/.test(conn.effectiveType || "") ||
+      !!(window.matchMedia && window.matchMedia("(prefers-reduced-data: reduce)").matches);
+  }
+  // Only the active player owns this queue. User-selected clips always load on demand.
+  function createInteractionPrewarm(load) {
+    var names = ["Interact_1", "Interact_2"], index = 0, timer = 0, idle = 0, busy = false, active = false;
+    function cancel() {
+      active = false;
+      clearTimeout(timer); timer = 0;
+      if (idle && window.cancelIdleCallback) window.cancelIdleCallback(idle);
+      idle = 0;
+    }
+    function start() {
+      active = true;
+      if (document.hidden || constrainedMedia() || busy || timer || idle || index >= names.length) return;
+      timer = setTimeout(function() {
+        timer = 0;
+        if (!active || document.hidden || constrainedMedia()) return;
+        function next() {
+          idle = 0;
+          if (!active || document.hidden || constrainedMedia()) return;
+          busy = true;
+          Promise.resolve().then(function() { return load(names[index++]); })
+            .catch(function() {}).finally(function() { busy = false; if (active) start(); });
+        }
+        if (window.requestIdleCallback) idle = window.requestIdleCallback(next, { timeout: 1500 });
+        else next();
+      }, index ? 650 : 1500);
+    }
+    return { start, cancel };
+  }
   function createCanvasAlphaPlayer(deps) {
     var stage = deps.stage;
     var baseUrl = deps.baseUrl || "";
@@ -3301,6 +2758,7 @@
     // 只缓存当前循环，最多 12 MiB。切换动作或显示尺寸时释放。
     var loopFrames = new Map();
     var cacheLoop = false;
+    var rasterCap = constrainedMedia() || (navigator.deviceMemory && navigator.deviceMemory <= 2) ? 1 : 2;
     layers[0].canvas.classList.add("is-front");
     var front = 0;
     var gen = 0;
@@ -3353,7 +2811,7 @@
       var color = layer.color, alpha = layer.alpha;
       if (color.readyState < 2 || alpha.readyState < 2) return;
       var cssWidth = parseInt(stage.parentNode.style.width, 10) || W;
-      var w = Math.min(W, Math.round(cssWidth * Math.min(window.devicePixelRatio || 1, 2)));
+      var w = Math.min(W, Math.round(cssWidth * Math.min(window.devicePixelRatio || 1, rasterCap)));
       var h = Math.round(w * H / W);
       var canvas = layer.canvas;
       if (canvas.width !== w || canvas.height !== h || mask.width !== w || mask.height !== h) {
@@ -3396,7 +2854,7 @@
       if (paused || !currentEl || currentEl.paused) return;
       // 旧浏览器没有视频帧回调，按素材的 30 fps 去重。
       var frame = Math.floor(currentEl.currentTime * 30);
-      if (videoFrame || frame !== lastFrame) paint(layers[front], videoFrame && videoFrame.mediaTime);
+      if (videoFrame || frame !== lastFrame) paint(layers[front], videoFrame ? videoFrame.mediaTime : currentEl.currentTime);
       lastFrame = frame;
       ensureTick();
     }
@@ -3582,9 +3040,7 @@
     var pending = 0;
     var paused = document.hidden;
     var fallback = null;
-    var raf = null;
-    var prewarmed = false;
-    var prewarmTimer = 0;
+    var raf = null, frameDelay = 0;
     var loopImgs = /* @__PURE__ */ Object.create(null);
     var loopPromises = /* @__PURE__ */ Object.create(null);
     var sheets = /* @__PURE__ */ Object.create(null);
@@ -3640,9 +3096,14 @@
         if (cb) cb(doneName);
         return;
       }
-      if (!paused) raf = requestAnimationFrame(drawFrame);
+      var nextFrameAt = (elapsedFrames + 1) * 1000 / fps;
+      frameDelay = setTimeout(function() {
+        frameDelay = 0;
+        if (current && !paused) raf = requestAnimationFrame(drawFrame);
+      }, Math.max(0, (nextFrameAt - elapsedMs) / current.speed - 8));
     }
     function cancelDraw() {
+      clearTimeout(frameDelay); frameDelay = 0;
       if (raf !== null) cancelAnimationFrame(raf);
       raf = null;
     }
@@ -3719,16 +3180,7 @@
       sheetPromises[name] = p;
       return p;
     }
-    function schedulePrewarm() {
-      if (prewarmed) return;
-      prewarmed = true;
-      prewarmTimer = setTimeout(function() {
-        prewarmTimer = 0;
-        loadSheet("Interact_1", CLIPS.Interact_1).then(function() {
-          return loadSheet("Interact_2", CLIPS.Interact_2);
-        }).catch(function() {});
-      }, 80);
-    }
+    var warmQueue = createInteractionPrewarm(function(name) { return loadSheet(name, CLIPS[name]); });
     function activateLoop(name, img, fade, onEnded) {
       cancelDraw();
       stage.style.setProperty("--dsh-fade", fade + "ms");
@@ -3752,7 +3204,7 @@
         pausedAt: paused ? nowMs() : null,
         onEnded
       };
-      schedulePrewarm();
+      warmQueue.start();
     }
     function activateSheet(name, sheet, first, end, loop, speed, fade, onEnded) {
       cancelDraw();
@@ -3788,10 +3240,7 @@
     function stop() {
       pending++;
       cancelDraw();
-      if (prewarmTimer) {
-        clearTimeout(prewarmTimer);
-        prewarmTimer = 0;
-      }
+      warmQueue.cancel();
       if (current && current.host) {
         clearTimeout(current.host._fadeTimer);
         current.host.classList.remove("is-front", "is-fading");
@@ -3858,6 +3307,7 @@
     return {
       play,
       pause: function() {
+        warmQueue.cancel();
         if (paused) return;
         if (current && !current.nativeLoop) current.elapsedMs = currentElapsedMs(current);
         paused = true;
@@ -3873,7 +3323,7 @@
         else if (current) {
           current.pausedAt = null;
           current.startedAt = nowMs();
-          if (current.nativeLoop) current.host.style.visibility = "";
+          if (current.nativeLoop) { current.host.style.visibility = ""; warmQueue.start(); }
           else if (raf === null) raf = requestAnimationFrame(drawFrame);
         }
       },
@@ -3964,8 +3414,6 @@
     var currentEl = null;
     var endedHandler = null;
     var paused = false;
-    var prewarmed = false;
-    var prewarmTimer = 0;
     var cache = /* @__PURE__ */ Object.create(null);
     var cacheOrder = [];
     var inflight = /* @__PURE__ */ Object.create(null);
@@ -4045,27 +3493,9 @@
       el._loadPromise = p;
       return p;
     }
-    function schedulePrewarm() {
-      if (prewarmed) return;
-      prewarmed = true;
-      prewarmTimer = setTimeout(function() {
-        prewarmTimer = 0;
-        var v1 = getPinnedEl("Interact_1");
-        var v2 = getPinnedEl("Interact_2");
-        prepareVideo(v1, "Interact_1", CLIPS.Interact_1).then(function() {
-          if (currentEl !== v1) {
-            v1.pause();
-            try { v1.currentTime = 0; } catch (e) {}
-          }
-          return prepareVideo(v2, "Interact_2", CLIPS.Interact_2);
-        }).then(function() {
-          if (currentEl !== v2) {
-            v2.pause();
-            try { v2.currentTime = 0; } catch (e) {}
-          }
-        }).catch(function() {});
-      }, 80);
-    }
+    var warmQueue = createInteractionPrewarm(function(name) {
+      return prepareVideo(getPinnedEl(name), name, CLIPS[name]);
+    });
     function setFade(ms) {
       stage.style.setProperty("--dsh-fade", (ms === void 0 ? CLIP_FADE_MS : ms) + "ms");
     }
@@ -4145,7 +3575,7 @@
           log2("\u89C6\u9891\u64AD\u653E\u88AB\u62D2\u7EDD", name, err && err.message);
         });
       }
-      if (name === "Idle") schedulePrewarm();
+      if (name === "Idle") warmQueue.start();
     }
     function play(name, opts) {
       opts = opts || {};
@@ -4200,11 +3630,13 @@
     }
     function pause() {
       paused = true;
+      warmQueue.cancel();
       var list = allVideos();
       for (var i2 = 0; i2 < list.length; i2++) list[i2].pause();
     }
     function resume() {
       paused = false;
+      if (currentName === "Idle") warmQueue.start();
       if (currentEl && currentEl.paused && currentName) {
         currentEl.play().catch(function() {
         });
@@ -4212,10 +3644,7 @@
     }
     function stop() {
       gen++;
-      if (prewarmTimer) {
-        clearTimeout(prewarmTimer);
-        prewarmTimer = 0;
-      }
+      warmQueue.cancel();
       clearRange();
       currentName = null;
       endedHandler = null;
@@ -4270,16 +3699,7 @@
     var runtime = deps.runtime;
     var refreshBubble = deps.refreshBubble;
     var scheduleStartup = deps.scheduleStartup;
-    var settings2 = deps.settings;
-    var saveSettings2 = deps.saveSettings;
-    var layout = deps.layout;
-    var repositionForAnchor = deps.repositionForAnchor;
-    var resolveFlip = deps.resolveFlip;
-    var applyOpacity = deps.applyOpacity;
-    var applyPlate = deps.applyPlate;
     var isBubbleShown = deps.isBubbleShown;
-    var pollTimer = 0;
-    var pollTimerMs = 0;
     var lastState = null;
     var toolPlayTimes = [];
     var TOOL_MIN_GAP = 1200;
@@ -4333,81 +3753,7 @@
       }
       if (isBubbleShown()) refreshBubble();
     }
-    function pollState() {
-      fetch(PREFIX + "/state", { cache: "no-store" }).then(function(r) {
-        return r.ok ? r.json() : null;
-      }).then(function(s) {
-        try {
-          applyState(s);
-        } catch (err) {
-        }
-      }).catch(function() {
-      });
-    }
-    function startPolling() {
-      pollState();
-      setPollInterval(15e3);
-    }
-    function setPollInterval(ms) {
-      if (pollTimer && pollTimerMs === ms) return;
-      if (pollTimer) clearInterval(pollTimer);
-      pollTimerMs = ms;
-      pollTimer = setInterval(pollState, ms);
-    }
-    function loadHostConfig() {
-      fetch(PREFIX + "/config", { cache: "no-store" }).then(function(r) {
-        return r.ok ? r.json() : null;
-      }).then(function(cfg) {
-        var s = cfg && cfg.settings;
-        if (!s) return;
-        if (s.mirror === "auto" || s.mirror === "always" || s.mirror === "never") settings2.mirror = s.mirror;
-        if (isFinite(Number(s.size))) settings2.size = Math.min(SIZE_MAX, Math.max(SIZE_MIN, Number(s.size)));
-        if (typeof s.bubble === "boolean") settings2.bubble = s.bubble;
-        if (isFinite(Number(s.bubbleScale))) settings2.bubbleScale = Math.min(BUBBLE_SCALE_MAX, Math.max(BUBBLE_SCALE_MIN, Number(s.bubbleScale)));
-        if (typeof s.bubbleTiers === "boolean") settings2.bubbleTiers = s.bubbleTiers;
-        if (isFinite(Number(s.snapStrength))) settings2.snapStrength = Math.min(SNAP_STRENGTH_MAX, Math.max(SNAP_STRENGTH_MIN, Number(s.snapStrength)));
-        if (isFinite(Number(s.opacity))) settings2.opacity = Math.min(1, Math.max(0.3, Number(s.opacity)));
-        if (typeof s.sound === "boolean") settings2.sound = s.sound;
-        if (isFinite(Number(s.volume))) settings2.volume = Math.min(1, Math.max(0, Number(s.volume)));
-        if (typeof s.voice === "boolean") settings2.voice = s.voice;
-        if (s.voiceLang === "zh" || s.voiceLang === "ja") settings2.voiceLang = s.voiceLang;
-        if (isFinite(Number(s.voiceVolume))) settings2.voiceVolume = Math.min(1, Math.max(0, Number(s.voiceVolume)));
-        if (isFinite(Number(s.lowThreshold))) settings2.lowThreshold = Math.min(1e6, Math.max(0, Number(s.lowThreshold)));
-        if (isFinite(Number(s.idleChatterMinutes))) settings2.idleChatterMinutes = Math.min(1440, Math.max(0, Number(s.idleChatterMinutes)));
-        else if (isFinite(Number(s.idleChatterMs))) settings2.idleChatterMinutes = Math.min(1440, Math.max(0, Number(s.idleChatterMs) / 6e4));
-        if (isFinite(Number(s.idleChatterChance))) settings2.idleChatterChance = Math.min(1, Math.max(0, Number(s.idleChatterChance)));
-        if (typeof s.plate === "boolean") settings2.plate = s.plate;
-        if (s.platePosition === "top" || s.platePosition === "bottom") settings2.platePosition = s.platePosition;
-        if (s.dialogues && typeof s.dialogues === "object") settings2.dialogues = s.dialogues;
-        settings2.hostLoaded = true;
-        layout();
-        repositionForAnchor();
-        resolveFlip();
-        applyOpacity();
-        if (applyPlate) applyPlate();
-        if (isBubbleShown()) refreshBubble();
-        saveSettings2(true);
-      }).catch(function() {
-      });
-    }
-    function dispose() {
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = 0;
-      }
-      pollTimerMs = 0;
-    }
-    return {
-      applyState,
-      pollState,
-      startPolling,
-      setPollInterval,
-      loadHostConfig,
-      getState: function() {
-        return lastState;
-      },
-      dispose
-    };
+    return { applyState, getState: function() { return lastState; } };
   }
 
   // dsh-closure-pet/assets/src/voice.js
@@ -4559,11 +3905,6 @@
       warn(text);
     }
     var pet = {
-      current: null,
-      segment: null,
-      afterOverlay: null,
-      think: null,
-      interactDuration: 5.933,
       flipped: false,
       settling: false,
       cssW: 0,
@@ -4588,11 +3929,7 @@
     var layoutUi = createLayout({ host, canvas: stage, settings, pet });
     var size = layoutUi.size;
     var clampPos = layoutUi.clampPos;
-    var applyPositionRaw = layoutUi.applyPosition;
-    function applyPosition() {
-      applyPositionRaw();
-      followPlate();
-    }
+    var applyPosition = layoutUi.applyPosition;
     var setFlipped = layoutUi.setFlipped;
     var applyOpacity = layoutUi.applyOpacity;
     var resolveFlip = layoutUi.resolveFlip;
@@ -4600,19 +3937,9 @@
     var loadPos = layoutUi.loadPos;
     var savePos = layoutUi.savePos;
     var placeFromStorage = layoutUi.placeFromStorage;
-    var repositionForAnchorRaw = layoutUi.repositionForAnchor;
-    function repositionForAnchor() {
-      repositionForAnchorRaw();
-      followPlate();
-    }
-    var settleRaw = layoutUi.settle;
-    function settle() {
-      settleRaw();
-      followPlate();
-    }
-    var hitMask = null;
+    var repositionForAnchor = layoutUi.repositionForAnchor;
+    var settle = layoutUi.settle;
     function hitTest(clientX, clientY) {
-      if (!hitMask) hitMask = buildHitMask();
       var left, top, w, h;
       if (pet.pos && pet.cssW && pet.cssH && !pet.settling) {
         left = pet.pos.x;
@@ -4631,7 +3958,7 @@
       var nx = (clientX - left) / w;
       var ny = (clientY - top) / h;
       if (pet.flipped) nx = 1 - nx;
-      return maskHit(hitMask, nx, ny);
+      return maskHit(nx, ny);
     }
     var runtime = createRuntime({
       player,
@@ -4639,7 +3966,7 @@
       idleChatterMs: Number(settings.idleChatterMinutes || 0) * 6e4,
       idleChatterChance: settings.idleChatterChance === void 0 ? 1 : settings.idleChatterChance,
       ensureAudio: function() {
-        if (audioEnsure) audioEnsure();
+        if (audioEnsure && settings.sound) audioEnsure();
       },
       getDialogues: function() {
         return Object.assign({}, configDialogues, settings.dialogues || {});
@@ -4648,22 +3975,12 @@
         return { tiers: settings.bubbleTiers !== false };
       },
       showNotice: function(spec) {
-        try {
-          if (Date.now() < (window.__dshPetBubbleMuteUntil || 0)) return;
-          var el = document.getElementById("clPetPrompt");
-          if (el && !el.hidden) return;
-          if (document.body && document.body.classList.contains("cl-pet-feedback-open")) return;
-        } catch (err) {}
+        if (petFeedbackMuted()) return;
         if (spec && spec.segments && spec.segments.length) showBubble(spec.segments);
         else if (spec && spec.text) showBubble(spec.text);
       },
       showDialog: function(text) {
-        try {
-          if (Date.now() < (window.__dshPetBubbleMuteUntil || 0)) return;
-          var el = document.getElementById("clPetPrompt");
-          if (el && !el.hidden) return;
-          if (document.body && document.body.classList.contains("cl-pet-feedback-open")) return;
-        } catch (err) {}
+        if (petFeedbackMuted()) return;
         if (bubbleApi) bubbleApi.dialog(text);
       },
       playSound: function(name) {
@@ -4679,36 +3996,27 @@
     function start() {
       host.style.opacity = "1";
       window.__dshClosurePet.phase = "running";
-      if (plateApi) plateApi.start();
     }
     function stop() {
       player.pause();
-      if (plateApi) plateApi.pause();
     }
     function resumeAnimation() {
       player.resume();
-      if (plateApi) plateApi.resume();
     }
     function dispose() {
       try {
         stop();
       } catch (err) {
       }
+      if (releaseBoundsBridge) releaseBoundsBridge();
+      releaseTapLock(false);
       if (startupTimer) {
         clearTimeout(startupTimer);
         startupTimer = 0;
       }
-      if (warmupTimer) {
-        clearTimeout(warmupTimer);
-        warmupTimer = 0;
-      }
       if (resizeTimer) {
         clearTimeout(resizeTimer);
         resizeTimer = 0;
-      }
-      try {
-        if (stateApi) stateApi.dispose();
-      } catch (err) {
       }
       try {
         if (dragApi) dragApi.dispose();
@@ -4720,10 +4028,6 @@
       }
       try {
         if (stickerApi) stickerApi.dispose();
-      } catch (err) {
-      }
-      try {
-        if (plateApi) plateApi.dispose();
       } catch (err) {
       }
       try {
@@ -4747,7 +4051,6 @@
       } catch (err) {
       }
       if (host && host.parentNode) host.parentNode.removeChild(host);
-      hitMask = null;
       window.__dshClosurePet.phase = "disposed";
     }
     var panelUi = null;
@@ -4762,13 +4065,6 @@
     }
     function insidePanel(target) {
       return panelUi ? panelUi.contains(target) : false;
-    }
-    var plateApi = null;
-    function applyPlate() {
-      if (plateApi) plateApi.applySettings();
-    }
-    function followPlate() {
-      if (plateApi) plateApi.follow();
     }
     var dragApi = null;
     var resizeTimer = 0;
@@ -4787,11 +4083,12 @@
       if (document.hidden) {
         if (dragApi) dragApi.cancelDrag();
         stop();
-        setPollInterval(6e4);
+        runtime.setIdleChatterConfig(0, 0);
+        clearTimeout(periodBoundaryTimer); periodBoundaryTimer = 0;
       } else {
         resumeAnimation();
-        setPollInterval(15e3);
-        pollState();
+        runtime.setIdleChatterConfig(settings.idleChatterMinutes, settings.idleChatterChance);
+        syncPricingPeriod();
       }
     }
     document.addEventListener("visibilitychange", onVisibility);
@@ -4811,12 +4108,10 @@
       return settings;
     });
     var audioEnsure = audio.ensure;
-    var loadSounds = audio.loadSounds;
     var playSound = audio.playSound;
     var voice = createVoice(function() {
       return settings;
     });
-    voice.load();
     var bubbleApi = null;
     var tapLock = false;
     var tapSettleTimer = 0;
@@ -4870,18 +4165,6 @@
     function applyState(s) {
       if (stateApi) stateApi.applyState(s);
     }
-    function pollState() {
-      if (stateApi) stateApi.pollState();
-    }
-    function startPolling() {
-      if (stateApi) stateApi.startPolling();
-    }
-    function setPollInterval(ms) {
-      if (stateApi) stateApi.setPollInterval(ms);
-    }
-    function loadHostConfig() {
-      if (stateApi) stateApi.loadHostConfig();
-    }
     var startupTimer = 0;
     var startupPending = null;
     function scheduleStartup(peak, low) {
@@ -4911,12 +4194,10 @@
       hideBubble,
       refreshBubble,
       audioEnsure,
-      loadSounds,
       playSound,
       size,
       pet,
-      resetPosition,
-      applyPlate
+      resetPosition
     });
     var petOverlayRoot = host.parentNode || document.body;
     bubbleApi = createBubble({
@@ -4941,28 +4222,18 @@
       size,
       settings
     });
-    plateApi = createPlate({ settings, pet, size, container: petOverlayRoot });
     stateApi = createState({
       runtime,
       refreshBubble,
-      playSound,
       scheduleStartup,
-      settings,
-      saveSettings,
-      layout,
-      repositionForAnchor,
-      resolveFlip,
-      applyOpacity,
-      applyPlate,
       isBubbleShown: function() {
         return !!(bubbleApi && bubbleApi.isShown());
       }
     });
-    var warmupTimer = 0;
     dragApi = createDrag({
       hitTest,
       hitLayer,
-      ensureAudio: audioEnsure,
+      ensureAudio: function() { if (settings.sound) audioEnsure(); },
       pet,
       host,
       clampPos,
@@ -4986,20 +4257,14 @@
     function boot2() {
       try {
         layout();
-        hitMask = buildHitMask();
         placeFromStorage();
         applyOpacity();
         runtime.setConditions({ low: false, work: "idle" });
         start();
-        startPolling();
-        loadHostConfig();
-        loadSounds();
-        warmupTimer = setTimeout(function() {
-          warmupTimer = 0;
-          if (bubbleApi && bubbleApi.warmup) bubbleApi.warmup();
-          if (stickerApi && stickerApi.warmup) stickerApi.warmup();
-        }, 120);
-        log("\u542F\u52A8\u5B8C\u6210", ANIMATION_NAMES.length, "animations \xB7 size", settings.size, "\xB7 mirror", settings.mirror);
+        applyState(cloneState());
+        syncPricingPeriod();
+        if (document.hidden) onVisibility();
+        if (window.__dshPetDebug) log("\u542F\u52A8\u5B8C\u6210", ANIMATION_NAMES.length, "animations \xB7 size", settings.size, "\xB7 mirror", settings.mirror);
         window.__dshClosurePet = {
           phase: "running",
           animations: ANIMATION_NAMES,
@@ -5051,7 +4316,6 @@
             applyOpacity();
             if (bubbleApi && bubbleApi.isShown()) refreshBubble();
             if (!settings.bubble) hideBubble();
-            applyPlate();
           },
           resetPosition,
           hitTest,
@@ -5101,10 +4365,10 @@
               cssH: host.offsetHeight,
               current: player.current(),
               paused: player.isPaused(),
-              hitMask: { w: HIT_MASK_W, h: HIT_MASK_H, ready: !!hitMask, grow: HIT_GROW, forms: HIT_FORMS.length },
+              hitMask: { w: HIT_MASK_W, h: HIT_MASK_H, ready: true, grow: HIT_GROW, forms: HIT_FORMS.length },
               settings: { mirror: settings.mirror, size: settings.size },
               clips: Object.keys(CLIPS).length,
-              plate: plateApi ? plateApi.debug() : null
+              plate: null
             };
           },
           dispose,
@@ -5163,7 +4427,7 @@
       clearTimeout(periodBoundaryTimer);
       periodBoundaryTimer = 0;
     }
-    if (!Number.isFinite(delayMs) || delayMs <= 0) return;
+    if (document.hidden || !Number.isFinite(delayMs) || delayMs <= 0) return;
     periodBoundaryTimer = setTimeout(function() {
       periodBoundaryTimer = 0;
       syncPricingPeriod();
@@ -5177,7 +4441,11 @@
       periodRefreshAt = 0;
       pushState();
     }
-    if (document.hidden || periodRequest || now < periodRefreshAt) return;
+    if (document.hidden || periodRequest) return;
+    if (now < periodRefreshAt) {
+      if (!periodBoundaryTimer) schedulePeriodBoundary(periodRefreshAt - now);
+      return;
+    }
     periodRequest = origFetch("/api/pricing-period", { cache: "no-store" }).then(function(response) {
       if (!response.ok) throw new Error("pricing period HTTP " + response.status);
       return response.json();
@@ -5326,15 +4594,20 @@
     var maxW = Math.min(148, Math.round(vw * 0.36));
     return Math.min(s, Math.max(0.38, maxW / CANVAS_W));
   }
+  var pendingClamp = 0, saveClamp = 0, releaseBoundsBridge = null;
+  function queueClamp() {
+    if (!pendingClamp && !document.hidden) pendingClamp = requestAnimationFrame(function() {
+      pendingClamp = 0; clampPet();
+    });
+  }
   function clampPet() {
     invalidateColaBounds();
     var host = document.getElementById("dsh-closure-pet");
     if (!host) return;
     var api = window.__dshClosurePet;
     var pos = api && api.position;
-    var dbg = api && api.debug;
-    var rw = dbg && dbg.cssW || host.offsetWidth || 0;
-    var rh = dbg && dbg.cssH || host.offsetHeight || 0;
+    var rw = parseFloat(host.style.width) || host.offsetWidth || 0;
+    var rh = parseFloat(host.style.height) || host.offsetHeight || 0;
     if (!rw || !rh) return;
     var curX = pos ? pos.x : 0;
     var curY = pos ? pos.y : 0;
@@ -5352,14 +4625,18 @@
       } else {
         host.style.transform = "translate3d(" + Math.round(nx) + "px," + Math.round(ny) + "px,0)";
       }
-      try {
-        var prevSaved = JSON.parse(localStorage.getItem("dshcl-pos") || "{}") || {};
-        prevSaved.x = Math.round(nx);
-        prevSaved.y = Math.round(ny);
-        if (!prevSaved.h) prevSaved.h = "right";
-        localStorage.setItem("dshcl-pos", JSON.stringify(prevSaved));
-      } catch (e) {
-      }
+      clearTimeout(saveClamp);
+      saveClamp = setTimeout(function() {
+        var position = api && api.position;
+        if (!position || Math.abs(position.x - nx) > 1 || Math.abs(position.y - ny) > 1) return;
+        try {
+          var prevSaved = JSON.parse(localStorage.getItem("dshcl-pos") || "{}") || {};
+          prevSaved.x = Math.round(nx);
+          prevSaved.y = Math.round(ny);
+          if (!prevSaved.h) prevSaved.h = "right";
+          localStorage.setItem("dshcl-pos", JSON.stringify(prevSaved));
+        } catch (e) {}
+      }, 250);
     }
   }
   var audioUnlockBound = false;
@@ -5398,7 +4675,6 @@
       } catch (e) {
       }
     }
-    unlockAudio();
     if (!api.sounds || api.sounds.ctx !== "running") {
       audioUnlockBound = true;
       document.addEventListener("pointerdown", unlockAudio, true);
@@ -5411,14 +4687,26 @@
     syncWorkFromPage();
     syncTokRateFromPage();
     if (window.ResizeObserver) {
-      var boundsObserver = new ResizeObserver(clampPet);
+      var boundsObserver = new ResizeObserver(queueClamp);
       var ib = document.getElementById("inputBar");
       var ts = document.getElementById("chatTsWrap");
       if (ib) boundsObserver.observe(ib);
       if (ts) boundsObserver.observe(ts);
     }
-    if (window.visualViewport) window.visualViewport.addEventListener("resize", clampPet);
-    window.addEventListener("resize", clampPet);
+    if (window.visualViewport) window.visualViewport.addEventListener("resize", queueClamp);
+    window.addEventListener("resize", queueClamp);
+    releaseBoundsBridge = function() {
+      if (boundsObserver) boundsObserver.disconnect();
+      if (window.visualViewport) window.visualViewport.removeEventListener("resize", queueClamp);
+      window.removeEventListener("resize", queueClamp);
+      window.removeEventListener("cola-chat-work", syncWorkFromPage);
+      window.removeEventListener("cola-tok-rate", syncTokRateFromPage);
+      if (pendingClamp) cancelAnimationFrame(pendingClamp);
+      clearTimeout(saveClamp); pendingClamp = saveClamp = 0;
+      clearTimeout(periodBoundaryTimer); periodBoundaryTimer = 0;
+      removeUnlockListeners();
+      releaseBoundsBridge = null;
+    };
   }
   function boot() {
     var mount = document.createElement("div");
@@ -5432,20 +4720,7 @@
       bindColaBridge(immediate);
       return;
     }
-    var n = 0;
-    var iv = setInterval(function() {
-      n++;
-      var api = window.__dshClosurePet;
-      if (api && api.phase === "running") {
-        clearInterval(iv);
-        bindColaBridge(api);
-      } else if (api && api.phase === "failed") {
-        clearInterval(iv);
-        console.warn("[cola-pet]", api.error);
-      } else if (n > 80) {
-        clearInterval(iv);
-      }
-    }, 50);
+    if (immediate && immediate.phase === "failed") warn(immediate.error);
   }
   if (document.body) boot();
   else document.addEventListener("DOMContentLoaded", boot, { once: true });

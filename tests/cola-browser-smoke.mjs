@@ -1,0 +1,182 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const root=process.cwd();const require=createRequire(root+'/index.html');
+const {chromium}=require(process.env.COLA_PLAYWRIGHT || 'playwright');
+// Optional full-page smoke test. Run in the project root with Playwright and
+// a Chromium binary installed outside this dependency-free Pages project.
+const supplied=process.env.COLA_CHROMIUM_PACKAGE ? (await import(process.env.COLA_CHROMIUM_PACKAGE)).default : null;
+const executablePath=process.env.COLA_CHROMIUM || (supplied && await supplied.executablePath()) || undefined;
+const seen=[],saves=[],requests=[],streams=[],conversations=new Map(),deferred=new Map();
+let needsChallenge=false;
+const json=(r,j)=>{r.writeHead(200,{'Content-Type':'application/json'});r.end(JSON.stringify(j))};
+const server=http.createServer(async(q,r)=>{
+ const u=new URL(q.url,'http://localhost');seen.push([q.method,u.pathname]);
+ if(u.pathname==='/api/turnstile-key') return json(r,{ok:true,siteKey: needsChallenge?'fixture-key':''});
+ if(u.pathname==='/api/auth') return json(r,{ok:true,token:'fixture-token',username:'tester'});
+ if(u.pathname==='/api/convs') return json(r,{ok:true,convs:[]});
+ if(u.pathname==='/api/chat-load') return json(r,{ok:true,activeTasks:0,registered:1,online:1,working:0,statsMs:1,updatedAt:Date.now()});
+ if(u.pathname==='/api/pricing-period') return json(r,{period:'peak',serverTime:0,nextChangeAt:8*3600000});
+ if(u.pathname==='/api/chat/status') return json(r,{ok:true,adminOnline:false});
+ if(u.pathname==='/api/conv'&&q.method==='GET'){
+   const id=u.searchParams.get('id');
+   if(deferred.has(id)){ await deferred.get(id); }
+   return json(r,{ok:true,messages:conversations.get(id)||[]});
+ }
+ if(u.pathname==='/api/conv'&&q.method==='POST') {
+   const f=[]; for await (const c of q) f.push(c);
+   const body=JSON.parse(Buffer.concat(f));saves.push(body);conversations.set(body.id,body.messages);
+   return json(r,{ok:true,id:body.id,title:body.messages[0].content});
+ }
+ if(u.pathname==='/api/chat'&&q.method==='POST'){
+   const f=[]; for await (const c of q) f.push(c);
+   const body=JSON.parse(Buffer.concat(f));requests.push(body);
+   r.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});r.flushHeaders();
+   const decode=text=>r.write('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\n');
+   streams.push({add:decode,end(){r.end('data: [DONE]\n\n');}});
+   return;
+ }
+ const file=path.join(root,u.pathname==='/'?'index.html':u.pathname);
+ if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {r.writeHead(404);return r.end();}
+ const m={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'application/javascript; charset=utf-8','.jpg':'image/jpeg','.woff2':'font/woff2','.webm':'video/webm','.webp':'image/webp','.mp4':'video/mp4','.ogg':'audio/ogg','.json':'application/json'};
+ r.writeHead(200,{'Content-Type':m[path.extname(file)]||'application/octet-stream','Cache-Control':'public,max-age=120'});
+ fs.createReadStream(file).pipe(r);
+});
+await new Promise(res=>server.listen(0,'127.0.0.1',res));
+const origin='http://127.0.0.1:'+server.address().port;
+const browser=await chromium.launch({executablePath,headless:true,args:supplied ? supplied.args : []});
+async function page(options={}){
+ const ctx=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:2,serviceWorkers:'block'});
+ await ctx.route('**/*',async(route)=>{
+   if(route.request().url().startsWith(origin+'/')) return route.continue();
+   if(route.request().url().startsWith('https://challenges.cloudflare.com/turnstile/')&&needsChallenge) return route.fulfill({contentType:'text/javascript',body:'window.tsWidgets=[];window.turnstile={render(node,o){let id=tsWidgets.push(o);node.appendChild(document.createElement("span"));return id},getResponse(){return "test-solved"},reset(){}};'});
+   await route.abort();
+ });
+ await ctx.addInitScript(({login,sprite,saveData})=>{
+   if(login){localStorage.setItem('ds_token','fixture-token');localStorage.setItem('ds_user','tester');}
+   localStorage.setItem('ds_notice_ver','V2.0');
+   if(sprite) window.__dshForceSafariAlpha=true;
+   if(saveData) Object.defineProperty(navigator,'connection',{value:{saveData:true,effectiveType:'4g'}});
+ },{login:!options.loginForm,sprite:!!options.sprite,saveData:!!options.saveData});
+ const pg=await ctx.newPage();
+ const errors=[];pg.on('pageerror',e=>errors.push(e.message));
+ await pg.goto(origin+'/');return {ctx,pg,errors}
+}
+const until=async fn=>{for(let i=0;i<100;i++){if(fn())return;await new Promise(r=>setTimeout(r,35));}throw new Error('fixture timeout');};
+const fence=String.fromCharCode(96).repeat(3);
+try {
+ const {pg,ctx,errors}=await page();
+ const send=async text=>{await pg.locator('#input').fill(text);await pg.locator('#sendBtn').click();};
+ await pg.waitForFunction(()=>window.chatTsReady);
+ await pg.locator('#input').fill('候选文字');
+ const im=await pg.locator('#input').evaluate(e=>e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true})));
+ assert(im);assert.equal(requests.length,0);
+ await send('Conversation A');
+ await until(()=>streams.length===1);
+ streams[0].add('开头\n'+fence+'js\nconst a=1;\n'+fence+'\n尾巴');
+ await pg.waitForSelector('.code-file');
+ await pg.evaluate(()=>{window.firstCard=document.querySelector('.code-file');firstCard.querySelector('.cf-btn[data-cf-act="toggle"]').click();});
+ streams[0].add(' 继续\n'+fence+'js\npartial');
+ await pg.waitForFunction(()=>document.querySelector('.code-file.generating'));
+ assert(await pg.evaluate(()=>firstCard===document.querySelector('.code-file')&&firstCard.classList.contains('open')));
+ streams[0].add(' end\n'+fence+'\n完');
+ streams[0].end();
+ await pg.waitForFunction(()=>!window.sending);
+ assert.equal(await pg.locator('.code-file').count(),2);
+ assert(await pg.evaluate(()=>firstCard===document.querySelector('.code-file')&&firstCard.classList.contains('open')));
+ const renderParity=await pg.evaluate(marker=>{
+  const cases=['only plain','first \u0060in\u0060 sample\nmore',marker+'js\nconst a=1;\n'+marker,
+   'first\n'+marker+'py\nx=2\n'+marker+'\n'+marker+'py\nz=9\n'+marker,
+   'first\n'+marker+'js\nopened',marker+'html\n<h1>hello</h1>\n'+marker,
+   'ñ😀 & <safe>\n'+marker+'yaml\nkey: latest\n'+marker+'\njoin'];
+  const failures=[];
+  for(const s of cases){const div=document.createElement('div'), ref=document.createElement('div');ref.innerHTML=md(s,{asFiles:true});const r=makeStreamingRenderer(div);
+    for(let i=1;i<=s.length;i++)r.render(s.slice(0,i),false);r.render(s,true);
+    if(div.innerHTML!==ref.innerHTML) failures.push({s,want:ref.innerHTML,got:div.innerHTML});}
+  return failures;
+ },fence);
+ assert.deepEqual(renderParity,[]);
+ await pg.evaluate(()=>newConversation());
+ await until(()=>saves.find(s=>s.messages[0].content==='Conversation A'&&s.messages.length===2));
+ await send('Conversation B');await until(()=>streams.length===2);
+ streams[1].add('保存这段部分回复');
+ await pg.waitForFunction(()=>document.getElementById('chat').textContent.includes('保存这段部分回复'));
+ await pg.evaluate(()=>newConversation());
+ await pg.waitForFunction(()=>!window.sending);
+ await until(()=>saves.find(s=>s.messages[0].content==='Conversation B'&&s.messages.length===2));
+ const rec=saves.find(s=>s.messages[0].content==='Conversation B'&&s.messages.length===2);
+ assert.equal(rec.messages[1].content,'保存这段部分回复');
+ assert(!await pg.locator('#chat').textContent().then(x=>x.includes('保存这段部分回复')));
+ let release;deferred.set('slowaa',new Promise(r=>release=r));
+ conversations.set('slowaa',[{role:'user',content:'旧返回'}]);
+ conversations.set('quickb',[{role:'user',content:'新返回'}]);
+ await pg.evaluate(()=>{openConv('slowaa');openConv('quickb');});
+ await pg.waitForFunction(()=>document.getElementById('chat').textContent.includes('新返回'));
+ release();await pg.waitForTimeout(120);
+ assert(!(await pg.locator('#chat').textContent()).includes('旧返回'));
+ assert.deepEqual(errors,[]);
+ assert(await pg.evaluate(()=>['header','#inputBar','#thinkBox','#siteLoadPanel'].every(sel=>getComputedStyle(document.querySelector(sel)).backdropFilter==='none')));
+ console.log('PASS real Chromium mobile-sized page: IME, SSE incremental/identity/parity, interrupted history save, navigation order, no main blur.');
+ await ctx.close();
+ // Browser-level pet integration. Desktop Chromium video decode varies by build;
+ // force the production Apple/WebP branch independently of the page viewport.
+ const petPage=await page({sprite:true,saveData:true});
+ const {pg:pet}=petPage;
+ await pet.waitForFunction(()=>window.__dshClosurePet?.animation==='Idle');
+ const initialClips = seen.filter(([,url])=>url.includes('/sprites/interact_'));
+ assert.equal(initialClips.length,0);
+ await pet.evaluate(()=>{
+   window._petRectReads=0;
+   const og=Element.prototype.getBoundingClientRect;
+   Element.prototype.getBoundingClientRect=function(){
+     if(this.id==='dsh-closure-pet') _petRectReads++;
+     return og.call(this);
+   };
+ });
+ const point=await pet.evaluate(()=>{
+   const svg=document.getElementById('dsh-closure-pet-hit');
+   const rect=svg.getBoundingClientRect();
+   for(let fy=.4;fy<.85;fy+=.05)for(let fx=.4;fx<.85;fx+=.05){
+     const x=Math.floor(rect.left+rect.width*fx),y=Math.floor(rect.top+rect.height*fy);
+     if(svg.contains(document.elementFromPoint(x,y))) return {x,y};
+   }
+ });
+ assert(point,'visible SVG hit region');
+ for(let i=0;i<3;i++) await pet.mouse.click(point.x,point.y);
+ await pet.locator('#clPetPrompt').waitFor();
+ await pet.waitForTimeout(500);
+ const quiet=await pet.evaluate(()=>_petRectReads);
+ await pet.waitForTimeout(200);
+ assert.equal(await pet.evaluate(()=>_petRectReads),quiet,'stationary prompt has no frame polling');
+ const original=await pet.locator('#clPetWrap').boundingBox();
+ await pet.mouse.move(point.x,point.y);
+ await pet.mouse.down();await pet.mouse.move(point.x-58,point.y-45,{steps:6});
+ await pet.mouse.up();
+ await pet.waitForTimeout(350);
+ const moved=await pet.locator('#clPetWrap').boundingBox();
+ assert(moved && original && (Math.abs(moved.x-original.x)>10 || Math.abs(moved.y-original.y)>10),'invite follows drag');
+ await pet.locator('#clOpenChatBtn').click();
+ await pet.locator('#clChatWrap').waitFor();
+ assert.equal(await pet.evaluate(()=>document.body.classList.contains('cl-pet-feedback-open')),false);
+ await pet.locator('#clChatCloseBtn').click();
+ await pet.locator('#clChatWrap').waitFor({state:'hidden'});
+ await pet.evaluate(()=>window.__dshClosurePet.showBubble('复测气泡',5000));
+ await pet.waitForFunction(()=>document.getElementById('dsh-closure-pet-bubble')?.textContent.includes('复测气泡'));
+ assert.deepEqual(petPage.errors,[]);
+ assert(!seen.some(([method,p])=>method==='POST'&&(p==='/api/chat/send'||p==='/api/feedback')));
+ console.log('PASS real Chromium forced WebP, save-data, three taps, stationary invite, drag, opens/closes and pet bubbles resume.');
+ await petPage.ctx.close();
+ needsChallenge=true;
+ const before=seen.length;
+ const login=await page({loginForm:true});
+ await login.pg.waitForFunction(()=>window.tsWidgets&&tsWidgets.length===1);
+ await login.pg.locator('#loginUser').fill('tester');await login.pg.locator('#loginPass').fill('12345');
+ await login.pg.evaluate(()=>doAuth('login'));
+ await login.pg.waitForFunction(()=>window.tsWidgets&&tsWidgets.length===2);
+ assert.equal(seen.slice(before).filter(x=>x[1]==='/api/turnstile-key').length,1);
+ assert.deepEqual(login.errors,[]);
+ console.log('PASS real Chromium login/chat: both challenges use one fixture key fetch and one SDK setup.');
+ await login.ctx.close();
+} finally {await browser.close();server.close();}

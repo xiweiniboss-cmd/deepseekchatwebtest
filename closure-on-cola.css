@@ -4,21 +4,21 @@
   src: url('fonts/proportional.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 @font-face {
   font-family: 'CLSR Pixel Mono';
   src: url('fonts/monospaced.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 @font-face {
   font-family: 'CLSR Display';
   src: url('fonts/orbitron-900.woff2') format('woff2');
   font-weight: 900;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }
 
 html.cl-on-cola {
@@ -28,9 +28,7 @@ html.cl-on-cola {
   --text: #ece7f7;
   --muted: #a99cc0;
   --user: #363144;
-  --cl-violet: #7e0ee4;
   --cl-cyan: #35e0d0;
-  --cl-pink: #ff3ea5;
   --cl-px-line: rgba(136, 112, 176, 0.45);
   --cl-px-outer: #06070f;
   --cl-px-shadow: rgba(0, 0, 0, 0.4);
@@ -46,16 +44,14 @@ html.cl-on-cola body {
   font-family: var(--cl-font) !important;
 }
 
-/* 推理档换图 / 默认 bg.jpg 回到 UI 底下，不再盖住按钮。开着时仍会换。 */
 html.cl-on-cola::before {
   content: '';
   position: fixed;
   inset: 0;
   z-index: 0;
   pointer-events: none;
-  /* 推理档换图仍走 --bgimg，铺在 UI 底下，不再盖住按钮；关闭时不贴一张矩形 jpg。 */
-  background: var(--bgimg, none) center / cover no-repeat;
-  opacity: 0.2;
+  background: var(--cola-wallpaper) var(--cola-wallpaper-position, center) / cover no-repeat;
+  opacity: 0.17;
 }
 
 html.cl-on-cola body::before {
