@@ -279,6 +279,46 @@ async function getUserByToken(request, env) {
   const username = await env.FEEDBACK_KV.get('sess_' + token);
   return username || null;
 }
+const REGISTER_LIMIT = 100;
+const REGISTRATION_HOLD_MS = 10 * 60000;
+
+async function registeredUserKeys(kv) {
+  const keys = [];
+  let cursor;
+  do {
+    const page = await kv.list({ prefix: 'user_', cursor });
+    for (const key of page.keys) keys.push(key.name);
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return keys;
+}
+
+async function reserveRegistration(env, key, generation) {
+  const duplicate = () => json({ ok: false, error: '用户名已存在，请直接登录' }, 400);
+  try {
+    const visible = await registeredUserKeys(env.FEEDBACK_KV);
+    if (visible.includes(key)) return duplicate();
+    // 在 D1 的同一事务中计算 KV 可见账号与近期预留的并集，并抢占名额。
+    const now = Date.now();
+    const db = env.DB;
+    const [, , inserted, existing] = await db.batch([
+      db.prepare(`CREATE TABLE IF NOT EXISTS registration_hold (
+        user_key TEXT PRIMARY KEY, generation TEXT NOT NULL, expires_at INTEGER NOT NULL
+      )`),
+      db.prepare('DELETE FROM registration_hold WHERE expires_at <= ?').bind(now),
+      db.prepare(`INSERT OR IGNORE INTO registration_hold (user_key, generation, expires_at)
+        SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM (
+          SELECT value FROM json_each(?) UNION SELECT user_key FROM registration_hold
+        )) < ?`).bind(key, generation, now + REGISTRATION_HOLD_MS, JSON.stringify(visible), REGISTER_LIMIT),
+      db.prepare('SELECT 1 FROM registration_hold WHERE user_key = ?').bind(key),
+    ]);
+    if (inserted.meta.changes) return null;
+    if (existing.results.length) return duplicate();
+    return json({ ok: false, error: `注册人数已满（${REGISTER_LIMIT} 人），暂时无法注册` }, 409);
+  } catch {
+    return json({ ok: false, error: '暂时无法确认注册名额，请稍后重试' }, 503);
+  }
+}
 async function handleAuth(request, env) {
   const kv = env.FEEDBACK_KV;
   if (!kv) return json({ ok: false, error: '暂未启用' }, 503);
@@ -315,8 +355,16 @@ async function handleAuth(request, env) {
   if (action === 'register') {
     const exists = await kv.get(ukey);
     if (exists) return json({ ok: false, error: '用户名已存在，请直接登录' }, 400);
+    const generation = newGen();
+    const denied = await reserveRegistration(env, ukey, generation);
+    if (denied) return denied;
     const regIp = request.headers.get('cf-connecting-ip') || '';
-    await kv.put(ukey, JSON.stringify({ ph: passHash, t: Date.now(), ip: regIp, g: newGen() }));
+    try {
+      await kv.put(ukey, JSON.stringify({ ph: passHash, t: Date.now(), ip: regIp, g: generation }));
+    } catch {
+      // 写入结果不确定，保留短期名额，避免另一请求抢走已使用的名额。
+      return json({ ok: false, error: '无法确认账号已保存，请稍后重试' }, 503);
+    }
   } else {
     const raw = await kv.get(ukey);
     if (!raw) return json({ ok: false, error: '用户不存在，请先注册' }, 400);
@@ -892,10 +940,17 @@ async function handleAdminConvView(request, env){
     return json({ ok: false, error: '对话读取失败，请重试' }, 503);
   }
 }
-async function deleteUserData(kv, uname){
+async function deleteUserData(kv, uname, db, generation){
   try { await kv.delete('tokens_' + uname); } catch(e){}
   try { await kv.delete('umodel_' + uname); } catch(e){}
-  try { await kv.delete('user_' + uname); } catch(e){}
+  const key = 'user_' + uname;
+  try {
+    await kv.delete(key);
+    // 只释放所删账号这一代的预留。旧部署无此表时也可照常删号。
+    if (db && generation !== 'g0') {
+      await db.prepare('DELETE FROM registration_hold WHERE user_key = ? AND generation = ?').bind(key, generation).run();
+    }
+  } catch(e){}
   try { await kv.delete('convs_' + uname); } catch(e){}
   const prefixes = ['conv_' + uname + '_'];
   try {
@@ -969,7 +1024,7 @@ async function handleAdminDeleteUser(request, env){
     return json({ ok: false, error: '消耗合计写入失败，没有删除，请稍后重试' }, 500);
   }
   for (const k of pendNames) { try { await kv.delete(k); } catch(e){} }
-  for (const u of unames) await deleteUserData(kv, u);
+  for (const x of info) await deleteUserData(kv, x.u, env.DB, x.g);
   return json({ ok: true, deleted: unames.length });
 }
 
@@ -1026,13 +1081,7 @@ async function chatLoadDb(db, withHistory = false) {
 
 async function registeredChatUsers(db, kv, snapshot, now) {
   if (snapshot && snapshot.sampled_at > now - CHAT_ACCOUNT_CACHE_MS) return snapshot.total;
-  let total = 0;
-  let cursor;
-  do {
-    const page = await kv.list({ prefix: 'user_', cursor });
-    total += page.keys.length;
-    cursor = page.list_complete ? undefined : page.cursor;
-  } while (cursor);
+  const total = (await registeredUserKeys(kv)).length;
   await db.prepare(`INSERT INTO chat_account_count (id, total, sampled_at) VALUES (1, ?, ?)
     ON CONFLICT (id) DO UPDATE SET total = excluded.total, sampled_at = excluded.sampled_at
     WHERE excluded.sampled_at >= chat_account_count.sampled_at`).bind(total, now).run();
@@ -1120,7 +1169,7 @@ async function handleChatLoad(request, env, ctx) {
       // D1 往返用时，包含等待数据库返回的时间，排除浏览器网络和 KV 注册人数刷新。
       const statsMs = Math.max(0, Date.now() - now);
       const registered = await registeredChatUsers(db, env.FEEDBACK_KV, accounts.results[0], now);
-      response = json({ ok: true, registered, ...counts.results[0], statsMs });
+      response = json({ ok: true, registered, registerLimit: REGISTER_LIMIT, ...counts.results[0], statsMs });
       ctx?.waitUntil(recordPressureSample(db, now, counts.results[0].activeTasks, statsMs)
         .catch(() => console.warn('压力采样写入失败')));
     }

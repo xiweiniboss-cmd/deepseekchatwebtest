@@ -188,6 +188,14 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 #pressureDays button:is(:focus-visible,:hover){ outline:1px solid var(--text); outline-offset:0; }
 .pressure-history-axis{ display:flex; justify-content:space-between; margin-top:4px; font-size:11px; }
 #pressureHistoryHint{ position:absolute; inset-inline-end:0; top:10px; color:var(--text); }
+#registrationCapacity{ --capacity-color:var(--load-focus); margin-top:12px; padding-top:10px; border-top:1px solid var(--user); font-size:12px; color:var(--muted); }
+#registrationCapacity[data-state="near"]{ --capacity-color:#ffd080; }
+#registrationCapacity[data-state="full"]{ --capacity-color:#ff8ba0; }
+.registration-row{ display:flex; align-items:baseline; justify-content:space-between; white-space:nowrap; }
+.registration-count{ color:var(--text); font:13px/1.2 var(--cl-font-mono, monospace); }
+#registrationFull{ color:var(--capacity-color); margin-inline-start:6px; }
+.registration-track{ height:6px; margin-top:8px; border-radius:1px; overflow:hidden; background:var(--user); }
+.registration-track::before{ content:''; display:block; height:100%; width:var(--capacity-fill, 0%); background:var(--capacity-color); }
 /* 查看负载时把桌宠放到输入区下层，以免遮住数字。 */
 body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-sticker{ z-index:60 !important; }
 @keyframes site-load-open{ from{ transform:translateY(4px); opacity:0; } to{ transform:none; opacity:1; } }
@@ -391,6 +399,13 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
           <div id="pressureDays"></div>
           <div class="pressure-history-axis"><span>30 天前</span><span>今天</span></div>
         </section>
+        <div id="registrationCapacity">
+          <div class="registration-row">
+            <span>注册用户</span>
+            <span><span class="registration-count"><span id="registrationCount">—</span> / <span id="registrationLimit">100</span></span><span id="registrationFull" hidden>已满</span></span>
+          </div>
+          <div class="registration-track" aria-hidden="true"></div>
+        </div>
       </section>
     </div>
   </div>
@@ -1555,7 +1570,20 @@ async function refreshPressureHistory(){
     if (pressureHistoryRequest === request) pressureHistoryRequest = null;
   }
 }
+function renderRegistrationCapacity(data){
+  var limitText = $('registrationLimit');
+  if (data && Number.isInteger(data.registerLimit) && data.registerLimit > 0) limitText.textContent = data.registerLimit;
+  var limit = Number(limitText.textContent);
+  var count = data && Number.isInteger(data.registered) && data.registered >= 0 ? data.registered : null;
+  var full = count !== null && count >= limit;
+  var box = $('registrationCapacity');
+  box.dataset.state = full ? 'full' : count >= limit * 0.9 ? 'near' : 'normal';
+  box.style.setProperty('--capacity-fill', (count === null ? 0 : Math.min(100, count / limit * 100)) + '%');
+  $('registrationCount').textContent = count === null ? '—' : count;
+  $('registrationFull').hidden = !full;
+}
 function renderSiteLoad(data, status){
+  renderRegistrationCapacity(data);
   var reading = data && assessSitePressure(data.activeTasks, data.statsMs);
   $('siteLoad').dataset.level = reading ? reading.level : 'unavailable';
   $('siteLoadToggleLevel').hidden = !reading;
