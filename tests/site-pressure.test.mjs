@@ -34,3 +34,17 @@ test('缺失和无效数据不生成分数', () => {
     assert.equal(assess(tasks, ms), null);
   }
 });
+
+test('标题使用服务端采样时间，按北京时间跨年；更新中和错误提示保留各自状态', () => {
+  const start = html.indexOf('var lastSiteLoadTime');
+  const end = html.indexOf('function renderSiteLoad(', start);
+  const format = vm.runInNewContext(html.slice(start, end) + '\nsiteLoadStatusText');
+  assert.equal(format(null, '更新中…'), '更新中…');
+  assert.equal(format(null, '暂不可用'), '暂不可用');
+  assert.equal(format(null, '请重新登录'), '请重新登录');
+  assert.equal(format({ updatedAt: Date.parse('2026-12-31T16:05:59.123Z') }), '更新于 2027-01-01 00:05');
+  assert.equal(format(null, '更新中…'), '更新中…');
+  assert.equal(format(null, '暂不可用'), '暂不可用 · 2027-01-01 00:05');
+  assert.equal(format({ updatedAt: Date.parse('2027-01-01T09:23:45Z') }), '更新于 2027-01-01 17:23');
+  assert.equal(format(null, '请重新登录'), '请重新登录 · 2027-01-01 17:23');
+});

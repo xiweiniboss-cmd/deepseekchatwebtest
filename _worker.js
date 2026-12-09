@@ -1169,7 +1169,7 @@ async function handleChatLoad(request, env, ctx) {
       // D1 往返用时，包含等待数据库返回的时间，排除浏览器网络和 KV 注册人数刷新。
       const statsMs = Math.max(0, Date.now() - now);
       const registered = await registeredChatUsers(db, env.FEEDBACK_KV, accounts.results[0], now);
-      response = json({ ok: true, registered, registerLimit: REGISTER_LIMIT, ...counts.results[0], statsMs });
+      response = json({ ok: true, registered, registerLimit: REGISTER_LIMIT, ...counts.results[0], statsMs, updatedAt: now });
       ctx?.waitUntil(recordPressureSample(db, now, counts.results[0].activeTasks, statsMs)
         .catch(() => console.warn('压力采样写入失败')));
     }

@@ -101,3 +101,11 @@ test('history write failures leave live responses intact and failed live reads s
   assert.equal((await f.request(false)).status, 503);
   assert.equal(f.pending.length, 0);
 });
+
+test('chat-load returns the server statistics timestamp in milliseconds', async t => {
+  const f = fixture(t, '2026-12-09T08:59:42.789Z');
+  const response = await f.request(false);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).updatedAt, Date.parse('2026-12-09T08:59:42.789Z'));
+  await Promise.all(f.pending);
+});

@@ -166,7 +166,7 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 #siteLoadPanel:not([hidden]){ animation:site-load-open .16s ease-out; }
 .site-load-heading{ display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px 8px; }
 #siteLoadTitle{ margin:0; font-size:16px; font-weight:600; }
-#siteLoadStatus{ color:var(--muted); font-size:13px; }
+#siteLoadStatus{ color:var(--muted); font-size:13px; white-space:nowrap; margin-inline-start:auto; }
 .site-pressure-reading{ display:flex; align-items:baseline; gap:10px; margin-top:16px; white-space:nowrap; }
 #sitePressureLevel{ display:inline-flex; align-items:center; gap:9px; color:var(--pressure-color); font-size:28px; font-weight:600; line-height:1.2; }
 #sitePressureLevel::before{ content:''; width:8px; height:8px; border-radius:50%; background:currentColor; }
@@ -1582,6 +1582,18 @@ function renderRegistrationCapacity(data){
   $('registrationCount').textContent = count === null ? '—' : count;
   $('registrationFull').hidden = !full;
 }
+var lastSiteLoadTime = '';
+function siteLoadStatusText(data, status){
+  if (data) {
+    if (!Number.isFinite(data.updatedAt)) return '更新时间未知';
+    var beijing = new Date(data.updatedAt + 8 * 3600000);
+    if (!Number.isFinite(beijing.getTime())) return '更新时间未知';
+    lastSiteLoadTime = beijing.toISOString().slice(0, 16).replace('T', ' ');
+    return '更新于 ' + lastSiteLoadTime;
+  }
+  if (lastSiteLoadTime && status !== '更新中…') return status + ' · ' + lastSiteLoadTime;
+  return status;
+}
 function renderSiteLoad(data, status){
   renderRegistrationCapacity(data);
   var reading = data && assessSitePressure(data.activeTasks, data.statsMs);
@@ -1595,7 +1607,8 @@ function renderSiteLoad(data, status){
   $('loadActiveTasks').textContent = reading ? data.activeTasks.toLocaleString() : '—';
   $('loadOnline').textContent = data ? data.online.toLocaleString() : '—';
   if (data && !siteLoadPanel.hidden) refreshPressureHistory();
-  if ($('siteLoadStatus').textContent !== status) $('siteLoadStatus').textContent = status;
+  var text = siteLoadStatusText(data, status);
+  if ($('siteLoadStatus').textContent !== text) $('siteLoadStatus').textContent = text;
 }
 async function pollSiteLoad(){
   var request = new AbortController();
@@ -1608,7 +1621,7 @@ async function pollSiteLoad(){
     if (!response.ok) throw new Error('统计请求失败');
     var data = await response.json();
     if (!data.ok || ![data.registered, data.online, data.working].every(Number.isFinite)) throw new Error('统计数据无效');
-    if (siteLoadRequest === request) renderSiteLoad(data, '每分钟更新');
+    if (siteLoadRequest === request) renderSiteLoad(data);
   } catch(e) {
     if (siteLoadRequest === request) renderSiteLoad(null, retry ? '暂不可用' : '请重新登录');
   } finally {
