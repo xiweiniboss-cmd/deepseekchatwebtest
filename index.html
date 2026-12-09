@@ -315,6 +315,8 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
 /* Safari 常忽略禁止缩放：双击放大改拦同一位置的第二次触摸（不同按钮连点不受影响）；双指放大拦 gesture 事件 */
 (function(){
   var lastT = 0, lastX = 0, lastY = 0;
+  var TAP_SAFE = 'input, textarea, select, button, a, label, summary, [role="button"], [onclick], [contenteditable="true"], ' +
+    '.switch, .hist-item, [data-cf-act], .act-btn, .think, #effortRail, #siteLoadToggle, [id^="dsh-closure-pet"], #clPetWrap, #clChatWrap';
   document.addEventListener('touchstart', function(e){
     if (e.touches && e.touches.length > 1) return;
     var t = e.touches && e.touches[0];
@@ -325,7 +327,9 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
     lastT = now; lastX = x; lastY = y;
     if (!close) return;
     var el = e.target;
-    if (el && el.closest && el.closest('input, textarea, select, [contenteditable="true"], #siteLoadToggle')) return;
+    // 可点的控件（按钮、链接、表单控件、带点击处理的元素、桌宠）不拦：它们的快速连点要都生效，
+    // 页面已设 touch-action: manipulation，这些地方本来就不会双击放大。只拦非交互区域。
+    if (el && el.closest && el.closest(TAP_SAFE)) return;
     e.preventDefault();
   }, { passive: false, capture: true });
   ['gesturestart', 'gesturechange', 'gestureend'].forEach(function(name){
@@ -1918,11 +1922,15 @@ function historySnapshot(conv) {
 // 所有对话保存共用一条队列：同一时刻只有一个 /api/conv 请求在途（避免服务端对话列表被并发写互相覆盖）。
 // 同一对话在排队期间的重复保存会合并成最新快照；失败重试走各自的定时器，不阻塞别的对话。
 var convSaveQueue = Promise.resolve();
+var CONV_SAVE_TIMEOUT_MS = 20000;
 function runConversationSave(conv){
   if (conv.deleted || !conv.pending) return Promise.resolve(null);
   var item = conv.pending;
   conv.pending = null;
-  return fetch('/api/conv',{method:'POST',headers:item.headers,body:JSON.stringify(item.payload)})
+  // 一个卡住的请求不能堵住整条队列：20 秒没返回就中止，按失败走下面的重试路径
+  var abort = new AbortController();
+  var timeout = setTimeout(function(){ abort.abort(); }, CONV_SAVE_TIMEOUT_MS);
+  return fetch('/api/conv',{method:'POST',headers:item.headers,body:JSON.stringify(item.payload),signal:abort.signal})
     .then(async function(r){
       var j = await r.json();
       if (!r.ok || !j.ok || j.id !== conv.id) {
@@ -1948,11 +1956,11 @@ function runConversationSave(conv){
       }
       if (!conv.pending) {
         conv.pending = item;
-        if (e.retry !== false && (e.retry || e instanceof TypeError) && conv.retries++ < 2) {
+        if (e.retry !== false && (e.retry || e instanceof TypeError || e.name === 'AbortError') && conv.retries++ < 2) {
           conv.timer = setTimeout(function(){ flushConversation(conv); }, 1500 * conv.retries);
         } else { fbToast(e.message || '云端保存暂时失败'); }
       }
-    }).then(function(){ return item; });
+    }).then(function(){ clearTimeout(timeout); return item; });
 }
 function flushConversation(conv){
   clearTimeout(conv.timer);

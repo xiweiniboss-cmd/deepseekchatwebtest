@@ -478,16 +478,45 @@ async function migrateOldHist(kv, username){
 }
 // ---- 对话列表 ----
 // 每个对话的条目同时写在 conv_<用户>_<id> 键的 metadata 里（只写自己的键，互不覆盖）；
-// convs_<用户> 汇总列表仍保留，用来兼容旧数据。读列表时取两者并集，
-// 这样即使汇总列表被并发写覆盖丢了条目，也能从各对话自己的 metadata 找回来。
+// convs_<用户> 汇总列表仍是主数据来源（兼容旧数据）。汇总列表是“读-改-写”，并发写可能丢条目，
+// 所以偶尔（见 CONV_RECOVERY_MS）用一次 kv.list 读 metadata，把汇总列表里丢了的对话找回来。
+// kv.list 免费额度每天只有 1000 次，因此平时的列表请求不做 kv.list。
 // convdel_<用户>_<id> 是删除标记：已删除的对话不会被迟到的保存请求或 metadata 恢复。
 const CONV_ID_RE = /^[a-z0-9]{5,20}$/;
 const CONV_DEL_TTL = 7 * 24 * 3600;
+const CONV_RECOVERY_MS = 60 * 60 * 1000;
+const convRecoveryAt = new Map(); // 每个 isolate 里每个用户上次做 metadata 找回的时间；只是个时间戳，不涉及跨请求 I/O
 async function readConvSummary(kv, username){
   let list = [];
   try { const raw = await kv.get('convs_' + username); if (raw) list = JSON.parse(raw); } catch(e){}
   return Array.isArray(list) ? list.filter(function(c){ return c && typeof c.id === 'string'; }) : [];
 }
+// 严格批量读：任何一批读失败都会抛错（不像 readAdminKeyBatch 那样把失败当成“没有这个键”），
+// 用来读删除标记：读不出来时调用方要按“可能已删除”处理，不能当作“没删过”。
+async function readKeysStrict(kv, keys){
+  const out = new Map();
+  for (let i = 0; i < keys.length; i += 100) {
+    const chunk = keys.slice(i, i + 100);
+    let data = null;
+    try { data = await kv.get(chunk, 'text'); } catch (e) { data = null; }
+    if (!(data instanceof Map)) {
+      data = new Map();
+      await Promise.all(chunk.map(async function(k){ data.set(k, await kv.get(k)); })); // 失败直接抛出
+    }
+    for (const k of chunk) out.set(k, data.get(k) ?? null);
+  }
+  return out;
+}
+const convDelKey = (username, id) => 'convdel_' + username + '_' + id;
+// 保留最新的 50 个对话，删掉其余的键（以汇总列表 + metadata 的并集为准）
+async function pruneUserConvs(kv, username, all, extraKeep){
+  if (all.keyIds.length <= 50) return all.entries.slice(0, 50);
+  const keep = new Set(all.entries.slice(0, 50).map(function(c){ return c.id; }));
+  if (extraKeep) keep.add(extraKeep);
+  try { for (const cid of all.keyIds) if (!keep.has(cid)) await kv.delete('conv_' + username + '_' + cid); } catch(e){}
+  return all.entries.filter(function(c){ return keep.has(c.id); }).slice(0, 50);
+}
+// 汇总列表 ∪ 各对话 metadata。要做一次 kv.list 和一次批量读删除标记，所以只在需要时调用。
 async function collectUserConvs(kv, username, summary){
   const prefix = 'conv_' + username + '_';
   const byId = new Map(summary.map(function(c){ return [c.id, c]; }));
@@ -508,19 +537,15 @@ async function collectUserConvs(kv, username, summary){
       cursor = res.list_complete ? undefined : res.cursor;
     } while (cursor);
   } catch(e){}
-  // 用删除标记过滤：汇总列表可能被并发的保存写回已删除的条目，metadata 里找到的额外条目也可能是刚删的。
-  // 标记读取失败时，汇总列表里原有的条目照常显示，只是不恢复额外条目（宁缺毋滥）。
+  // 删除标记：汇总列表可能被并发的保存写回已删除的条目，仅在 metadata 里找到的条目也可能是刚删的。
+  // 标记读不出来时：汇总列表里原有的条目照常显示，但不恢复仅存于 metadata 的条目（宁缺毋滥）。
   const ids = Array.from(byId.keys()).concat(extras.map(function(c){ return c.id; }));
-  const dead = new Set();
-  let checked = true;
-  for (let i = 0; i < ids.length; i += 100) {
-    try {
-      const rows = await readAdminKeyBatch(kv, ids.slice(i, i + 100).map(function(id){ return 'convdel_' + username + '_' + id; }));
-      for (const id of ids.slice(i, i + 100)) if (rows.get('convdel_' + username + '_' + id)) dead.add(id);
-    } catch(e){ checked = false; }
+  let markers = null;
+  try { markers = await readKeysStrict(kv, ids.map(function(id){ return convDelKey(username, id); })); } catch (e) { markers = null; }
+  if (markers) {
+    for (const id of ids) if (markers.get(convDelKey(username, id))) byId.delete(id);
+    for (const c of extras) if (!markers.get(convDelKey(username, c.id))) byId.set(c.id, c);
   }
-  for (const id of dead) byId.delete(id);
-  if (checked) for (const c of extras) if (!dead.has(c.id)) byId.set(c.id, c);
   const entries = Array.from(byId.values()).sort(function(a, b){ return (b.t || 0) - (a.t || 0); });
   return { entries, keyIds };
 }
@@ -529,7 +554,16 @@ async function handleConvsList(request, env){
   if (!username) return json({ ok: false, error: '未登录' }, 401);
   const kv = env.FEEDBACK_KV;
   await migrateOldHist(kv, username);
-  const { entries } = await collectUserConvs(kv, username, await readConvSummary(kv, username));
+  const summary = await readConvSummary(kv, username);
+  let entries = summary.slice().sort(function(a, b){ return (b.t || 0) - (a.t || 0); });
+  // 汇总列表为空，或距上次找回超过 CONV_RECOVERY_MS 时，才读一次 metadata 找回丢失的条目
+  const now = Date.now(), last = convRecoveryAt.get(username) || 0;
+  if (!summary.length || now - last >= CONV_RECOVERY_MS) {
+    if (convRecoveryAt.size > 500) convRecoveryAt.clear();
+    convRecoveryAt.set(username, now);
+    const all = await collectUserConvs(kv, username, summary);
+    entries = await pruneUserConvs(kv, username, all);
+  }
   return json({ ok: true, convs: entries.slice(0, 50) });
 }
 async function handleConvGet(request, env){
@@ -563,11 +597,10 @@ async function handleConvSave(request, env){
   // Keep the KV value below the provider limit; reject rather than silently truncate.
   if (new TextEncoder().encode(saved).byteLength > 24 * 1024 * 1024)
     return json({ ok: false, error: '对话太长，无法云端保存，请开启新对话' }, 413);
-  const delKey = 'convdel_' + username + '_' + id;
+  const delKey = convDelKey(username, id);
   const gone = () => json({ ok: false, deleted: true, error: '这个对话已被删除' }, 409);
-  try { if (await kv.get(delKey)) return gone(); } catch (e) {
-    return json({ ok: false, error: '云端保存暂时失败，请重试' }, 503);
-  }
+  const unavailable = () => json({ ok: false, error: '云端保存暂时失败，请重试' }, 503);
+  try { if (await kv.get(delKey)) return gone(); } catch (e) { return unavailable(); }
   let summary = await readConvSummary(kv, username);
   const oldEntry = summary.find(function(c){ return c.id === id; });
   const thinkLabel = String(body.think || (oldEntry && oldEntry.think) || '').slice(0, 20);
@@ -575,25 +608,28 @@ async function handleConvSave(request, env){
   const entry = { id, title, t: Date.now(), think: thinkLabel, web: webFlag };
   try {
     await kv.put('conv_' + username + '_' + id, saved, { metadata: { cv: 1, title, t: entry.t, think: thinkLabel, web: webFlag } });
-  } catch (e) {
-    return json({ ok: false, error: '云端保存暂时失败，请重试' }, 503);
-  }
-  // 与删除并发时：写完再确认一次删除标记，已删除就把刚写的内容撤掉，避免“复活”
+  } catch (e) { return unavailable(); }
+  // 与删除并发时：写完再确认一次删除标记，已删除就把刚写的内容撤掉，避免“复活”。
+  // 标记读不出来就报失败让客户端重试，不当作“没删过”。
   try {
     if (await kv.get(delKey)) { try { await kv.delete('conv_' + username + '_' + id); } catch (e) {} return gone(); }
-  } catch (e) {}
-  // 汇总列表：写之前重新读一遍，只更新自己这一条，其余条目原样保留
+  } catch (e) { return unavailable(); }
+  // 汇总列表：写之前重新读一遍，只更新自己这一条，其余条目原样保留；
+  // 顺手丢掉有删除标记的条目（被陈旧写入写回的已删对话）。标记读不出来时保持原样，不因 KV 抖动丢条目。
   summary = (await readConvSummary(kv, username)).filter(function(c){ return c.id !== id; });
+  try {
+    const markers = await readKeysStrict(kv, summary.map(function(c){ return convDelKey(username, c.id); }));
+    summary = summary.filter(function(c){ return !markers.get(convDelKey(username, c.id)); });
+  } catch (e) {}
   summary.unshift(entry);
   let list = summary.slice(0, 50);
-  // 超过 50 个时清理最旧的对话；以汇总列表 + 各对话 metadata 的并集为准，不会误删列表里丢了条目的对话
-  if (summary.length >= 50) {
+  // 这次保存让汇总列表超过 50 个（新增了第 51 个对话）时，用并集（汇总 + metadata）清理最旧的，
+  // 不会误删汇总里丢了条目的对话；平时（已有对话的保存）不做 kv.list。
+  // 汇总没到 51 个但并集超过 50 的情况，由列表接口的定期找回顺带清理。
+  if (summary.length > 50) {
     try {
       const all = await collectUserConvs(kv, username, summary);
-      const keep = new Set(all.entries.slice(0, 50).map(function(c){ return c.id; }));
-      keep.add(id);
-      for (const cid of all.keyIds) if (!keep.has(cid)) await kv.delete('conv_' + username + '_' + cid);
-      list = all.entries.filter(function(c){ return keep.has(c.id); }).slice(0, 50);
+      list = await pruneUserConvs(kv, username, all, id);
     } catch(e){}
   }
   try { await kv.put('convs_' + username, JSON.stringify(list)); } catch (e) {}
@@ -606,7 +642,7 @@ async function handleConvDelete(request, env){
   if (!CONV_ID_RE.test(id)) return json({ ok: false, error: '参数错误' }, 400);
   const kv = env.FEEDBACK_KV;
   // 先写删除标记：并发或迟到的保存请求看到标记就不会再写回这个对话
-  try { await kv.put('convdel_' + username + '_' + id, '1', { expirationTtl: CONV_DEL_TTL }); } catch (e) {
+  try { await kv.put(convDelKey(username, id), '1', { expirationTtl: CONV_DEL_TTL }); } catch (e) {
     return json({ ok: false, error: '删除失败，请重试' }, 503);
   }
   await kv.delete('conv_' + username + '_' + id);

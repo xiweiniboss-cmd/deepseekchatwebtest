@@ -1,0 +1,73 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const root = process.cwd(); const require = createRequire(root + '/index.html');
+const { chromium, devices } = require(process.env.COLA_PLAYWRIGHT || 'playwright');
+// Optional mobile-emulation check (needs Playwright + Chromium outside this dependency-free project):
+//   COLA_PLAYWRIGHT=/path/to/playwright-core COLA_CHROMIUM=/usr/bin/google-chrome node tests/mobile-zoom-smoke.mjs
+const json = (r, j) => { r.writeHead(200, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(j)); };
+const server = http.createServer((q, r) => {
+  const u = new URL(q.url, 'http://x');
+  if (u.pathname.startsWith('/api/')) return json(r, u.pathname === '/api/convs' ? { ok: true, convs: [] } : { ok: true, siteKey: '', period: 'peak', serverTime: 0, nextChangeAt: 8 * 3600000 });
+  const f = path.join(root, u.pathname === '/' ? 'index.html' : decodeURIComponent(u.pathname));
+  if (!fs.existsSync(f) || !fs.statSync(f).isFile()) { r.writeHead(404); return r.end(); }
+  const m = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.webm': 'video/webm', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.json': 'application/json', '.ogg': 'audio/ogg' };
+  r.writeHead(200, { 'Content-Type': m[path.extname(f)] || 'application/octet-stream' }); fs.createReadStream(f).pipe(r);
+});
+await new Promise(res => server.listen(0, '127.0.0.1', res));
+const origin = 'http://127.0.0.1:' + server.address().port;
+const browser = await chromium.launch({ executablePath: process.env.COLA_CHROMIUM || undefined, headless: true, args: ['--no-sandbox'] });
+const ctx = await browser.newContext({ ...devices['iPhone 13'], serviceWorkers: 'block' });
+await ctx.route('**/*', r => r.request().url().startsWith(origin) ? r.continue() : r.abort());
+await ctx.addInitScript(() => { localStorage.setItem('ds_token', 't'); localStorage.setItem('ds_user', 'tester'); localStorage.setItem('ds_notice_ver', 'V2.0'); });
+const page = await ctx.newPage();
+const errors = []; page.on('pageerror', e => errors.push(e.message));
+await page.goto(origin + '/'); await page.waitForTimeout(3500);
+const cdp = await ctx.newCDPSession(page);
+const tap = async (x, y) => { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await page.waitForTimeout(30); await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); };
+const center = async sel => { const b = await page.locator(sel).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+await page.evaluate(() => {
+  window.__ts = []; window.__clicks = {};
+  document.addEventListener('touchstart', e => window.__ts.push(e.defaultPrevented), { capture: true });
+  document.addEventListener('click', e => { const el = e.target.closest('button, .switch, #input'); if (el) window.__clicks[el.id || el.className] = (window.__clicks[el.id || el.className] || 0) + 1; }, true);
+});
+
+assert.match(await page.evaluate(() => document.querySelector('meta[name=viewport]').content), /maximum-scale=1\.0, user-scalable=no/);
+
+// 1. pinch and gesture events do not zoom
+await cdp.send('Input.synthesizePinchGesture', { x: 195, y: 400, scaleFactor: 2.5, relativeSpeed: 300 }); await page.waitForTimeout(400);
+assert.equal(await page.evaluate(() => window.visualViewport.scale), 1);
+assert.deepEqual(await page.evaluate(() => ['gesturestart', 'gesturechange', 'gestureend'].map(n => { const e = new Event(n, { cancelable: true, bubbles: true }); document.body.dispatchEvent(e); return e.defaultPrevented; })), [true, true, true]);
+
+// 2. a fast second tap on empty (non-interactive) area is intercepted
+const chat = await center('#chat');
+await tap(chat.x, chat.y - 100); await page.waitForTimeout(100); await tap(chat.x, chat.y - 100);
+assert.deepEqual(await page.evaluate(() => window.__ts.splice(0)), [false, true]);
+
+// 3. fast double tap on buttons / switches / inputs: nothing is swallowed
+for (const sel of ['#newBtn', '#sendBtn', '#imgBtn', '#webSwitch', '#input']) {
+  await page.evaluate(() => { window.__ts.length = 0; window.__clicks = {}; });
+  const p = await center(sel);
+  await tap(p.x, p.y); await page.waitForTimeout(90); await tap(p.x, p.y); await page.waitForTimeout(150);
+  const prevented = await page.evaluate(() => window.__ts.splice(0));
+  assert.deepEqual(prevented, [false, false], sel + ' second touchstart must not be prevented');
+  const clicks = await page.evaluate(() => Object.values(window.__clicks).reduce((a, b) => a + b, 0));
+  assert.equal(clicks, 2, sel + ' both quick taps must produce a click (got ' + clicks + ')');
+  await page.evaluate(() => { const w = document.getElementById('noticeWrap'); if (w) w.classList.remove('show'); });
+}
+
+// 4. input focus + typing, scrolling, pet triple-tap and drag
+await page.click('#input'); await page.keyboard.type('hello'); assert.equal(await page.inputValue('#input'), 'hello');
+await page.evaluate(() => { const c = document.getElementById('chat'); for (let i = 0; i < 40; i++) { const d = document.createElement('div'); d.className = 'msg ai'; d.textContent = 'line ' + i; c.appendChild(d); } });
+await cdp.send('Input.synthesizeScrollGesture', { x: 195, y: 300, yDistance: -300, speed: 800 }); await page.waitForTimeout(400);
+assert.ok(await page.evaluate(() => document.getElementById('chat').scrollTop) > 100);
+const pet = await page.locator('#dsh-closure-pet').boundingBox();
+const px = pet.x + pet.width * 0.5, py = pet.y + pet.height * 0.55;
+for (let i = 0; i < 3; i++) { await tap(px, py); await page.waitForTimeout(110); }
+await page.waitForTimeout(700);
+assert.equal(await page.evaluate(() => document.body.classList.contains('cl-pet-feedback-open')), true);
+assert.deepEqual(errors, []);
+await browser.close(); server.close();
+console.log('PASS mobile emulation: pinch/gesture blocked, empty-area double tap guarded, fast taps on buttons/switch/input all fire, input/scroll/pet triple-tap work.');

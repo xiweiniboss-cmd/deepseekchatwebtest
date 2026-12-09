@@ -9,7 +9,7 @@ const section = (a,b) => html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(
 function fixture(){
   const requests = [];
   const rendered = [];
-  const timers = new Map();
+  const timers = new Map(), timerMs = new Map();
   let timerId = 0;
   const state = {
     crypto:globalThis.crypto,
@@ -22,18 +22,26 @@ function fixture(){
     renderMessages(){rendered.push(state.messages);},
     $(){return {classList:{contains(){return false;}}};},
     fbToast(){},
-    setTimeout(fn){timers.set(++timerId,fn);return timerId;},
-    clearTimeout(id){timers.delete(id);},
+    setTimeout(fn,ms){timers.set(++timerId,fn);timerMs.set(timerId,ms);return timerId;},
+    clearTimeout(id){timers.delete(id);timerMs.delete(id);},
+    AbortController,
     fetch(url,opts){
-      return new Promise(resolve=>requests.push({
-        url, token:opts.headers.Authorization, payload:JSON.parse(opts.body),
-        complete(body, status=200){resolve({status,ok:status<400,json:async()=>body});}
-      }));
+      return new Promise((resolve,reject)=>{
+        const request={
+          url, token:opts.headers.Authorization, payload:JSON.parse(opts.body), signal:opts.signal,
+          complete(body, status=200){resolve({status,ok:status<400,json:async()=>body});}
+        };
+        requests.push(request);
+        if(opts.signal) opts.signal.addEventListener('abort',()=>{const e=new Error('aborted');e.name='AbortError';reject(e);});
+      });
     },
   };
   vm.createContext(state);
   vm.runInContext(section('var convListCache = []','function renderHistList(){'),state);
-  return {state,requests,timers,rendered};
+  // 排除 20 秒请求超时定时器，只看重试定时器
+  const retryTimers=()=>[...timers].filter(([id])=>timerMs.get(id)!==20000);
+  const timeoutTimers=()=>[...timers].filter(([id])=>timerMs.get(id)===20000);
+  return {state,requests,timers,rendered,retryTimers,timeoutTimers};
 }
 const item = value=>({role:'user',content:value,t:1});
 test('navigation flushes the old conversation with its own id, snapshot and bearer token',async()=>{
@@ -103,7 +111,7 @@ test('many saves of one conversation queued behind another collapse to one reque
   assert.equal(requests.length,2);
 });
 test('a failed save retries on its own timer without blocking other conversations',async()=>{
-  const {state:s,requests,timers}=fixture();
+  const {state:s,requests,timers,retryTimers}=fixture();
   const a=s.activeConv, b=s.makeConversation();
   a.messages.push(item('A')); s.saveHistory(a,true);
   b.messages.push(item('B')); s.saveHistory(b,true);
@@ -111,15 +119,15 @@ test('a failed save retries on its own timer without blocking other conversation
   requests[0].complete({ok:false,error:'busy'},503);
   await later();
   assert.deepEqual(requests.map(r=>r.payload.id),[a.id,b.id]);
-  assert.equal(timers.size,1);
+  assert.equal(retryTimers().length,1);
   requests[1].complete({ok:true,id:b.id,title:'B'});
   await later();
-  const retry=[...timers.values()][0]; timers.clear(); retry();
+  const [retryId,retry]=retryTimers()[0]; timers.delete(retryId); retry();
   await later();
   assert.deepEqual(requests.map(r=>r.payload.id),[a.id,b.id,a.id]);
 });
 test('server says the conversation was deleted: no retry, conversation stays deleted',async()=>{
-  const {state:s,requests,timers}=fixture();
+  const {state:s,requests,retryTimers}=fixture();
   const a=s.activeConv;
   a.messages.push(item('A')); s.saveHistory(a,true);
   await later();
@@ -127,9 +135,33 @@ test('server says the conversation was deleted: no retry, conversation stays del
   await later();
   assert.equal(a.deleted,true);
   assert.equal(a.pending,null);
-  assert.equal(timers.size,0);
+  assert.equal(retryTimers().length,0);
   s.saveHistory(a,true);
   assert.equal(requests.length,1);
+});
+test('a hung save request is aborted after 20 s, counted as a failure with the normal retry, and the queue moves on',async()=>{
+  const {state:s,requests,timers,retryTimers,timeoutTimers}=fixture();
+  const a=s.activeConv, b=s.makeConversation();
+  a.messages.push(item('A')); s.saveHistory(a,true);
+  b.messages.push(item('B')); s.saveHistory(b,true);
+  await later();
+  assert.equal(requests.length,1,'B is queued behind the hung A');
+  assert.equal(timeoutTimers().length,1);
+  const [timeoutId,fire]=timeoutTimers()[0];
+  fire();                                              // 20 秒到：中止 A
+  await later();
+  assert.equal(requests[0].signal.aborted,true);
+  assert.deepEqual(requests.map(r=>r.payload.id),[a.id,b.id],'queue unblocked: B is sent');
+  assert.equal(retryTimers().length,1,'A goes through the existing retry path');
+  assert.equal(a.pending.payload.messages[0].content,'A','A keeps its latest snapshot for the retry');
+  requests[1].complete({ok:true,id:b.id,title:'B'});
+  await later();
+  const [rid,retry]=retryTimers()[0]; timers.delete(rid); retry();
+  await later();
+  assert.deepEqual(requests.map(r=>r.payload.id),[a.id,b.id,a.id]);
+  requests[2].complete({ok:true,id:a.id,title:'A'});
+  await later();
+  assert.equal(timeoutTimers().length,0,'timeout timers are cleared when requests finish');
 });
 test('cloud history snapshot keeps newest 60 and copies receipt but does not upload image bytes',()=>{
   const {state:s}=fixture();
