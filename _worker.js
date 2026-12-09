@@ -1044,12 +1044,15 @@ async function handleChatLoad(request, env) {
         db.prepare('DELETE FROM chat_load WHERE expires_at <= ?').bind(now),
         db.prepare(`SELECT
           COUNT(CASE WHEN kind = 'online' THEN 1 END) AS online,
-          COUNT(DISTINCT CASE WHEN kind = 'task' THEN username END) AS working
+          COUNT(DISTINCT CASE WHEN kind = 'task' THEN username END) AS working,
+          COUNT(CASE WHEN kind = 'task' THEN 1 END) AS activeTasks
           FROM chat_load WHERE expires_at > ?`).bind(now),
         db.prepare('SELECT total, sampled_at FROM chat_account_count WHERE id = 1'),
       ]);
+      // D1 往返用时，包含等待数据库返回的时间，排除浏览器网络和 KV 注册人数刷新。
+      const statsMs = Math.max(0, Date.now() - now);
       const registered = await registeredChatUsers(db, env.FEEDBACK_KV, accounts.results[0], now);
-      response = json({ ok: true, registered, ...counts.results[0] });
+      response = json({ ok: true, registered, ...counts.results[0], statsMs });
     }
   } catch (e) {
     // 统计存储故障时返回不可用，避免把失败显示成 0 人。
