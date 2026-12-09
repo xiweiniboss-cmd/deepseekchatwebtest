@@ -150,11 +150,12 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 #inputBar{ position:relative; z-index:61; }
 .ds-chip{ height:34px; display:inline-flex; align-items:center; gap:6px; padding:0 12px; border-radius:999px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.09); color:var(--muted); font-size:13px; font-family:inherit; white-space:nowrap; cursor:pointer; transition:background .15s, border-color .15s, color .15s; }
 .ds-chip:hover{ background:rgba(255,255,255,.09); }
-#siteLoad{ --load-focus:var(--cl-cyan, #8fa2ff); --pressure-color:var(--muted); margin-inline-start:auto; }
+#siteLoad{ --load-focus:var(--cl-cyan, #8fa2ff); --pressure-color:var(--muted); }
+#effortWrap, #siteLoad:not([hidden]){ display:flex; }
 #siteLoad[data-level="low"]{ --pressure-color:var(--load-focus); }
 #siteLoad[data-level="medium"]{ --pressure-color:#ffd080; }
 #siteLoad[data-level="high"]{ --pressure-color:#ff8ba0; }
-#siteLoadToggle{ min-width:44px; height:44px; gap:8px; padding-inline:12px; color:var(--text); }
+#siteLoadToggle{ min-width:44px; color:var(--text); }
 #siteLoadToggle svg{ flex:none; color:var(--pressure-color); }
 #siteLoadToggleLevel{ color:var(--pressure-color); font-weight:600; }
 #siteLoadToggle[aria-expanded="true"], #siteLoadToggle:active{ background:var(--user); }
@@ -183,8 +184,6 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 /* 查看负载时把桌宠放到输入区下层，以免遮住数字。 */
 body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-sticker{ z-index:60 !important; }
 @keyframes site-load-open{ from{ transform:translateY(4px); opacity:0; } to{ transform:none; opacity:1; } }
-@media (max-width:420px){ #siteLoadToggle{ padding-inline:8px; justify-content:center; } #siteLoadToggle svg{ display:none; } }
-@media (max-width:375px){ #toolRow #webBox{ gap:4px; padding-inline-start:6px; } }
 @media (prefers-reduced-motion:reduce){ #siteLoadPanel:not([hidden]){ animation:none; } #siteLoadToggle{ transition:none; } }
 #effortWrap{ flex:none; }
 #effortBtn svg{ flex:none; }
@@ -200,6 +199,14 @@ body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-stick
 #webBox .switch{ width:38px; height:22px; }
 #webBox .switch .knob{ top:3px; left:3px; width:16px; height:16px; }
 #webBox .switch.on .knob{ left:19px; }
+@media (max-width:440px){
+  #toolRow{ gap:6px; }
+  #toolRow .ds-chip, #webBox{ gap:4px; padding-inline:5px; }
+  #webBox .switch{ width:28px; }
+  #webBox .switch.on .knob{ left:9px; }
+  #siteLoadToggle svg{ display:none; }
+}
+@media (max-width:360px){ #effortBtn .ds-chev{ display:none; } }
 /* 弹出卡片：从按钮左下角缩放展开 */
 #thinkBox{ position:absolute; left:0; bottom:calc(100% + 10px); z-index:55; width:min(360px, calc(100vw - 24px)); box-sizing:border-box; flex:none; padding:14px 16px 12px; border-radius:16px; background:rgba(28,28,36,.97); border:1px solid rgba(255,255,255,.10); box-shadow:0 18px 48px rgba(0,0,0,.55), 0 2px 8px rgba(0,0,0,.35); -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px); transform-origin:0 100%; opacity:0; visibility:hidden; transform:translateY(6px) scale(.9); transition:opacity .16s ease, transform .2s cubic-bezier(.2,.9,.3,1.15), visibility 0s linear .2s; }
 #thinkBox.open{ opacity:1; visibility:visible; transform:none; transition:opacity .16s ease, transform .22s cubic-bezier(.2,.9,.3,1.15), visibility 0s; }
