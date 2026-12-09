@@ -167,3 +167,36 @@ test('union count beyond 50 with a summary under 51 is pruned by the periodic re
     assert.equal(kv.vals.has('conv_' + a.user + '_conv00003'), true);
   } finally { Date.now = realNow; }
 });
+
+test('marker read failure never lets pruning delete metadata-only conversations (list recovery and save)', async () => {
+  const kv = makeKV(), a = api(kv);
+  const realNow = Date.now; let clock = realNow(); Date.now = () => ++clock;
+  try {
+    // 53 个只在 metadata 里的对话（汇总里没有），外加汇总里的 1 个
+    for (let i = 0; i < 53; i++) { const id = 'conv' + String(i).padStart(5, '0'); kv.vals.set('conv_' + a.user + '_' + id, '[]'); kv.meta.set('conv_' + a.user + '_' + id, {cv:1, title:'t' + i, t: 100 + i}); }
+    kv.vals.set('convs_' + a.user, JSON.stringify([{id:'convsum01', title:'s', t: 500}]));
+    kv.vals.set('conv_' + a.user + '_convsum01', '[]');
+    const convKeys = () => [...kv.vals.keys()].filter(k => k.startsWith('conv_' + a.user + '_')).length;
+    assert.equal(convKeys(), 54);
+    kv.hooks.failMarkers = true;
+    const listed = await a.list();                       // 首次打开列表 -> 找回，标记读失败
+    assert.ok(listed.every(c => c.id === 'convsum01'));
+    assert.equal(convKeys(), 54, 'list recovery must not delete anything when markers are unreadable');
+    // 保存路径：让汇总超过 50 个，触发并集清理
+    const big = []; for (let i = 0; i < 51; i++) big.push({id:'conv' + String(i).padStart(5, '0'), title:'t', t: 100 + i});
+    kv.vals.set('convs_' + a.user, JSON.stringify(big));
+    kv.hooks.failMarkers = false;
+    // 保存前后自己的删除标记检查用单个 get，要放行；只让批量（以及对其它对话的逐个）标记读失败
+    kv.hooks.failMarkers = false;
+    const origGet = kv.get.bind(kv);
+    const own = 'convdel_' + a.user + '_convnew001';
+    kv.get = async (k, t) => {
+      const ks = Array.isArray(k) ? k : [k];
+      if (ks.some(x => x.startsWith('convdel_') && x !== own)) throw new Error('down');
+      return origGet(k, t);
+    };
+    const res = await a.save('convnew001', 'new');
+    assert.equal(res.status, 200);
+    assert.equal(convKeys(), 55, 'save-triggered prune must not delete anything when markers are unreadable');
+  } finally { Date.now = realNow; }
+});

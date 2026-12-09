@@ -510,6 +510,8 @@ async function readKeysStrict(kv, keys){
 const convDelKey = (username, id) => 'convdel_' + username + '_' + id;
 // 保留最新的 50 个对话，删掉其余的键（以汇总列表 + metadata 的并集为准）
 async function pruneUserConvs(kv, username, all, extraKeep){
+  // 标记读失败时一律不删任何对话键：宁可不清理，也不能误删还在的对话。
+  if (all.markersOk === false) return all.entries.slice(0, 50);
   if (all.keyIds.length <= 50) return all.entries.slice(0, 50);
   const keep = new Set(all.entries.slice(0, 50).map(function(c){ return c.id; }));
   if (extraKeep) keep.add(extraKeep);
@@ -547,7 +549,9 @@ async function collectUserConvs(kv, username, summary){
     for (const c of extras) if (!markers.get(convDelKey(username, c.id))) byId.set(c.id, c);
   }
   const entries = Array.from(byId.values()).sort(function(a, b){ return (b.t || 0) - (a.t || 0); });
-  return { entries, keyIds };
+  // markersOk=false：删除标记没读全。这时 entries 里缺少仅存于 metadata 的对话，但它们的键仍在 keyIds 里，
+  // 所以不能拿 entries 当“该保留的”去清理，调用方必须跳过清理。
+  return { entries, keyIds, markersOk: markers !== null };
 }
 async function handleConvsList(request, env){
   const username = await getUserByToken(request, env);
