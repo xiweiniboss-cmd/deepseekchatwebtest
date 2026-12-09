@@ -996,7 +996,9 @@ const CHAT_TASK_LEASE_MS = 120000;
 const CHAT_ACCOUNT_CACHE_MS = 5 * 60 * 1000;
 const chatLoadReady = new WeakSet();
 
-async function chatLoadDb(db) {
+const pressureDailyReady = new WeakSet();
+
+async function chatLoadDb(db, withHistory = false) {
   if (!chatLoadReady.has(db)) {
     await db.batch([
       db.prepare(`CREATE TABLE IF NOT EXISTS chat_load (
@@ -1009,6 +1011,15 @@ async function chatLoadDb(db) {
       )`),
     ]);
     chatLoadReady.add(db);
+  }
+  // 独立初始化，历史表故障不阻塞在线统计或任务续租。
+  if (withHistory && !pressureDailyReady.has(db)) {
+    await db.prepare(`CREATE TABLE IF NOT EXISTS chat_pressure_daily (
+      day TEXT PRIMARY KEY, samples INTEGER NOT NULL, score_sum INTEGER NOT NULL,
+      low_n INTEGER NOT NULL, mid_n INTEGER NOT NULL, high_n INTEGER NOT NULL,
+      last_minute INTEGER NOT NULL
+    )`).run();
+    pressureDailyReady.add(db);
   }
   return db;
 }
@@ -1028,7 +1039,64 @@ async function registeredChatUsers(db, kv, snapshot, now) {
   return total;
 }
 
-async function handleChatLoad(request, env) {
+function pressureDay(timestamp, offset = 0) {
+  return new Date(timestamp + 8 * 3600000 + offset * 86400000).toISOString().slice(0, 10);
+}
+
+function pressureLevel(score) {
+  return score >= 80 ? 'high' : score >= 50 ? 'medium' : 'low';
+}
+
+async function recordPressureSample(binding, now, activeTasks, statsMs) {
+  if (!Number.isInteger(activeTasks) || activeTasks < 0 || !Number.isFinite(statsMs) || statsMs < 0) return;
+  // 与前端 assessSitePressure 保持一致，任一信号达到阈值就升档。
+  const taskScore = 100 * activeTasks / 20;
+  const statsScore = 100 * statsMs / 1000;
+  const score = Math.min(100, Math.floor(Math.max(taskScore, statsScore)));
+  const level = pressureLevel(score);
+  const db = await chatLoadDb(binding, true);
+  await db.batch([
+    db.prepare(`INSERT INTO chat_pressure_daily (day, samples, score_sum, low_n, mid_n, high_n, last_minute)
+      VALUES (?, 1, ?, ?, ?, ?, ?)
+      ON CONFLICT(day) DO UPDATE SET
+        samples = samples + 1, score_sum = score_sum + excluded.score_sum,
+        low_n = low_n + excluded.low_n, mid_n = mid_n + excluded.mid_n,
+        high_n = high_n + excluded.high_n, last_minute = excluded.last_minute
+      WHERE excluded.last_minute > chat_pressure_daily.last_minute`)
+      .bind(pressureDay(now), score, Number(level === 'low'), Number(level === 'medium'),
+        Number(level === 'high'), Math.floor(now / 60000)),
+    db.prepare('DELETE FROM chat_pressure_daily WHERE day < ?').bind(pressureDay(now, -30)),
+  ]);
+}
+
+async function handlePressureHistory(request, env) {
+  let response;
+  try {
+    if (!await getUserByToken(request, env)) {
+      response = json({ ok: false, error: '请先登录' }, 401);
+    } else {
+      const db = await chatLoadDb(env.DB, true);
+      const now = Date.now();
+      const { results } = await db.prepare(`SELECT day, samples, score_sum FROM chat_pressure_daily
+        WHERE day BETWEEN ? AND ?`).bind(pressureDay(now, -29), pressureDay(now)).all();
+      const byDay = new Map(results.map(row => [row.day, row]));
+      const days = Array.from({ length: 30 }, (_, i) => {
+        const day = pressureDay(now, i - 29);
+        const row = byDay.get(day);
+        if (!row || !row.samples) return { day, samples: 0, average: null, level: 'no-data' };
+        const average = Math.floor(row.score_sum / row.samples);
+        return { day, samples: row.samples, average, level: pressureLevel(average) };
+      });
+      response = json({ ok: true, days });
+    }
+  } catch {
+    response = json({ ok: false, error: '历史统计暂不可用' }, 503);
+  }
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
+}
+
+async function handleChatLoad(request, env, ctx) {
   let response;
   try {
     const username = await getUserByToken(request, env);
@@ -1053,6 +1121,8 @@ async function handleChatLoad(request, env) {
       const statsMs = Math.max(0, Date.now() - now);
       const registered = await registeredChatUsers(db, env.FEEDBACK_KV, accounts.results[0], now);
       response = json({ ok: true, registered, ...counts.results[0], statsMs });
+      ctx?.waitUntil(recordPressureSample(db, now, counts.results[0].activeTasks, statsMs)
+        .catch(() => console.warn('压力采样写入失败')));
     }
   } catch (e) {
     // 统计存储故障时返回不可用，避免把失败显示成 0 人。
@@ -3289,7 +3359,8 @@ async function routeRequest(request, env, ctx) {
       if (feedback) return feedback;
     }
     if (url.pathname === '/api/chat' && request.method === 'POST') return handleChat(request, env, ctx);
-    if (url.pathname === '/api/chat-load' && request.method === 'POST') return handleChatLoad(request, env);
+    if (url.pathname === '/api/chat-load' && request.method === 'POST') return handleChatLoad(request, env, ctx);
+    if (url.pathname === '/api/chat-load/history' && request.method === 'GET') return handlePressureHistory(request, env);
     if (url.pathname === '/api/auth' && request.method === 'POST') return handleAuth(request, env);
     if (url.pathname === '/api/convs' && request.method === 'GET') return handleConvsList(request, env);
     if (url.pathname === '/api/conv' && request.method === 'GET') return handleConvGet(request, env);

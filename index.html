@@ -178,6 +178,16 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 .site-load-metrics > div{ display:flex; align-items:baseline; justify-content:space-between; gap:4px; white-space:nowrap; }
 .site-load-metrics dt{ color:var(--muted); font-size:12px; }
 .site-load-metrics dd{ margin:0; color:var(--text); font-size:15px; font-weight:650; font-variant-numeric:tabular-nums; }
+.pressure-history{ position:relative; margin-top:12px; padding-top:10px; border-top:1px solid var(--user); color:var(--muted); font-size:12px; }
+.pressure-history h3{ margin:0; font:inherit; }
+#pressureDays{ display:grid; grid-template-columns:repeat(30,minmax(0,1fr)); gap:2px; margin-top:8px; }
+#pressureDays button{ appearance:none; min-width:0; height:22px; padding:0; border:1px solid #555563; border-radius:0; background:#292934; cursor:pointer; }
+#pressureDays [data-level="low"]{ background:var(--load-focus); border-color:transparent; }
+#pressureDays [data-level="medium"]{ background:#ffd080; border-color:transparent; }
+#pressureDays [data-level="high"]{ background:#ff8ba0; border-color:transparent; }
+#pressureDays button:is(:focus-visible,:hover){ outline:1px solid var(--text); outline-offset:0; }
+.pressure-history-axis{ display:flex; justify-content:space-between; margin-top:4px; font-size:11px; }
+#pressureHistoryHint{ position:absolute; inset-inline-end:0; top:10px; color:var(--text); }
 /* 查看负载时把桌宠放到输入区下层，以免遮住数字。 */
 body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-sticker{ z-index:60 !important; }
 @keyframes site-load-open{ from{ transform:translateY(4px); opacity:0; } to{ transform:none; opacity:1; } }
@@ -375,6 +385,12 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
           <div title="正在搜索或生成回复的任务数，同一账号的多个任务分别计数"><dt>并发任务</dt><dd id="loadActiveTasks">—</dd></div>
           <div title="最近 90 秒上报过心跳的账号"><dt>在线用户</dt><dd id="loadOnline">—</dd></div>
         </dl>
+        <section class="pressure-history" aria-labelledby="pressureHistoryTitle">
+          <h3 id="pressureHistoryTitle">近 30 天运行情况</h3>
+          <span id="pressureHistoryHint" role="status"></span>
+          <div id="pressureDays"></div>
+          <div class="pressure-history-axis"><span>30 天前</span><span>今天</span></div>
+        </section>
       </section>
     </div>
   </div>
@@ -1466,6 +1482,11 @@ function setSiteLoadOpen(open){
   siteLoadPanel.hidden = !open;
   siteLoadToggle.setAttribute('aria-expanded', String(open));
   document.body.classList.toggle('site-load-open', open);
+  if (open) refreshPressureHistory();
+  else {
+    if (pressureHistoryRequest) pressureHistoryRequest.abort();
+    $('pressureHistoryHint').textContent = '';
+  }
 }
 siteLoadToggle.addEventListener('click', function(){
   if ($('thinkBox').classList.contains('open')) setEffortCard(false);
@@ -1482,6 +1503,58 @@ document.addEventListener('keydown', function(event){
   setSiteLoadOpen(false);
   siteLoadToggle.focus();
 });
+var pressureHistoryRequest = null;
+var pressureDays = $('pressureDays');
+function showPressureDay(event){
+  if (event.target.matches('button')) $('pressureHistoryHint').textContent = event.target.getAttribute('aria-label');
+}
+pressureDays.addEventListener('pointerover', showPressureDay);
+pressureDays.addEventListener('focusin', showPressureDay);
+pressureDays.addEventListener('click', showPressureDay);
+function clearPressureHint(){
+  if (pressureDays.childElementCount) $('pressureHistoryHint').textContent = '';
+}
+pressureDays.addEventListener('pointerleave', clearPressureHint);
+pressureDays.addEventListener('focusout', clearPressureHint);
+
+async function refreshPressureHistory(){
+  if (pressureHistoryRequest) pressureHistoryRequest.abort();
+  var request = new AbortController();
+  pressureHistoryRequest = request;
+  var timeout = setTimeout(function(){ request.abort(); }, 8000);
+  var hint = $('pressureHistoryHint');
+  if (!pressureDays.childElementCount) hint.textContent = '加载中…';
+  try {
+    var response = await fetch('/api/chat-load/history', { headers:authHeaders(), signal:request.signal });
+    if (!response.ok) throw new Error();
+    var data = await response.json();
+    if (!data.ok || !Array.isArray(data.days) || data.days.length !== 30) throw new Error();
+    if (pressureHistoryRequest !== request || siteLoadPanel.hidden) return;
+    var labels = { low:'低', medium:'中', high:'高', 'no-data':'无数据' };
+    hint.textContent = '';
+    data.days.forEach(function(day, index){
+      var bar = pressureDays.children[index];
+      if (!bar) {
+        bar = document.createElement('button');
+        bar.type = 'button';
+        pressureDays.appendChild(bar);
+      }
+      var date = day.day.split('-');
+      var label = Number(date[1]) + '月' + Number(date[2]) + '日 · ' + labels[day.level];
+      bar.dataset.level = day.level;
+      bar.setAttribute('aria-label', label);
+      if (bar.matches(':hover, :focus')) hint.textContent = label;
+    });
+  } catch {
+    if (pressureHistoryRequest === request && !siteLoadPanel.hidden) {
+      pressureDays.replaceChildren();
+      hint.textContent = '历史暂不可用';
+    }
+  } finally {
+    clearTimeout(timeout);
+    if (pressureHistoryRequest === request) pressureHistoryRequest = null;
+  }
+}
 function renderSiteLoad(data, status){
   var reading = data && assessSitePressure(data.activeTasks, data.statsMs);
   $('siteLoad').dataset.level = reading ? reading.level : 'unavailable';
@@ -1493,6 +1566,7 @@ function renderSiteLoad(data, status){
   $('sitePressureScale').style.setProperty('--pressure-fill', (reading ? reading.score : 0) + '%');
   $('loadActiveTasks').textContent = reading ? data.activeTasks.toLocaleString() : '—';
   $('loadOnline').textContent = data ? data.online.toLocaleString() : '—';
+  if (data && !siteLoadPanel.hidden) refreshPressureHistory();
   if ($('siteLoadStatus').textContent !== status) $('siteLoadStatus').textContent = status;
 }
 async function pollSiteLoad(){
