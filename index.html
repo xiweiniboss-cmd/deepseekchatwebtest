@@ -2,7 +2,7 @@
 <html class="cl-on-cola" lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>可乐站·DeepSeek</title>
 <style>
 :root{ --acc:#4D6BFE; --bg:#0f0f13; --card:#1a1a21; --text:#f1f1f3; --muted:#9a9aa3; --user:#2a2a34; }
@@ -311,6 +311,32 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
 <link rel="stylesheet" href="/pet-feedback.css?v=20261209-audit">
 </head>
 <body>
+<script>
+/* Safari 常忽略禁止缩放：双击放大改拦同一位置的第二次触摸（不同按钮连点不受影响）；双指放大拦 gesture 事件 */
+(function(){
+  var lastT = 0, lastX = 0, lastY = 0;
+  var TAP_SAFE = 'input, textarea, select, button, a, label, summary, [role="button"], [onclick], [contenteditable="true"], ' +
+    '.switch, .hist-item, [data-cf-act], .act-btn, .think, #effortRail, #siteLoadToggle, [id^="dsh-closure-pet"], #clPetWrap, #clChatWrap';
+  document.addEventListener('touchstart', function(e){
+    if (e.touches && e.touches.length > 1) return;
+    var t = e.touches && e.touches[0];
+    if (!t) return;
+    var now = Date.now();
+    var x = t.clientX, y = t.clientY;
+    var close = (now - lastT) <= 350 && Math.hypot(x - lastX, y - lastY) < 28;
+    lastT = now; lastX = x; lastY = y;
+    if (!close) return;
+    var el = e.target;
+    // 可点的控件（按钮、链接、表单控件、带点击处理的元素、桌宠）不拦：它们的快速连点要都生效，
+    // 页面已设 touch-action: manipulation，这些地方本来就不会双击放大。只拦非交互区域。
+    if (el && el.closest && el.closest(TAP_SAFE)) return;
+    e.preventDefault();
+  }, { passive: false, capture: true });
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach(function(name){
+    document.addEventListener(name, function(e){ e.preventDefault(); }, { passive: false });
+  });
+})();
+</script>
 <header>
   <div class="hrow">
     <span class="dot"></span>
@@ -1893,18 +1919,25 @@ function historySnapshot(conv) {
     return copy;
   })};
 }
-function flushConversation(conv){
-  clearTimeout(conv.timer);
-  conv.timer = null;
-  if (conv.deleted || !conv.pending || conv.flight) return conv.flight;
+// 所有对话保存共用一条队列：同一时刻只有一个 /api/conv 请求在途（避免服务端对话列表被并发写互相覆盖）。
+// 同一对话在排队期间的重复保存会合并成最新快照；失败重试走各自的定时器，不阻塞别的对话。
+var convSaveQueue = Promise.resolve();
+var CONV_SAVE_TIMEOUT_MS = 20000;
+function runConversationSave(conv){
+  if (conv.deleted || !conv.pending) return Promise.resolve(null);
   var item = conv.pending;
   conv.pending = null;
-  conv.flight = fetch('/api/conv',{method:'POST',headers:item.headers,body:JSON.stringify(item.payload)})
+  // 一个卡住的请求不能堵住整条队列：20 秒没返回就中止，按失败走下面的重试路径
+  var abort = new AbortController();
+  var timeout = setTimeout(function(){ abort.abort(); }, CONV_SAVE_TIMEOUT_MS);
+  return fetch('/api/conv',{method:'POST',headers:item.headers,body:JSON.stringify(item.payload),signal:abort.signal})
     .then(async function(r){
       var j = await r.json();
       if (!r.ok || !j.ok || j.id !== conv.id) {
         var e = new Error(j.error || '云端保存暂时失败');
-        e.retry = r.status >= 500; throw e;
+        e.retry = r.status >= 500;
+        if (j && j.deleted) { e.retry = false; e.gone = true; }
+        throw e;
       }
       conv.retries = 0; conv.publishedAt = Date.now();
       if (item.token !== authToken || conv.deleted) return;
@@ -1913,17 +1946,34 @@ function flushConversation(conv){
       if ($('histWrap').classList.contains('show')) renderHistList();
     }).catch(function(e){
       if (conv.deleted || authToken !== item.token) return;
+      if (e.gone) {
+        // 服务端记录这个对话已被删除（例如另一个标签页删的）：不再重试，也不再恢复它
+        conv.deleted = true; conv.pending = null;
+        convListCache = convListCache.filter(function(x){return x.id !== conv.id;});
+        if ($('histWrap').classList.contains('show')) renderHistList();
+        fbToast('这个对话已被删除，未再保存');
+        return;
+      }
       if (!conv.pending) {
         conv.pending = item;
-        if (e.retry !== false && (e.retry || e instanceof TypeError) && conv.retries++ < 2) {
+        if (e.retry !== false && (e.retry || e instanceof TypeError || e.name === 'AbortError') && conv.retries++ < 2) {
           conv.timer = setTimeout(function(){ flushConversation(conv); }, 1500 * conv.retries);
         } else { fbToast(e.message || '云端保存暂时失败'); }
       }
-    }).finally(function(){
-      conv.flight = null;
-      if (conv.pending && conv.pending !== item && !conv.timer) flushConversation(conv);
+    }).then(function(){ clearTimeout(timeout); return item; });
+}
+function flushConversation(conv){
+  clearTimeout(conv.timer);
+  conv.timer = null;
+  if (conv.deleted || !conv.pending || conv.flight) return conv.flight;
+  var flight = convSaveQueue = convSaveQueue.then(function(){ return runConversationSave(conv); })
+    .catch(function(){ return null; })
+    .then(function(item){
+      if (conv.flight === flight) conv.flight = null;
+      if (item && conv.pending && conv.pending !== item && !conv.timer) flushConversation(conv);
     });
-  return conv.flight;
+  conv.flight = flight;
+  return flight;
 }
 function saveHistory(conv, immediate){
   conv = conv || activeConv;
