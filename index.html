@@ -167,20 +167,17 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 .site-load-heading{ display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px 8px; }
 #siteLoadTitle{ margin:0; font-size:16px; font-weight:600; }
 #siteLoadStatus{ color:var(--muted); font-size:13px; }
-.site-pressure{ margin-top:12px; padding:12px; background:var(--bg); border:1px solid var(--cl-px-line, var(--user)); border-radius:6px; }
-.site-pressure-reading{ display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
-.site-pressure-score{ color:var(--muted); font-size:13px; white-space:nowrap; }
-#sitePressureScore{ color:var(--text); font:600 36px/1 var(--cl-font-mono, monospace); }
-#sitePressureLevel{ padding:4px 8px; border:1px solid currentColor; border-radius:4px; color:var(--pressure-color); font-size:13px; font-weight:600; }
-#sitePressureScale{ --pressure-fill:0%; position:relative; height:8px; margin-top:10px; border-radius:2px; overflow:hidden; background:var(--user); }
+.site-pressure-reading{ display:flex; align-items:baseline; gap:10px; margin-top:16px; white-space:nowrap; }
+#sitePressureLevel{ display:inline-flex; align-items:center; gap:9px; color:var(--pressure-color); font-size:28px; font-weight:600; line-height:1.2; }
+#sitePressureLevel::before{ content:''; width:8px; height:8px; border-radius:50%; background:currentColor; }
+.site-pressure-score{ color:var(--muted); font:13px/1.2 var(--cl-font-mono, monospace); }
+#sitePressureScale{ --pressure-fill:0%; height:6px; margin-top:12px; border-radius:1px; overflow:hidden; background:var(--user); }
 #sitePressureScale::before{ content:''; display:block; width:var(--pressure-fill); height:100%; background:var(--pressure-color); }
-#sitePressureScale::after{ content:''; position:absolute; inset:0; background:linear-gradient(90deg, transparent 50%, var(--bg) 50% calc(50% + 2px), transparent calc(50% + 2px) 80%, var(--bg) 80% calc(80% + 2px), transparent calc(80% + 2px)); }
 .site-pressure-labels{ display:grid; grid-template-columns:5fr 3fr 2fr; margin-top:5px; color:var(--muted); font-size:11px; text-align:center; }
-.site-load-metrics{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:12px 0 0; }
-.site-pressure-metrics{ grid-template-columns:repeat(2,minmax(0,1fr)); padding-top:10px; border-top:1px solid var(--user); }
-.site-load-metrics > div + div{ border-inline-start:1px solid var(--user); padding-inline-start:8px; }
+.site-load-metrics{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:14px 0 0; padding-top:10px; border-top:1px solid var(--user); }
+.site-load-metrics > div{ display:flex; align-items:baseline; justify-content:space-between; gap:4px; white-space:nowrap; }
 .site-load-metrics dt{ color:var(--muted); font-size:12px; }
-.site-load-metrics dd{ margin:4px 0 0; color:var(--text); font-size:15px; line-height:1.2; font-weight:650; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.site-load-metrics dd{ margin:0; color:var(--text); font-size:15px; font-weight:650; font-variant-numeric:tabular-nums; }
 /* 查看负载时把桌宠放到输入区下层，以免遮住数字。 */
 body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-sticker{ z-index:60 !important; }
 @keyframes site-load-open{ from{ transform:translateY(4px); opacity:0; } to{ transform:none; opacity:1; } }
@@ -368,22 +365,15 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
           <h2 id="siteLoadTitle">实时压力</h2>
           <span id="siteLoadStatus" role="status"></span>
         </div>
-        <div class="site-pressure">
-          <div class="site-pressure-reading">
-            <div class="site-pressure-score"><strong id="sitePressureScore">—</strong> / 100</div>
-            <span id="sitePressureLevel">等待采样</span>
-          </div>
-          <div id="sitePressureScale" aria-hidden="true"></div>
-          <div class="site-pressure-labels" aria-hidden="true"><span>低</span><span>中</span><span>高</span></div>
-          <dl class="site-load-metrics site-pressure-metrics">
-            <div title="正在搜索或生成回复的任务数，同一账号的多个任务分别计数"><dt>并发任务</dt><dd id="loadActiveTasks">—</dd></div>
-            <div title="Worker 等待 D1 完成负载统计的耗时"><dt>统计处理耗时</dt><dd id="loadStatsTime">—</dd></div>
-          </dl>
+        <div class="site-pressure-reading">
+          <span id="sitePressureLevel">等待采样</span>
+          <span class="site-pressure-score"><span id="sitePressureScore">—</span> / 100</span>
         </div>
+        <div id="sitePressureScale" aria-hidden="true"></div>
+        <div class="site-pressure-labels" aria-hidden="true"><span>低</span><span>中</span><span>高</span></div>
         <dl class="site-load-metrics">
-          <div><dt>注册账号</dt><dd id="loadRegistered">—</dd></div>
+          <div title="正在搜索或生成回复的任务数，同一账号的多个任务分别计数"><dt>并发任务</dt><dd id="loadActiveTasks">—</dd></div>
           <div title="最近 90 秒上报过心跳的账号"><dt>在线用户</dt><dd id="loadOnline">—</dd></div>
-          <div title="正在搜索或生成回复的账号，同一账号只算一次"><dt>执行中</dt><dd id="loadWorking">—</dd></div>
         </dl>
       </section>
     </div>
@@ -1499,13 +1489,10 @@ function renderSiteLoad(data, status){
   $('siteLoadToggleLevel').textContent = reading ? reading.label : '';
   siteLoadToggle.setAttribute('aria-label', reading ? '实时压力，' + reading.label + '压力' : '实时压力');
   $('sitePressureScore').textContent = reading ? reading.score : '—';
-  $('sitePressureLevel').textContent = reading ? reading.label + '压力' : status === '更新中…' ? '等待采样' : '暂无评分';
+  $('sitePressureLevel').textContent = reading ? reading.label : status === '更新中…' ? '等待采样' : '暂无评分';
   $('sitePressureScale').style.setProperty('--pressure-fill', (reading ? reading.score : 0) + '%');
   $('loadActiveTasks').textContent = reading ? data.activeTasks.toLocaleString() : '—';
-  $('loadStatsTime').textContent = reading ? Math.floor(data.statsMs).toLocaleString() + ' ms' : '—';
-  $('loadRegistered').textContent = data ? data.registered.toLocaleString() : '—';
   $('loadOnline').textContent = data ? data.online.toLocaleString() : '—';
-  $('loadWorking').textContent = data ? data.working.toLocaleString() : '—';
   if ($('siteLoadStatus').textContent !== status) $('siteLoadStatus').textContent = status;
 }
 async function pollSiteLoad(){
