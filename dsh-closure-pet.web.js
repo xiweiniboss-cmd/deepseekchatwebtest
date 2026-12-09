@@ -1,7 +1,5 @@
 (() => {
   // dsh-closure-pet/assets/src/shared/protocol.js
-  var URL_PREFIX = "/dsh-closure";
-  var HARDWARE_PATH = URL_PREFIX + "/hardware";
   var SIZE_MIN = 0.6;
   var SIZE_MAX = 2;
   var OPACITY_MIN = 0.3;
@@ -530,11 +528,9 @@
       size,
       clampPos,
       applyPosition,
-      setFlipped,
       applyOpacity,
       resolveFlip,
       defaultPos,
-      loadPos,
       savePos,
       placeFromStorage,
       repositionForAnchor,
@@ -783,7 +779,6 @@
     }
     var bubbleEl = null;
     var bubbleTextEl = null;
-    var bubbleTailEl = null;
     var bubbleSvg = null;
     var bubbleW = 0;
     var bubbleH = 0;
@@ -1503,7 +1498,6 @@
       if (bubbleEl && bubbleEl.parentNode) bubbleEl.parentNode.removeChild(bubbleEl);
       bubbleEl = null;
       bubbleTextEl = null;
-      bubbleTailEl = null;
       bubbleSvg = null;
       bubbleShadowPath = null;
       bubbleBodyPath = null;
@@ -3930,11 +3924,9 @@
     var size = layoutUi.size;
     var clampPos = layoutUi.clampPos;
     var applyPosition = layoutUi.applyPosition;
-    var setFlipped = layoutUi.setFlipped;
     var applyOpacity = layoutUi.applyOpacity;
     var resolveFlip = layoutUi.resolveFlip;
     var defaultPos = layoutUi.defaultPos;
-    var loadPos = layoutUi.loadPos;
     var savePos = layoutUi.savePos;
     var placeFromStorage = layoutUi.placeFromStorage;
     var repositionForAnchor = layoutUi.repositionForAnchor;
