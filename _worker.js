@@ -293,27 +293,55 @@ async function registeredUserKeys(kv) {
   return keys;
 }
 
-async function reserveRegistration(env, key, generation) {
-  const duplicate = () => json({ ok: false, error: '用户名已存在，请直接登录' }, 400);
-  try {
-    const visible = await registeredUserKeys(env.FEEDBACK_KV);
-    if (visible.includes(key)) return duplicate();
-    // 在 D1 的同一事务中计算 KV 可见账号与近期预留的并集，并抢占名额。
-    const now = Date.now();
-    const db = env.DB;
-    const [, , inserted, existing] = await db.batch([
+const registrationReady = new WeakSet();
+async function registrationDb(db) {
+  if (!registrationReady.has(db)) {
+    await db.batch([
       db.prepare(`CREATE TABLE IF NOT EXISTS registration_hold (
         user_key TEXT PRIMARY KEY, generation TEXT NOT NULL, expires_at INTEGER NOT NULL
       )`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS registration_retry (
+        user_key TEXT PRIMARY KEY REFERENCES registration_hold(user_key) ON DELETE CASCADE,
+        generation TEXT NOT NULL, pass_hash TEXT NOT NULL
+      )`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS registration_count_cache (
+        id INTEGER PRIMARY KEY, total INTEGER NOT NULL, valid_until INTEGER NOT NULL, revision INTEGER NOT NULL
+      )`),
+      db.prepare('INSERT OR IGNORE INTO registration_count_cache VALUES (1, 0, 0, 0)'),
+    ]);
+    registrationReady.add(db);
+  }
+  return db;
+}
+
+// 两处统计共用这段 SQL，同一个用户名即使同时见于 KV 和 D1，也只算一个。
+const REGISTRATION_COUNT_SQL = `SELECT COUNT(*) FROM (
+  SELECT value FROM json_each(?) UNION SELECT user_key FROM registration_hold WHERE expires_at > ?
+)`;
+const INVALIDATE_REGISTRATION_COUNT = 'UPDATE registration_count_cache SET valid_until = 0, revision = revision + 1 WHERE id = 1';
+
+async function reserveRegistration(env, key, generation, passHash) {
+  try {
+    const visible = await registeredUserKeys(env.FEEDBACK_KV);
+    if (visible.includes(key)) return json({ ok: false, error: '用户名已存在，请直接登录' }, 400);
+    const now = Date.now();
+    const until = now + REGISTRATION_HOLD_MS;
+    const db = await registrationDb(env.DB);
+    const [, renewed, inserted, , existing] = await db.batch([
       db.prepare('DELETE FROM registration_hold WHERE expires_at <= ?').bind(now),
+      // 只接手确认写入报错的那一代。并发写入或刚成功但 KV 尚不可见时，不可接管。
+      db.prepare(`UPDATE registration_hold SET generation = ?, expires_at = ? WHERE user_key = ?
+        AND generation = (SELECT generation FROM registration_retry WHERE user_key = ? AND pass_hash = ?)`)
+        .bind(generation, until, key, key, passHash),
       db.prepare(`INSERT OR IGNORE INTO registration_hold (user_key, generation, expires_at)
-        SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM (
-          SELECT value FROM json_each(?) UNION SELECT user_key FROM registration_hold
-        )) < ?`).bind(key, generation, now + REGISTRATION_HOLD_MS, JSON.stringify(visible), REGISTER_LIMIT),
+        SELECT ?, ?, ? WHERE (${REGISTRATION_COUNT_SQL}) < ?`)
+        .bind(key, generation, until, JSON.stringify(visible), now, REGISTER_LIMIT),
+      db.prepare(INVALIDATE_REGISTRATION_COUNT +
+        ' AND EXISTS (SELECT 1 FROM registration_hold WHERE user_key = ? AND generation = ?)').bind(key, generation),
       db.prepare('SELECT 1 FROM registration_hold WHERE user_key = ?').bind(key),
     ]);
-    if (inserted.meta.changes) return null;
-    if (existing.results.length) return duplicate();
+    if (renewed.meta.changes || inserted.meta.changes) return null;
+    if (existing.results.length) return json({ ok: false, error: '该用户名有待确认的注册，请稍后重试' }, 503);
     return json({ ok: false, error: `注册人数已满（${REGISTER_LIMIT} 人），暂时无法注册` }, 409);
   } catch {
     return json({ ok: false, error: '暂时无法确认注册名额，请稍后重试' }, 503);
@@ -356,13 +384,18 @@ async function handleAuth(request, env) {
     const exists = await kv.get(ukey);
     if (exists) return json({ ok: false, error: '用户名已存在，请直接登录' }, 400);
     const generation = newGen();
-    const denied = await reserveRegistration(env, ukey, generation);
+    const denied = await reserveRegistration(env, ukey, generation, passHash);
     if (denied) return denied;
     const regIp = request.headers.get('cf-connecting-ip') || '';
     try {
       await kv.put(ukey, JSON.stringify({ ph: passHash, t: Date.now(), ip: regIp, g: generation }));
     } catch {
-      // 写入结果不确定，保留短期名额，避免另一请求抢走已使用的名额。
+      // KV 的失败回执不能证明写入未提交；允许原凭据重试，避免换密码覆盖账号。
+      try {
+        await env.DB.prepare(`INSERT OR REPLACE INTO registration_retry (user_key, generation, pass_hash)
+          SELECT user_key, generation, ? FROM registration_hold WHERE user_key = ? AND generation = ?`)
+          .bind(passHash, ukey, generation).run();
+      } catch { /* 无法确认预留状态时，仍按原到期时间释放 */ }
       return json({ ok: false, error: '无法确认账号已保存，请稍后重试' }, 503);
     }
   } else {
@@ -946,9 +979,12 @@ async function deleteUserData(kv, uname, db, generation){
   const key = 'user_' + uname;
   try {
     await kv.delete(key);
-    // 只释放所删账号这一代的预留。旧部署无此表时也可照常删号。
-    if (db && generation !== 'g0') {
-      await db.prepare('DELETE FROM registration_hold WHERE user_key = ? AND generation = ?').bind(key, generation).run();
+    if (db) {
+      await registrationDb(db);
+      await db.batch([
+        db.prepare('DELETE FROM registration_hold WHERE user_key = ? AND generation = ?').bind(key, generation),
+        db.prepare(INVALIDATE_REGISTRATION_COUNT),
+      ]);
     }
   } catch(e){}
   try { await kv.delete('convs_' + uname); } catch(e){}
@@ -1061,9 +1097,6 @@ async function chatLoadDb(db, withHistory = false) {
         expires_at INTEGER NOT NULL, PRIMARY KEY (kind, id)
       )`),
       db.prepare('CREATE INDEX IF NOT EXISTS chat_load_expiry ON chat_load (expires_at)'),
-      db.prepare(`CREATE TABLE IF NOT EXISTS chat_account_count (
-        id INTEGER PRIMARY KEY, total INTEGER NOT NULL, sampled_at INTEGER NOT NULL
-      )`),
     ]);
     chatLoadReady.add(db);
   }
@@ -1080,12 +1113,21 @@ async function chatLoadDb(db, withHistory = false) {
 }
 
 async function registeredChatUsers(db, kv, snapshot, now) {
-  if (snapshot && snapshot.sampled_at > now - CHAT_ACCOUNT_CACHE_MS) return snapshot.total;
-  const total = (await registeredUserKeys(kv)).length;
-  await db.prepare(`INSERT INTO chat_account_count (id, total, sampled_at) VALUES (1, ?, ?)
-    ON CONFLICT (id) DO UPDATE SET total = excluded.total, sampled_at = excluded.sampled_at
-    WHERE excluded.sampled_at >= chat_account_count.sampled_at`).bind(total, now).run();
-  return total;
+  // revision 防止注册/删号前开始的 KV 扫描覆盖变更后的缓存。
+  while (snapshot.valid_until <= now) {
+    const visible = await registeredUserKeys(kv);
+    const deadline = now + CHAT_ACCOUNT_CACHE_MS;
+    const [, current] = await db.batch([
+      db.prepare(`UPDATE registration_count_cache SET total = (${REGISTRATION_COUNT_SQL}),
+        valid_until = MIN(?, COALESCE((SELECT MIN(expires_at) FROM registration_hold WHERE expires_at > ?), ?)),
+        revision = revision + 1 WHERE id = 1 AND revision = ?`)
+        .bind(JSON.stringify(visible), now, deadline, now, deadline, snapshot.revision),
+      db.prepare('SELECT total, valid_until, revision FROM registration_count_cache WHERE id = 1'),
+    ]);
+    snapshot = current.results[0];
+    now = Date.now();
+  }
+  return snapshot.total;
 }
 
 function pressureDay(timestamp, offset = 0) {
@@ -1153,6 +1195,7 @@ async function handleChatLoad(request, env, ctx) {
       response = json({ ok: false, error: '请先登录' }, 401);
     } else if (env.DB) {
       const db = await chatLoadDb(env.DB);
+      await registrationDb(db);
       const now = Date.now();
       const [, , counts, accounts] = await db.batch([
         db.prepare(`INSERT INTO chat_load (kind, id, username, expires_at) VALUES ('online', ?, ?, ?)
@@ -1164,7 +1207,7 @@ async function handleChatLoad(request, env, ctx) {
           COUNT(DISTINCT CASE WHEN kind = 'task' THEN username END) AS working,
           COUNT(CASE WHEN kind = 'task' THEN 1 END) AS activeTasks
           FROM chat_load WHERE expires_at > ?`).bind(now),
-        db.prepare('SELECT total, sampled_at FROM chat_account_count WHERE id = 1'),
+        db.prepare('SELECT total, valid_until, revision FROM registration_count_cache WHERE id = 1'),
       ]);
       // D1 往返用时，包含等待数据库返回的时间，排除浏览器网络和 KV 注册人数刷新。
       const statsMs = Math.max(0, Date.now() - now);

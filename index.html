@@ -1591,7 +1591,7 @@ function siteLoadStatusText(data, status){
     lastSiteLoadTime = beijing.toISOString().slice(0, 16).replace('T', ' ');
     return '更新于 ' + lastSiteLoadTime;
   }
-  if (lastSiteLoadTime && status !== '更新中…') return status + ' · ' + lastSiteLoadTime;
+  if (lastSiteLoadTime) return status === '更新中…' ? '更新于 ' + lastSiteLoadTime : status + ' · ' + lastSiteLoadTime;
   return status;
 }
 function renderSiteLoad(data, status){
@@ -1675,6 +1675,7 @@ function showUserModal(){
 }
 function closeUserModal(){ var m=document.getElementById('userModal'); if(m) m.classList.remove('show'); }
 function doLogout(){
+  lastSiteLoadTime = '';
   closeUserModal();
   authToken=null; authUser=null;
   syncSiteLoad();

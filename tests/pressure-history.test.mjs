@@ -97,7 +97,7 @@ test('history write failures leave live responses intact and failed live reads s
   await Promise.all(f.pending.splice(0));
   assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM chat_pressure_daily').get().n, 0);
   f.env.FEEDBACK_KV.list = () => { throw Error('offline'); };
-  f.sql.exec('DELETE FROM chat_account_count');
+  f.sql.exec('UPDATE registration_count_cache SET valid_until = 0');
   assert.equal((await f.request(false)).status, 503);
   assert.equal(f.pending.length, 0);
 });

@@ -34,11 +34,13 @@ function registrationFixture(t, initialCount = 99) {
   const values = new Map();
   for (let i = 0; i < initialCount; i++) values.set('user_old' + i, '{}');
   const invisible = new Set();
+  let userScans = 0;
   const kv = {
     get: async key => values.get(key) ?? null,
     put: async (key, value) => values.set(key, value),
     delete: async key => values.delete(key),
     async list({ prefix, cursor }) {
+      if (prefix === 'user_' && !cursor) userScans++;
       const keys = [...values.keys()].filter(k => k.startsWith(prefix) && !invisible.has(k)).sort();
       const start = Number(cursor || 0);
       const page = keys.slice(start, start + 60);
@@ -54,7 +56,13 @@ function registrationFixture(t, initialCount = 99) {
   function auth(username, action = 'register') {
     return post('/api/auth', { action, username, password: '123' });
   }
-  return { env, auth, post, invisible };
+  async function panelCount() {
+    values.set('sess_panel', 'reader');
+    const response = await post('/api/chat-load', {}, { Authorization: 'Bearer panel' });
+    assert.equal(response.status, 200);
+    return (await response.json()).registered;
+  }
+  return { env, auth, post, invisible, panelCount, sql, scans: () => userScans };
 }
 
 test('第 100 个账号可注册，第 101 个被拒绝，满员仍可查重和登录', async t => {
@@ -103,6 +111,52 @@ test('账号写入结果不确定时保留名额，预留到期后可再次注�
   assert.equal((await f.auth('Alice')).status, 503);
   kv.put = put;
   assert.equal((await f.auth('Betty')).status, 409);
-  now += 10 * 60000;
+  now += 9 * 60000;
+  assert.equal(await f.panelCount(), 100);
+  now += 60000;
+  assert.equal(await f.panelCount(), 99);
   assert.equal((await f.auth('Betty')).status, 200);
+});
+
+test('面板用同一并集计数：注册与删号使共享缓存失效，重复轮询不扫描 KV', async t => {
+  const f = registrationFixture(t);
+  assert.equal(await f.panelCount(), 99);
+  f.invisible.add('user_alice');
+  assert.equal((await f.auth('Alice')).status, 200);
+  assert.equal(await f.panelCount(), 100); // KV 列表尚未包含 Alice，预留已可见。
+  const scans = f.scans();
+  assert.equal(await f.panelCount(), 100);
+  assert.equal(f.scans(), scans);
+  assert.equal((await f.auth('Betty')).status, 409);
+  const login = await f.post('/api/admin/login', { key: 'fixture' });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  await f.post('/api/admin/delete-user', { user: 'alice' }, { cookie });
+  assert.equal(await f.panelCount(), 99);
+  assert.equal((await f.auth('Betty')).status, 200);
+  assert.equal(await f.panelCount(), 100); // KV 和预留都包含 Betty，也只算一次。
+});
+
+test('KV 保存失败可立即复用原名额，续期换代，满员时也只允许一个同名重试成功', async t => {
+  const f = registrationFixture(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const kv = f.env.FEEDBACK_KV;
+  const put = kv.put;
+  kv.put = async () => { throw Error('write failed'); };
+  assert.equal((await f.auth('Alice')).status, 503);
+  kv.put = put;
+  assert.equal(await f.panelCount(), 100);
+  const hold = () => f.sql.prepare('SELECT generation, expires_at FROM registration_hold').get();
+  const old = hold();
+  const otherPassword = await f.post('/api/auth', { action: 'register', username: 'Alice', password: '456' });
+  assert.equal(otherPassword.status, 503);
+  assert.deepEqual(hold(), old);
+  now += 25;
+  const attempts = await Promise.all([f.auth('Alice'), f.auth('Alice')]);
+  assert.equal(attempts.filter(r => r.status === 200).length, 1);
+  assert.notEqual(hold().generation, old.generation);
+  assert.equal(hold().expires_at, now + 10 * 60000);
+  assert.equal((await (await f.auth('Alice')).json()).error, '用户名已存在，请直接登录');
+  assert.equal(await f.panelCount(), 100);
+  assert.equal((await f.auth('Betty')).status, 409);
 });
