@@ -150,31 +150,36 @@ header .hact{ margin-left:auto; display:flex; align-items:center; gap:6px; flex:
 #inputBar{ position:relative; z-index:61; }
 .ds-chip{ height:34px; display:inline-flex; align-items:center; gap:6px; padding:0 12px; border-radius:999px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.09); color:var(--muted); font-size:13px; font-family:inherit; white-space:nowrap; cursor:pointer; transition:background .15s, border-color .15s, color .15s; }
 .ds-chip:hover{ background:rgba(255,255,255,.09); }
-#siteLoad{ --load-focus:var(--cl-cyan, #8fa2ff); margin-inline-start:auto; }
+#siteLoad{ --load-focus:var(--cl-cyan, #8fa2ff); --pressure-color:var(--muted); margin-inline-start:auto; }
+#siteLoad[data-level="low"]{ --pressure-color:var(--load-focus); }
+#siteLoad[data-level="medium"]{ --pressure-color:#ffd080; }
+#siteLoad[data-level="high"]{ --pressure-color:#ff8ba0; }
 #siteLoadToggle{ min-width:44px; height:44px; gap:8px; padding-inline:12px; color:var(--text); }
-#siteLoadToggle svg{ flex:none; color:var(--load-focus); }
+#siteLoadToggle svg{ flex:none; color:var(--pressure-color); }
+#siteLoadToggleLevel{ color:var(--pressure-color); font-weight:600; }
 #siteLoadToggle[aria-expanded="true"], #siteLoadToggle:active{ background:var(--user); }
 #siteLoadToggle:focus-visible{ outline:2px solid var(--load-focus); outline-offset:2px; }
 #siteLoadPanel{ position:absolute; inset-inline-end:0; bottom:calc(100% + 8px); width:min(100%, 360px); z-index:55; padding:16px; border:1px solid var(--user); border-radius:16px; background:var(--card); box-shadow:0 12px 32px rgba(0,0,0,.36); }
 #siteLoadPanel{ max-height:calc(100vh - 176px); max-height:calc(100dvh - 176px); overflow-y:auto; overscroll-behavior:contain; }
 #siteLoadPanel:focus-visible{ outline:2px solid var(--load-focus); outline-offset:2px; }
 #siteLoadPanel:not([hidden]){ animation:site-load-open .16s ease-out; }
-.site-load-heading{ display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px 8px; padding-bottom:12px; border-bottom:1px solid var(--user); }
+.site-load-heading{ display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px 8px; }
 #siteLoadTitle{ margin:0; font-size:16px; font-weight:600; }
 #siteLoadStatus{ color:var(--muted); font-size:13px; }
-.site-load-metrics{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:12px 0 0; }
-.site-load-metrics > div + div{ border-inline-start:1px solid var(--user); padding-inline-start:12px; }
-.site-load-metrics dt{ color:var(--muted); font-size:13px; }
-.site-load-metrics dd{ margin:4px 0 0; color:var(--text); font-size:clamp(20px, 6vw, 28px); line-height:1.1; font-weight:650; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
-.site-smoothness{ margin-top:16px; padding-top:12px; border-top:1px solid var(--user); }
-.site-smoothness-header{ display:flex; align-items:baseline; justify-content:space-between; gap:4px 8px; flex-wrap:wrap; }
-.site-smoothness-header h3{ margin:0; font-size:14px; }
-#siteSmoothnessState{ font-size:13px; font-variant-numeric:tabular-nums; color:var(--load-focus); }
-.site-smoothness .site-load-metrics{ margin-top:8px; }
-.site-smoothness .site-load-metrics dd{ font-size:15px; }
-.site-smoothness-review{ margin-top:12px; padding:8px 10px; border-inline-start:2px solid var(--load-focus); background:var(--bg); font-size:13px; line-height:1.5; }
-.site-smoothness-review strong{ color:var(--load-focus); font-weight:600; }
-.site-smoothness-review p{ margin:2px 0 0; color:var(--text); }
+.site-pressure{ margin-top:12px; padding:12px; background:var(--bg); border:1px solid var(--cl-px-line, var(--user)); border-radius:6px; }
+.site-pressure-reading{ display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+.site-pressure-score{ color:var(--muted); font-size:13px; white-space:nowrap; }
+#sitePressureScore{ color:var(--text); font:600 36px/1 var(--cl-font-mono, monospace); }
+#sitePressureLevel{ padding:4px 8px; border:1px solid currentColor; border-radius:4px; color:var(--pressure-color); font-size:13px; font-weight:600; }
+#sitePressureScale{ --pressure-fill:0%; position:relative; height:8px; margin-top:10px; border-radius:2px; overflow:hidden; background:var(--user); }
+#sitePressureScale::before{ content:''; display:block; width:var(--pressure-fill); height:100%; background:var(--pressure-color); }
+#sitePressureScale::after{ content:''; position:absolute; inset:0; background:linear-gradient(90deg, transparent 50%, var(--bg) 50% calc(50% + 2px), transparent calc(50% + 2px) 80%, var(--bg) 80% calc(80% + 2px), transparent calc(80% + 2px)); }
+.site-pressure-labels{ display:grid; grid-template-columns:5fr 3fr 2fr; margin-top:5px; color:var(--muted); font-size:11px; text-align:center; }
+.site-load-metrics{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:12px 0 0; }
+.site-pressure-metrics{ grid-template-columns:repeat(2,minmax(0,1fr)); padding-top:10px; border-top:1px solid var(--user); }
+.site-load-metrics > div + div{ border-inline-start:1px solid var(--user); padding-inline-start:8px; }
+.site-load-metrics dt{ color:var(--muted); font-size:12px; }
+.site-load-metrics dd{ margin:4px 0 0; color:var(--text); font-size:15px; line-height:1.2; font-weight:650; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 /* 查看负载时把桌宠放到输入区下层，以免遮住数字。 */
 body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-sticker{ z-index:60 !important; }
 @keyframes site-load-open{ from{ transform:translateY(4px); opacity:0; } to{ transform:none; opacity:1; } }
@@ -347,35 +352,32 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
     </div>
     <div id="webBox"><span class="webLabel">联网搜索</span><span id="webSwitch" class="switch"><span class="knob"></span></span></div>
     <div id="siteLoad" hidden>
-      <button id="siteLoadToggle" class="ds-chip" type="button" aria-label="实时负载" aria-expanded="false" aria-controls="siteLoadPanel">
+      <button id="siteLoadToggle" class="ds-chip" type="button" aria-label="实时压力" aria-expanded="false" aria-controls="siteLoadPanel">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-7 4 14 3-7h5"/></svg>
-        <span>负载</span>
+        <span>压力</span><span id="siteLoadToggleLevel" hidden></span>
       </button>
       <section id="siteLoadPanel" aria-labelledby="siteLoadTitle" tabindex="0" hidden>
         <div class="site-load-heading">
-          <h2 id="siteLoadTitle">实时负载</h2>
+          <h2 id="siteLoadTitle">实时压力</h2>
           <span id="siteLoadStatus" role="status"></span>
+        </div>
+        <div class="site-pressure">
+          <div class="site-pressure-reading">
+            <div class="site-pressure-score"><strong id="sitePressureScore">—</strong> / 100</div>
+            <span id="sitePressureLevel">等待采样</span>
+          </div>
+          <div id="sitePressureScale" aria-hidden="true"></div>
+          <div class="site-pressure-labels" aria-hidden="true"><span>低</span><span>中</span><span>高</span></div>
+          <dl class="site-load-metrics site-pressure-metrics">
+            <div title="正在搜索或生成回复的任务数，同一账号的多个任务分别计数"><dt>并发任务</dt><dd id="loadActiveTasks">—</dd></div>
+            <div title="Worker 等待 D1 完成负载统计的耗时"><dt>统计处理耗时</dt><dd id="loadStatsTime">—</dd></div>
+          </dl>
         </div>
         <dl class="site-load-metrics">
           <div><dt>注册账号</dt><dd id="loadRegistered">—</dd></div>
           <div title="最近 90 秒上报过心跳的账号"><dt>在线用户</dt><dd id="loadOnline">—</dd></div>
           <div title="正在搜索或生成回复的账号，同一账号只算一次"><dt>执行中</dt><dd id="loadWorking">—</dd></div>
         </dl>
-        <section class="site-smoothness" aria-labelledby="siteSmoothnessTitle">
-          <div class="site-smoothness-header">
-            <h3 id="siteSmoothnessTitle">网页流畅度</h3>
-            <span id="siteSmoothnessState">正在测量</span>
-          </div>
-          <dl class="site-load-metrics">
-            <div title="当前页面的动画帧回调频率"><dt>页面帧率</dt><dd id="siteSmoothnessFps">—</dd></div>
-            <div title="本轮采样中帧间隔达到 50 毫秒的次数"><dt>明显卡顿</dt><dd id="siteSmoothnessStalls">—</dd></div>
-            <div title="最近一次实时负载接口的往返耗时"><dt>接口耗时</dt><dd id="siteSmoothnessLatency">—</dd></div>
-          </dl>
-          <div class="site-smoothness-review">
-            <strong>可露希尔</strong>
-            <p id="siteSmoothnessReview">等我测一下这台终端的状态。</p>
-          </div>
-        </section>
       </section>
     </div>
   </div>
@@ -1449,98 +1451,24 @@ function getDeviceId(){ try { var d = localStorage.getItem('ds_dev'); if(!d){ d 
 function authHeaders(){ return { 'Content-Type':'application/json', 'Authorization':'Bearer ' + (authToken||''), 'X-Device-Id': getDeviceId() }; }
 var siteLoadTimer = null, siteLoadRequest = null;
 var siteLoadToggle = $('siteLoadToggle'), siteLoadPanel = $('siteLoadPanel');
-var siteLoadTiming = null, siteSmoothnessFrames = null;
-var siteSmoothnessFrame = null, siteSmoothnessTimer = null;
-
-function assessSiteSmoothness(gaps, timing){
-  var reading = { fps:null, stalls:null, score:null, state:'正在测量', review:'等我测一下这台终端的状态。' };
-  var pageScore;
-  if (gaps && gaps.length) {
-    // 取较快帧间隔作本机参考，兼顾高刷屏和稳定的 30 FPS。很慢的帧率仍会扣分。
-    var sorted = gaps.slice().sort(function(a, b){ return a - b; });
-    var baseline = Math.min(1000 / 30, sorted[Math.floor(sorted.length * 0.2)]);
-    var elapsed = 0, lateTime = 0, stalls = 0;
-    for (var gap of gaps) {
-      elapsed += gap;
-      if (gap >= 50 || gap > 1.5 * baseline) lateTime += gap - baseline;
-      if (gap >= 50) stalls++;
-    }
-    var longest = sorted[sorted.length - 1];
-    var cadenceScore = 100 * (1 - lateTime / elapsed);
-    var stallScore = Math.max(0, 100 - Math.max(0, longest - 50) / 2 - stalls * 5);
-    pageScore = (2 * cadenceScore + stallScore) / 3;
-    reading.fps = Math.round(1000 * gaps.length / elapsed);
-    reading.stalls = stalls;
-  }
-  if (timing && timing.state !== 'ok') {
-    reading.state = timing.state === 'auth' ? '需要登录' : '接口异常';
-    reading.review = timing.state === 'auth' ? '登录过期了，重新登录后我再测。' : '负载接口没正常回话，等它恢复我再打分。';
-    return reading;
-  }
-  if (pageScore === undefined) return reading;
-  if (!timing) {
-    reading.state = '等待接口';
-    reading.review = '画面测完了，等接口回话就能打分。';
-    return reading;
-  }
-  var latencyScore = Math.max(0, 100 - Math.max(0, timing.ms - 250) / 15);
-  // 帧节奏占 50%，明显卡顿占 25%，负载接口耗时占 25%。
-  reading.score = Math.round(0.75 * pageScore + 0.25 * latencyScore);
-  reading.state = reading.score >= 88 ? '流畅' : reading.score >= 70 ? '轻微波动' : '卡顿明显';
-  if (pageScore < 80 && timing.ms >= 800) reading.review = '画面有点卡，接口也慢了些。我继续盯着。';
-  else if (pageScore < 80) reading.review = '接口回得还行，倒是画面有几下跟不上。';
-  else if (timing.ms >= 800) reading.review = '画面挺稳，接口回得慢了点。';
-  else if (reading.state === '流畅') reading.review = '画面稳，接口也回得快。这台终端状态不错！';
-  else reading.review = '有一点波动，还能稳得住。';
-  return reading;
+// 20 个任务和 1000 ms 是压力刻度的初始参考值，用于展示，不限制并发。
+var SITE_PRESSURE_TASK_REFERENCE = 20;
+var SITE_PRESSURE_STATS_BUDGET_MS = 1000;
+function assessSitePressure(activeTasks, statsMs){
+  if (!Number.isInteger(activeTasks) || activeTasks < 0 || !Number.isFinite(statsMs) || statsMs < 0) return null;
+  // 任一信号达到阈值就升档，避免空闲的一项掩盖另一项的压力。
+  var taskScore = 100 * activeTasks / SITE_PRESSURE_TASK_REFERENCE;
+  var statsScore = 100 * statsMs / SITE_PRESSURE_STATS_BUDGET_MS;
+  var score = Math.min(100, Math.floor(Math.max(taskScore, statsScore)));
+  if (score >= 80) return { score:score, level:'high', label:'高' };
+  if (score >= 50) return { score:score, level:'medium', label:'中' };
+  return { score:score, level:'low', label:'低' };
 }
 
-function renderSiteSmoothness(){
-  if (siteLoadPanel.hidden) return;
-  var reading = assessSiteSmoothness(siteSmoothnessFrames, siteLoadTiming);
-  $('siteSmoothnessState').textContent = reading.score === null ? reading.state : reading.score + '/100 ' + reading.state;
-  $('siteSmoothnessFps').textContent = reading.fps === null ? '—' : reading.fps + ' FPS';
-  $('siteSmoothnessStalls').textContent = reading.stalls === null ? '—' : reading.stalls + ' 次';
-  $('siteSmoothnessLatency').textContent = siteLoadTiming && siteLoadTiming.state === 'ok' ? Math.round(siteLoadTiming.ms) + ' ms' : '—';
-  $('siteSmoothnessReview').textContent = reading.review;
-}
-
-function sampleSiteSmoothness(){
-  siteSmoothnessTimer = null;
-  var first = null, previous = null;
-  var gaps = [];
-  function frame(now){
-    if (first === null) first = now;
-    if (previous !== null && now > previous) gaps.push(now - previous);
-    previous = now;
-    if (now - first < 1600) {
-      siteSmoothnessFrame = requestAnimationFrame(frame);
-      return;
-    }
-    siteSmoothnessFrame = null;
-    siteSmoothnessFrames = gaps;
-    renderSiteSmoothness();
-    siteSmoothnessTimer = setTimeout(sampleSiteSmoothness, 4000);
-  }
-  siteSmoothnessFrame = requestAnimationFrame(frame);
-}
-
-function syncSiteSmoothness(){
-  clearTimeout(siteSmoothnessTimer);
-  siteSmoothnessTimer = null;
-  if (siteSmoothnessFrame !== null) cancelAnimationFrame(siteSmoothnessFrame);
-  siteSmoothnessFrame = null;
-  siteSmoothnessFrames = null;
-  if (!siteLoadPanel.hidden && !document.hidden) {
-    renderSiteSmoothness();
-    sampleSiteSmoothness();
-  }
-}
 function setSiteLoadOpen(open){
   siteLoadPanel.hidden = !open;
   siteLoadToggle.setAttribute('aria-expanded', String(open));
   document.body.classList.toggle('site-load-open', open);
-  syncSiteSmoothness();
 }
 siteLoadToggle.addEventListener('click', function(){
   if ($('thinkBox').classList.contains('open')) setEffortCard(false);
@@ -1558,6 +1486,16 @@ document.addEventListener('keydown', function(event){
   siteLoadToggle.focus();
 });
 function renderSiteLoad(data, status){
+  var reading = data && assessSitePressure(data.activeTasks, data.statsMs);
+  $('siteLoad').dataset.level = reading ? reading.level : 'unavailable';
+  $('siteLoadToggleLevel').hidden = !reading;
+  $('siteLoadToggleLevel').textContent = reading ? reading.label : '';
+  siteLoadToggle.setAttribute('aria-label', reading ? '实时压力，' + reading.label + '压力' : '实时压力');
+  $('sitePressureScore').textContent = reading ? reading.score : '—';
+  $('sitePressureLevel').textContent = reading ? reading.label + '压力' : status === '更新中…' ? '等待采样' : '暂无评分';
+  $('sitePressureScale').style.setProperty('--pressure-fill', (reading ? reading.score : 0) + '%');
+  $('loadActiveTasks').textContent = reading ? data.activeTasks.toLocaleString() : '—';
+  $('loadStatsTime').textContent = reading ? Math.floor(data.statsMs).toLocaleString() + ' ms' : '—';
   $('loadRegistered').textContent = data ? data.registered.toLocaleString() : '—';
   $('loadOnline').textContent = data ? data.online.toLocaleString() : '—';
   $('loadWorking').textContent = data ? data.working.toLocaleString() : '—';
@@ -1566,7 +1504,6 @@ function renderSiteLoad(data, status){
 async function pollSiteLoad(){
   var request = new AbortController();
   siteLoadRequest = request;
-  var start = performance.now();
   var timeout = setTimeout(function(){ request.abort(); }, 8000);
   var retry = true;
   try {
@@ -1575,17 +1512,9 @@ async function pollSiteLoad(){
     if (!response.ok) throw new Error('统计请求失败');
     var data = await response.json();
     if (!data.ok || ![data.registered, data.online, data.working].every(Number.isFinite)) throw new Error('统计数据无效');
-    if (siteLoadRequest === request) {
-      siteLoadTiming = { state:'ok', ms:performance.now() - start };
-      renderSiteLoad(data, '每分钟更新');
-      renderSiteSmoothness();
-    }
+    if (siteLoadRequest === request) renderSiteLoad(data, '每分钟更新');
   } catch(e) {
-    if (siteLoadRequest === request) {
-      siteLoadTiming = { state:retry ? 'error' : 'auth' };
-      renderSiteLoad(null, retry ? '暂不可用' : '请重新登录');
-      renderSiteSmoothness();
-    }
+    if (siteLoadRequest === request) renderSiteLoad(null, retry ? '暂不可用' : '请重新登录');
   } finally {
     clearTimeout(timeout);
     if (siteLoadRequest === request) {
@@ -1598,14 +1527,10 @@ function syncSiteLoad(){
   clearTimeout(siteLoadTimer);
   if (siteLoadRequest) siteLoadRequest.abort();
   siteLoadRequest = null;
-  siteLoadTiming = null;
   $('siteLoad').hidden = !authToken;
   if (!authToken) setSiteLoadOpen(false);
-  else syncSiteSmoothness();
-  if (authToken && !document.hidden) {
-    renderSiteLoad(null, '更新中…');
-    pollSiteLoad();
-  }
+  renderSiteLoad(null, '更新中…');
+  if (authToken && !document.hidden) pollSiteLoad();
 }
 document.addEventListener('visibilitychange', syncSiteLoad);
 function showLogin(){ var w=document.getElementById('loginWrap'); if(w) w.classList.remove('hide'); ; ensureLoginTs(); }
