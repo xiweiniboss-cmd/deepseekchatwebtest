@@ -172,6 +172,12 @@ html.cl-on-cola #modelSel option {
   background: #12142a;
   color: #ece7f7;
 }
+@media (max-width: 440px) {
+  html.cl-on-cola #modelSel {
+    padding: 0 16px 0 6px !important;
+    background-position: right 4px center !important;
+  }
+}
 
 html.cl-on-cola header .hact {
   grid-column: 2;
