@@ -1,7 +1,23 @@
+import { ACCOUNT_SCHEMA } from '../_worker.js';
 import { DatabaseSync } from 'node:sqlite';
 
+export function inventory(sql) {
+  for (const query of ACCOUNT_SCHEMA) sql.exec(query);
+  sql.exec('INSERT OR IGNORE INTO account_inventory(id) VALUES (1)');
+}
+export function seedAccount(sql, name, u) {
+  sql.prepare(`INSERT INTO account_generation(user_name,generation,epoch,pass_hash,state,legacy_key,ip,device,model)
+    VALUES (?,?,?,?,'active',1,?,?,?)`).run(name,u.g || 'legacy',u.sg || '',u.ph || 'fixture',u.ip || '',u.dev || '',u.model || '');
+}
+export function fixtureAccount(db, kv, name) {
+  const u = JSON.parse(kv.vals.get('user_'+name));
+  u.ph ||= 'fixture';
+  kv.vals.set('user_'+name,JSON.stringify(u));
+  seedAccount(db.sql,name,u);
+}
 export function makeD1() {
   const sql = new DatabaseSync(':memory:');
+  inventory(sql);
   const hooks = {};
   let reads = 0;
   let writes = 0;

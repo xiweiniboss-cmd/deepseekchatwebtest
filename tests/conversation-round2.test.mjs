@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { makeD1 } from './d1-shim.mjs';
+import { fixtureAccount, makeD1 } from './d1-shim.mjs';
 
 const workerText = await fs.readFile(new URL('../_worker.js', import.meta.url), 'utf8');
 const workerUrl = 'data:text/javascript;base64,' + Buffer.from(workerText).toString('base64');
@@ -40,8 +40,9 @@ function makeKV() {
 }
 
 function client(kv, db, user, token = 'tok', gen) {
-  kv.vals.set('sess_' + token, user);
+  kv.vals.set('sess4_' + token, JSON.stringify({u:user,g:gen || 'gen-'+user,sg:''}));
   if (!kv.vals.has('user_' + user)) kv.vals.set('user_' + user, JSON.stringify({ g: gen || ('gen-' + user) }));
+  fixtureAccount(db,kv,user);
   const env = { FEEDBACK_KV: kv, DB: db, FEEDBACK_ADMIN_KEY: 'fixture' };
   const call = (method, path, body, headers = {}) => worker.fetch(new Request(origin + path, {
     method,
@@ -87,9 +88,9 @@ test('4 new account cannot read old legacy body by old conversation id', async (
   const kv = makeKV(), db = makeD1();
   kv.vals.set('conv_alice_convold001', JSON.stringify([{ role: 'user', content: 'old-account', t: 1 }]));
   kv.vals.set('user_alice', JSON.stringify({ g: 'gen-new', sg: 'epoch-new' }));
-  kv.vals.set('sess_new', JSON.stringify({ u: 'alice', g: 'gen-new', sg: 'epoch-new' }));
+  kv.vals.set('sess4_new', JSON.stringify({ u: 'alice', g: 'gen-new', sg: 'epoch-new' }));
   const a = client(kv, db, 'alice', 'new', 'gen-new');
-  kv.vals.set('sess_new', JSON.stringify({ u: 'alice', g: 'gen-new', sg: 'epoch-new' }));
+  kv.vals.set('sess4_new', JSON.stringify({ u: 'alice', g: 'gen-new', sg: 'epoch-new' }));
   await a.list();
   db.sql.prepare(`DELETE FROM conv_index`).run();
   db.sql.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES ('alice', '__retired__') ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).run();
@@ -103,8 +104,9 @@ test('4 new account cannot read old legacy body by old conversation id', async (
 test('5 old session is rejected after same-name re-registration', async () => {
   const kv = makeKV(), db = makeD1();
   kv.vals.set('user_alice', JSON.stringify({ g: 'gen-new', sg: 'epoch-new' }));
-  kv.vals.set('sess_old', 'alice');
-  kv.vals.set('sess_oldjson', JSON.stringify({ u: 'alice', g: 'gen-old', sg: 'epoch-old' }));
+  fixtureAccount(db,kv,'alice');
+  kv.vals.set('sess4_old', 'alice');
+  kv.vals.set('sess4_oldjson', JSON.stringify({ u: 'alice', g: 'gen-old', sg: 'epoch-old' }));
   const env = { FEEDBACK_KV: kv, DB: db };
   for (const token of ['old', 'oldjson']) {
     const res = await worker.fetch(new Request(origin + '/api/convs', { headers: { authorization: 'Bearer ' + token } }), env);
@@ -270,7 +272,8 @@ test('17 retention does not rewrite unchanged overflow flags at 50, 100 and 500 
 test('18 concurrent saves from many isolates keep distinct conversations', async () => {
   const kv = makeKV(), db = makeD1();
   kv.vals.set('user_alice', JSON.stringify({ g: 'gen-alice' }));
-  kv.vals.set('sess_tok', 'alice');
+  fixtureAccount(db,kv,'alice');
+  kv.vals.set('sess4_tok', JSON.stringify({u:'alice',g:'gen-alice',sg:''}));
   const sizes = [1, 2, 10, 42, 100];
   for (const n of sizes) {
     const workers = [];
@@ -372,7 +375,8 @@ test('replacing a legacy conv body queues that legacy key for GC', async () => {
 test('old session cannot use chat after same-name re-registration', async () => {
   const kv = makeKV(), db = makeD1();
   kv.vals.set('user_alice', JSON.stringify({ g: 'gen-new', sg: 'epoch-new' }));
-  kv.vals.set('sess_old', 'alice');
+  fixtureAccount(db,kv,'alice');
+  kv.vals.set('sess4_old', JSON.stringify({u:'alice',g:'gen-old',sg:'epoch-old'}));
   const res = await worker.fetch(new Request(origin + '/api/chat', {
     method: 'POST',
     headers: { authorization: 'Bearer old', 'content-type': 'application/json' },
@@ -403,7 +407,7 @@ test('list scan does not clear quarantine when delete-marker reads fail', async 
 
 test('deleted account session cannot use chat or chat-load', async () => {
   const kv = makeKV(), db = makeD1();
-  kv.vals.set('sess_old', 'alice');
+  kv.vals.set('sess4_old',JSON.stringify({u:'alice',g:'gen-old',sg:''}));
   const env = { FEEDBACK_KV: kv, DB: db };
   for (const [path, method] of [['/api/chat', 'POST'], ['/api/chat-load', 'POST'], ['/api/convs', 'GET']]) {
     const res = await worker.fetch(new Request(origin + path, {

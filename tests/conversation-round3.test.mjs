@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { makeD1 } from './d1-shim.mjs';
+import { fixtureAccount, makeD1 } from './d1-shim.mjs';
 
 const workerText = await fs.readFile(new URL('../_worker.js', import.meta.url), 'utf8');
 const workerUrl = 'data:text/javascript;base64,' + Buffer.from(workerText).toString('base64');
@@ -39,8 +39,9 @@ function makeKV() {
 }
 
 function client(kv, db, user, token = 'tok', gen) {
-  kv.vals.set('sess_' + token, JSON.stringify({ u: user, g: gen || ('gen-' + user), sg: 'epoch-' + user }));
+  kv.vals.set('sess4_' + token, JSON.stringify({ u: user, g: gen || ('gen-' + user), sg: 'epoch-' + user }));
   if (!kv.vals.has('user_' + user)) kv.vals.set('user_' + user, JSON.stringify({ g: gen || ('gen-' + user), sg: 'epoch-' + user, ph: 'x' }));
+  fixtureAccount(db,kv,user);
   const env = { FEEDBACK_KV: kv, DB: db, FEEDBACK_ADMIN_KEY: 'fixture' };
   const call = (method, path, body, headers = {}) => worker.fetch(new Request(origin + path, {
     method,
@@ -65,7 +66,8 @@ test('r3-1 retired in D1 with stale KV session is rejected by list/get/save/dele
   const live = client(kv, db, 'bob', 'bobtok', 'gen-bob');
   await live.list();
   kv.vals.set('user_alice', JSON.stringify({ g: 'gen-old', sg: 'e1', ph: 'hash' }));
-  kv.vals.set('sess_old', JSON.stringify({ u: 'alice', g: 'gen-old', sg: 'e1' }));
+  fixtureAccount(db,kv,'alice');
+  kv.vals.set('sess4_old', JSON.stringify({ u: 'alice', g: 'gen-old', sg: 'e1' }));
   db.sql.prepare(`INSERT INTO conv_retired_generation (user_name, generation, retired_at) VALUES ('alice', 'gen-old', 1)`).run();
   const env = { FEEDBACK_KV: kv, DB: db };
   for (const [path, method, body] of [
@@ -130,6 +132,7 @@ test('r3-3 retired account cannot login again even with stale KV user', async ()
     return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
   })();
   kv.vals.set('user_alice', JSON.stringify({ ph: passHash, g: 'gen-old', sg: 'e1' }));
+  fixtureAccount(db,kv,'alice');
   db.sql.prepare(`INSERT INTO conv_retired_generation (user_name, generation, retired_at) VALUES ('alice', 'gen-old', 1)`).run();
   const env = { FEEDBACK_KV: kv, DB: db };
   const res = await worker.fetch(new Request(origin + '/api/auth', {
@@ -138,7 +141,7 @@ test('r3-3 retired account cannot login again even with stale KV user', async ()
     body: JSON.stringify({ action: 'login', username: 'alice', password: '1234' }),
   }), env);
   assert.equal(res.status, 400);
-  assert.equal([...kv.vals.keys()].some(k => k.startsWith('sess_')), false);
+  assert.equal([...kv.vals.keys()].some(k => k.startsWith('sess4_')), false);
 });
 
 test('r3-4 g0/legacy alias retirement blocks no-generation old account', async () => {
@@ -147,7 +150,8 @@ test('r3-4 g0/legacy alias retirement blocks no-generation old account', async (
   await live.list();
   // no g field → conv generation legacy; billing would use g0
   kv.vals.set('user_alice', JSON.stringify({ ph: 'x', sg: 'e0' }));
-  kv.vals.set('sess_old', JSON.stringify({ u: 'alice', g: 'legacy', sg: 'e0' }));
+  fixtureAccount(db,kv,'alice');
+  kv.vals.set('sess4_old', JSON.stringify({ u: 'alice', g: 'legacy', sg: 'e0' }));
   db.sql.prepare(`INSERT INTO conv_retired_generation (user_name, generation, retired_at) VALUES ('alice', 'g0', 1)`).run();
   const env = { FEEDBACK_KV: kv, DB: db };
   const res = await worker.fetch(new Request(origin + '/api/convs', { headers: { authorization: 'Bearer old' } }), env);
@@ -264,6 +268,7 @@ test('r3-10 retire partial failure and repeat is safe; late delete after re-regi
   kv.vals.set('user_alice', JSON.stringify({ g: 'gen-new', sg: 'epoch-alice', ph: 'x' }));
   db.sql.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES ('alice', 'gen-new')
     ON CONFLICT(user_name) DO UPDATE SET generation = 'gen-new'`).run();
+  db.sql.exec("UPDATE account_generation SET state='retired' WHERE user_name='alice'");
   const b = client(kv, db, 'alice', 'new', 'gen-new');
   assert.equal((await b.save({ id: 'convnew010', baseVersion: 0, messages: msg(9) })).status, 200);
   // Late deleteUserData for old gen via admin-like path: call retire+delete through worker admin
@@ -425,7 +430,8 @@ test('r3-18 auth retirement check adds limited D1 reads', async () => {
 test('r3-19 g0 claim still imports history for a no-generation legacy account', async () => {
   const kv = makeKV(), db = makeD1();
   kv.vals.set('user_alice', JSON.stringify({ ph: 'x', sg: 'e0' }));
-  kv.vals.set('sess_old', JSON.stringify({ u: 'alice', sg: 'e0' }));
+  fixtureAccount(db,kv,'alice');
+  kv.vals.set('sess4_old', JSON.stringify({ u: 'alice', g:'legacy', sg: 'e0' }));
   kv.vals.set('convs_alice', JSON.stringify([{ id: 'convoldaa1', title: 'old', t: 1 }]));
   kv.vals.set('conv_alice_convoldaa1', JSON.stringify(msg(1)));
   const env = { FEEDBACK_KV: kv, DB: db };

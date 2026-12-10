@@ -1,5 +1,5 @@
 import { siteAssets } from './site-assets.mjs';
-import { makeD1 } from './d1-shim.mjs';
+import { makeD1, seedAccount } from './d1-shim.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -10,8 +10,8 @@ const origin = 'https://deepseekchatkele.pages.dev';
 
 function session() {
   const data = new Map([
-    ['sess_testtoken', 'demo'],
-    ['user_demo', JSON.stringify({ g:'test-generation' })],
+    ['sess4_testtoken', JSON.stringify({u:'demo',g:'test-generation',sg:''})],
+    ['user_demo', JSON.stringify({ g:'test-generation',ph:'fixture' })],
     ['pricing2', JSON.stringify({ pro_hit:0.5, pro_miss:4, pro_out:10, peak_mult:2, search:7 })],
   ]);
   const env = {
@@ -24,6 +24,7 @@ function session() {
     },
     DB: makeD1(),
   };
+  seedAccount(env.DB.sql,'demo',{g:'test-generation'});
   const pending = [];
   const ctx = { waitUntil: promise => pending.push(promise) };
   function request(path, method, body) {
@@ -33,11 +34,11 @@ function session() {
       body: body === undefined ? undefined : JSON.stringify(body),
     }), env, ctx);
   }
-  return { request, data, pending };
+  return { request, data, pending,sql:env.DB.sql };
 }
 
 test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实际记账一致', async (t) => {
-  const { request, data, pending } = session();
+  const { request, data, pending,sql } = session();
   t.mock.method(Date, 'now', () => Date.parse('2026-12-08T02:00:00Z'));
   const answer = 'data: {"choices":[{"delta":{"content":"示例回复"}}]}\n\n';
   const usage = 'data: {"usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":400},"completion_tokens":50,"total_tokens":1050}}\n\n';
@@ -68,10 +69,10 @@ test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实�
   const receipt = JSON.parse(receipts[0].slice(6)).cola_receipt;
   assert.deepEqual(receipt, { inputTokens:1000, costMicros:13200, totalTokens:1050 });
   await Promise.all(pending);
-  const ledger = JSON.parse(data.get('tokens_demo'));
-  assert.equal(ledger.v2.c6, receipt.costMicros);
-  assert.equal(ledger.v2.search, 1);
-  assert.deepEqual(ledger.v2.pro.pk, { hit:400, miss:600, out:50, n:1 });
+  const ledger = sql.prepare('SELECT * FROM account_charge').get();
+  assert.equal(ledger.micros,receipt.costMicros);
+  assert.equal(ledger.searched,1);
+  assert.deepEqual([ledger.model,ledger.peak,ledger.hit,ledger.miss,ledger.output_tokens],['deepseek-v4-pro',1,400,600,50]);
   assert.equal([...data.keys()].some(key => key.startsWith('pend_')), false);
 
   const saved = await request('/api/conv','POST', { messages:[
@@ -94,7 +95,7 @@ test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实�
 });
 
 test('上游缺少用量时不发送精确账单，继续保留预记账', async (t) => {
-  const { request, data, pending } = session();
+  const { request, data, pending,sql } = session();
   t.mock.method(globalThis, 'fetch', async () => new Response(
     'data: {"choices":[{"delta":{"content":"示例回复"}}]}\n\ndata: [DONE]\n\n',
   ));
@@ -103,5 +104,5 @@ test('上游缺少用量时不发送精确账单，继续保留预记账', async
   assert.doesNotMatch(await response.text(), /cola_receipt/);
   await Promise.all(pending);
   assert.equal(data.has('tokens_demo'), false);
-  assert.equal([...data.keys()].filter(key => key.startsWith('pend_')).length, 1);
+  assert.equal(sql.prepare("SELECT count(*) n FROM account_charge WHERE status='pending'").get().n,1);
 });

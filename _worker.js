@@ -294,11 +294,6 @@ function convGenerationOf(user) {
   if (user && typeof user.g === 'string' && user.g) return user.g;
   return 'legacy';
 }
-function sessionGenerationMatches(sessGeneration, accountGeneration) {
-  if (!sessGeneration) return true;
-  if (sessGeneration === accountGeneration) return true;
-  return isLegacyGenerationAlias(sessGeneration) && isLegacyGenerationAlias(accountGeneration);
-}
 async function isGenerationRetired(db, username, generation) {
   const aliases = generationAliases(generation);
   const placeholders = aliases.map(function () { return '?'; }).join(',');
@@ -308,74 +303,101 @@ async function isGenerationRetired(db, username, generation) {
   const res = await stmt.bind.apply(stmt, [username].concat(aliases)).run();
   return ((res && res.results) || []).length > 0;
 }
-// 公共身份验证：KV session/账号 + D1 退役状态。已配置 DB 时查询失败一律拒绝；未绑定 DB 时无法核对退役，仅靠 KV。
+export const ACCOUNT_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS account_generation (
+      user_name TEXT NOT NULL, generation TEXT NOT NULL, epoch TEXT NOT NULL, pass_hash TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('active','cleaning','retired')), legacy_key INTEGER NOT NULL,
+      ip TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+      base_usage TEXT, amount INTEGER NOT NULL DEFAULT 0, searches INTEGER NOT NULL DEFAULT 0, estimated INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_name,generation)
+    )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS account_active ON account_generation(user_name) WHERE state='active'`,
+  `CREATE TABLE IF NOT EXISTS account_charge (
+      user_name TEXT NOT NULL, generation TEXT NOT NULL, receipt TEXT NOT NULL,
+      micros INTEGER NOT NULL, searched INTEGER NOT NULL, started INTEGER NOT NULL,
+      status TEXT NOT NULL, model TEXT, peak INTEGER, hit INTEGER, miss INTEGER, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, PRIMARY KEY(user_name,generation,receipt)
+    )`,
+  `CREATE TRIGGER IF NOT EXISTS account_charge_insert AFTER INSERT ON account_charge BEGIN
+    UPDATE account_generation SET amount=amount+NEW.micros, searches=searches+NEW.searched,
+      estimated=estimated+(NEW.status<>'actual') WHERE user_name=NEW.user_name AND generation=NEW.generation;
+  END`,
+  `CREATE TRIGGER IF NOT EXISTS account_charge_adjust AFTER UPDATE ON account_charge WHEN
+    NEW.micros<>OLD.micros OR NEW.searched<>OLD.searched OR (NEW.status='actual')<>(OLD.status='actual') BEGIN
+    UPDATE account_generation SET amount=amount+NEW.micros-OLD.micros, searches=searches+NEW.searched-OLD.searched,
+      estimated=estimated+(NEW.status<>'actual')-(OLD.status<>'actual') WHERE user_name=NEW.user_name AND generation=NEW.generation;
+  END`,
+  `CREATE TRIGGER IF NOT EXISTS account_password_epoch BEFORE UPDATE OF pass_hash ON account_generation
+    WHEN NEW.state='active' AND NEW.pass_hash<>OLD.pass_hash AND (NEW.epoch=OLD.epoch OR NEW.epoch='')
+    BEGIN SELECT RAISE(ABORT,'password change requires a new epoch'); END`,
+  `CREATE TABLE IF NOT EXISTS account_inventory (id INTEGER PRIMARY KEY CHECK(id=1), deleted_micros INTEGER NOT NULL DEFAULT 0, deleted_count INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS account_staging (generation TEXT PRIMARY KEY, user_name TEXT NOT NULL, expires_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS account_staging_expiry ON account_staging(expires_at)`,
+  `CREATE TABLE IF NOT EXISTS account_cleanup_key (user_name TEXT NOT NULL, generation TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(user_name,generation,key))`,
+  `CREATE INDEX IF NOT EXISTS account_charge_pending ON account_charge(started) WHERE status='pending'`,
+];
+function credentialKey(name, generation) {
+  return 'credential:' + name + ':' + generation;
+}
+function parseCredential(raw) {
+  const u = JSON.parse(raw);
+  if (!u || typeof u !== 'object' || Array.isArray(u) ||
+      ('g' in u && (typeof u.g !== 'string' || !u.g)) ||
+      ('sg' in u && typeof u.sg !== 'string') || ('ph' in u && typeof u.ph !== 'string')) throw Error('账号记录异常');
+  return u;
+}
+async function verifyStoredCredential(kv, name, account) {
+  const key = account.legacy_key ? 'user_' + name : credentialKey(name, account.generation);
+  const raw = await kv.get(key);
+  if (!raw) throw Error('账号记录暂时不可见');
+  const user = parseCredential(raw);
+  if (!user.ph || convGenerationOf(user) !== account.generation ||
+      (user.sg || '') !== account.epoch || user.ph !== account.pass_hash) throw Error('账号凭据不一致');
+}
+
+const ACCOUNT_NOT_RETIRED = `NOT EXISTS (
+  SELECT 1 FROM conv_retired_generation r WHERE r.user_name=a.user_name
+    AND (r.generation=a.generation OR (a.generation IN ('g0','legacy') AND r.generation IN ('g0','legacy')))
+)`;
+async function currentAccount(env, name) {
+  await ensureConvDb(env.DB);
+  const account = (await env.DB.prepare(`SELECT a.generation,a.epoch,a.pass_hash,a.legacy_key
+    FROM account_inventory i LEFT JOIN account_generation a
+    ON a.user_name=? AND a.state='active' AND ${ACCOUNT_NOT_RETIRED} WHERE i.id=1`).bind(name).run()).results[0];
+  if (!account) throw Error('账号清单尚未核准');
+  if (!account.generation) return null;
+  await verifyStoredCredential(env.FEEDBACK_KV, name, account);
+  return account;
+}
 async function resolveAuthIdentity(request, env) {
   const auth = request.headers.get('Authorization') || '';
   const m = auth.match(/^Bearer\s+(\S+)$/);
   const token = m ? m[1] : new URL(request.url).searchParams.get('token');
   if (!token || !env.FEEDBACK_KV) return { error: json({ ok: false, error: '未登录' }, 401) };
   let sessRaw;
-  try { sessRaw = await env.FEEDBACK_KV.get('sess_' + token); } catch (e) {
+  try { sessRaw = await env.FEEDBACK_KV.get('sess4_' + token); } catch (e) {
     return { error: json({ ok: false, error: '登录状态暂时无法确认，请重试' }, 503) };
   }
   const sess = parseSessionRecord(sessRaw);
   if (!sess) return { error: json({ ok: false, error: '未登录' }, 401) };
   const username = sess.username;
-  let userRaw;
-  try { userRaw = await env.FEEDBACK_KV.get('user_' + username); } catch (e) {
+  try {
+    const a = await currentAccount(env, username);
+    if (!a || sess.generation !== a.generation || sess.epoch !== a.epoch)
+      return { error: json({ ok: false, error: '未登录' }, 401) };
+    return { username, generation: a.generation, legacyKey:!!a.legacy_key };
+  } catch {
     return { error: json({ ok: false, error: '登录状态暂时无法确认，请重试' }, 503) };
   }
-  if (!userRaw) return { error: json({ ok: false, error: '未登录' }, 401) };
-  let user = null;
-  try { user = JSON.parse(userRaw); } catch (e) { user = null; }
-  const generation = convGenerationOf(user);
-  const epoch = user && typeof user.sg === 'string' ? user.sg : '';
-  if (!sessionGenerationMatches(sess.generation, generation)) return { error: json({ ok: false, error: '未登录' }, 401) };
-  if (epoch && sess.epoch !== epoch) return { error: json({ ok: false, error: '未登录' }, 401) };
-  if (env.DB) {
-    try {
-      await ensureConvDb(env.DB);
-      if (await isGenerationRetired(env.DB, username, generation)) {
-        return { error: json({ ok: false, error: '未登录' }, 401) };
-      }
-    } catch (e) {
-      return { error: json({ ok: false, error: '登录状态暂时无法确认，请重试' }, 503) };
-    }
-  }
-  return { username: username, generation: generation };
 }
-async function getUserByToken(request, env) {
-  const who = await resolveAuthIdentity(request, env);
-  if (who.error) return null;
-  return who.username;
-}
-
 function parseSessionRecord(raw) {
-  if (!raw) return null;
-  if (raw.charAt(0) === '{') {
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed.u === 'string' && parsed.u) {
-        return { username: parsed.u, generation: typeof parsed.g === 'string' ? parsed.g : null, epoch: typeof parsed.sg === 'string' ? parsed.sg : '' };
-      }
-    } catch (e) { return null; }
-    return null;
-  }
-  return { username: raw, generation: null, epoch: '' };
+  try {
+    const record = JSON.parse(raw);
+    if (record && typeof record.u === 'string' && record.u && typeof record.g === 'string' && record.g &&
+        typeof record.sg === 'string') return { username:record.u, generation:record.g, epoch:record.sg };
+  } catch { /* Unreadable sessions have no authority. */ }
+  return null;
 }
 const REGISTER_LIMIT = 100;
 const REGISTRATION_HOLD_MS = 10 * 60000;
-
-async function registeredUserKeys(kv) {
-  const keys = [];
-  let cursor;
-  do {
-    const page = await kv.list({ prefix: 'user_', cursor });
-    for (const key of page.keys) keys.push(key.name);
-    cursor = page.list_complete ? undefined : page.cursor;
-  } while (cursor);
-  return keys;
-}
 
 const registrationReady = new WeakSet();
 async function registrationDb(db) {
@@ -398,16 +420,14 @@ async function registrationDb(db) {
   return db;
 }
 
-// 两处统计共用这段 SQL，同一个用户名即使同时见于 KV 和 D1，也只算一个。
+// 活跃账号和未到期的注册预留按用户名去重。
 const REGISTRATION_COUNT_SQL = `SELECT COUNT(*) FROM (
-  SELECT value FROM json_each(?) UNION SELECT user_key FROM registration_hold WHERE expires_at > ?
+  SELECT 'user_' || user_name FROM account_generation WHERE state='active' UNION SELECT user_key FROM registration_hold WHERE expires_at > ?
 )`;
 const INVALIDATE_REGISTRATION_COUNT = 'UPDATE registration_count_cache SET valid_until = 0, revision = revision + 1 WHERE id = 1';
 
 async function reserveRegistration(env, key, generation, passHash) {
   try {
-    const visible = await registeredUserKeys(env.FEEDBACK_KV);
-    if (visible.includes(key)) return json({ ok: false, error: '用户名已存在，请直接登录' }, 400);
     const now = Date.now();
     const until = now + REGISTRATION_HOLD_MS;
     const db = await registrationDb(env.DB);
@@ -419,10 +439,13 @@ async function reserveRegistration(env, key, generation, passHash) {
         .bind(generation, until, key, key, passHash),
       db.prepare(`INSERT OR IGNORE INTO registration_hold (user_key, generation, expires_at)
         SELECT ?, ?, ? WHERE (${REGISTRATION_COUNT_SQL}) < ?`)
-        .bind(key, generation, until, JSON.stringify(visible), now, REGISTER_LIMIT),
+        .bind(key, generation, until, now, REGISTER_LIMIT),
       db.prepare(INVALIDATE_REGISTRATION_COUNT +
         ' AND EXISTS (SELECT 1 FROM registration_hold WHERE user_key = ? AND generation = ?)').bind(key, generation),
       db.prepare('SELECT 1 FROM registration_hold WHERE user_key = ?').bind(key),
+      db.prepare(`INSERT INTO account_staging(generation,user_name,expires_at)
+        SELECT generation,substr(user_key,6),expires_at FROM registration_hold WHERE user_key=? AND generation=?`)
+        .bind(key,generation),
     ]);
     if (renewed.meta.changes || inserted.meta.changes) return null;
     if (existing.results.length) return json({ ok: false, error: '该用户名有待确认的注册，请稍后重试' }, 503);
@@ -462,99 +485,60 @@ async function handleAuth(request, env) {
     const tsOk = await verifyTurnstile(tsToken, env.TURNSTILE_SECRET_KEY, ip);
     if (!tsOk) return json({ ok: false, error: '人机验证失败，请重试' }, 400);
   }
-  const ukey = 'user_' + username.toLowerCase();
-  const passHash = await sha256('ds:' + username.toLowerCase() + ':' + password);
-  if (action === 'register') {
-    const exists = await kv.get(ukey);
-    if (exists) return json({ ok: false, error: '用户名已存在，请直接登录' }, 400);
-    const generation = newGen();
-    const denied = await reserveRegistration(env, ukey, generation, passHash);
-    if (denied) return denied;
-    const regIp = request.headers.get('cf-connecting-ip') || '';
-    try {
-      const sessionEpoch = newGen();
-      if (env.DB) {
-        try {
-          await ensureConvDb(env.DB);
-          const retired = await env.DB.prepare(`SELECT 1 AS ok FROM conv_retired_generation WHERE user_name = ? LIMIT 1`).bind(username.toLowerCase()).run();
-          const claimRes = await env.DB.prepare(`SELECT generation FROM conv_legacy_claim WHERE user_name = ?`).bind(username.toLowerCase()).run();
-          const claim = ((claimRes && claimRes.results) || [])[0];
-          const hadRetired = ((retired && retired.results) || []).length > 0;
-          if (hadRetired || (claim && claim.generation !== generation)) {
-            await env.DB.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES (?, '__retired__')
-              ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).bind(username.toLowerCase()).run();
-          }
-        } catch (e) {
-          return json({ ok: false, error: '旧对话隔离没有确认，没有创建账号，请稍后重试' }, 503);
-        }
-      }
-      await kv.put(ukey, JSON.stringify({ ph: passHash, t: Date.now(), ip: regIp, g: generation, sg: sessionEpoch }));
-    } catch {
-      // KV 的失败回执不能证明写入未提交；允许原凭据重试，避免换密码覆盖账号。
-      try {
-        await env.DB.prepare(`INSERT OR REPLACE INTO registration_retry (user_key, generation, pass_hash)
-          SELECT user_key, generation, ? FROM registration_hold WHERE user_key = ? AND generation = ?`)
-          .bind(passHash, ukey, generation).run();
-      } catch { /* 无法确认预留状态时，仍按原到期时间释放 */ }
-      return json({ ok: false, error: '无法确认账号已保存，请稍后重试' }, 503);
-    }
-  } else {
-    const raw = await kv.get(ukey);
-    if (!raw) return json({ ok: false, error: '用户不存在，请先注册' }, 400);
-    let loginUser = null;
-    try {
-      loginUser = JSON.parse(raw);
-      if (loginUser.ph !== passHash) return json({ ok: false, error: '密码错误' }, 401);
-    } catch { return json({ ok: false, error: '账户异常' }, 500); }
-    const loginGeneration = convGenerationOf(loginUser);
-    if (env.DB) {
-      try {
-        await ensureConvDb(env.DB);
-        if (await isGenerationRetired(env.DB, username.toLowerCase(), loginGeneration)) {
-          return json({ ok: false, error: '用户不存在，请先注册' }, 400);
-        }
-      } catch (e) {
-        return json({ ok: false, error: '暂时无法确认账号状态，请稍后重试' }, 503);
-      }
-    }
-  }
-  const token = randToken();
-  let sessionGeneration = 'legacy';
-  let sessionEpoch = '';
+  const name = username.toLowerCase();
+  const key = 'user_' + name;
+  const db = env.DB;
   try {
-    const uraw = await kv.get('user_' + username.toLowerCase());
-    if (uraw) {
-      const u = JSON.parse(uraw);
-      sessionGeneration = convGenerationOf(u);
-      if (u && typeof u.sg === 'string' && u.sg) sessionEpoch = u.sg;
-    }
-  } catch (e) {}
-  if (env.DB) {
-    try {
-      await ensureConvDb(env.DB);
-      if (await isGenerationRetired(env.DB, username.toLowerCase(), sessionGeneration)) {
-        return json({ ok: false, error: '用户不存在，请先注册' }, 400);
+    let a = await currentAccount(env, name);
+    const passHash = await sha256('ds:' + name + ':' + password);
+    if (action === 'register') {
+      if (a) return json({ ok: false, error: '用户名已存在，请直接登录' }, 400);
+      const generation = crypto.randomUUID(), epoch = crypto.randomUUID();
+      const denied = await reserveRegistration(env, key, generation, passHash);
+      if (denied) return denied;
+      try {
+        await kv.put(credentialKey(name,generation), JSON.stringify({ g:generation, sg:epoch, ph:passHash }));
+      } catch {
+        await db.prepare(`INSERT OR REPLACE INTO registration_retry SELECT user_key,generation,?
+          FROM registration_hold WHERE user_key=? AND generation=?`).bind(passHash,key,generation).run();
+        throw Error('账号写入失败');
       }
-    } catch (e) {
-      return json({ ok: false, error: '暂时无法确认账号状态，请稍后重试' }, 503);
-    }
-  }
-  await kv.put('sess_' + token, JSON.stringify({ u: username.toLowerCase(), g: sessionGeneration, sg: sessionEpoch }), { expirationTtl: 30*24*3600 });
-  const devId = getDeviceId(request);
-  if (devId) {
-    try {
-      const uk = 'user_' + username.toLowerCase();
-      const uraw = await kv.get(uk);
-      if (uraw) {
-        const u = JSON.parse(uraw);
-        u.dev = devId;
-        await kv.put(uk, JSON.stringify(u));
+      const [activated] = await db.batch([
+        db.prepare(`INSERT OR IGNORE INTO account_generation(user_name,generation,epoch,pass_hash,state,legacy_key,ip)
+          SELECT ?,?,?,?,'active',0,? FROM registration_hold WHERE user_key=? AND generation=? AND expires_at>?`)
+          .bind(name,generation,epoch,passHash,request.headers.get('cf-connecting-ip') || '',key,generation,Date.now()),
+        db.prepare(`INSERT OR IGNORE INTO conv_migration(user_name,generation,status,updated_at)
+          SELECT ?,?,'done',? FROM account_generation WHERE user_name=? AND generation=? AND state='active'`)
+          .bind(name,generation,Date.now(),name,generation),
+        db.prepare(`DELETE FROM account_staging WHERE generation=? AND EXISTS
+          (SELECT 1 FROM account_generation WHERE user_name=? AND generation=?)`).bind(generation,name,generation)
+      ]);
+      if (!activated.meta.changes) {
+        await kv.delete(credentialKey(name,generation));
+        throw Error('注册预留已失效');
       }
-    } catch(e){}
+      a = { generation, epoch, pass_hash:passHash };
+    } else {
+      if (!a) return json({ ok:false,error:'用户不存在，请先注册' },400);
+      if (a.pass_hash !== passHash) return json({ ok:false,error:'密码错误' },401);
+    }
+    const token = randToken();
+    const condition = "user_name=? AND generation=? AND epoch=? AND pass_hash=? AND state='active'";
+    const identity = [name, a.generation, a.epoch, passHash];
+    const dev = getDeviceId(request);
+    if (dev) await db.prepare('UPDATE account_generation SET device=? WHERE ' + condition)
+      .bind(dev,...identity).run();
+    await kv.put('sess4_' + token, JSON.stringify({u:name,g:a.generation,sg:a.epoch}), { expirationTtl:30*24*3600 });
+    await verifyStoredCredential(kv, name, a);
+    const confirmation = await db.prepare('SELECT 1 FROM account_generation a WHERE ' + condition + ' AND ' + ACCOUNT_NOT_RETIRED)
+      .bind(...identity).run();
+    if (!confirmation.results.length) return json({ok:false,error:'账号状态已变化'},401);
+    return json({ok:true,token,username});
+  } catch {
+    return json({ok:false,error:'暂时无法确认账号状态，请稍后重试'},503);
   }
-  return json({ ok: true, token, username });
 }
-// ---------- 多会话历史 ----------
+
 function convId(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
 function cleanMessages(messages){
   messages = Array.isArray(messages) ? messages.slice(-60) : [];
@@ -589,35 +573,8 @@ function cleanMessages(messages){
     return out;
   });
 }
-// 兼容旧版单会话：迁移到新格式
-async function migrateOldHist(kv, username){
-  try {
-    const old = await kv.get('hist_' + username);
-    if (!old) return;
-    const msgs = JSON.parse(old);
-    if (!Array.isArray(msgs) || !msgs.length) { await kv.delete('hist_' + username); return; }
-    const id = convId();
-    const firstUser = msgs.find(function(m){ return m.role === 'user'; });
-    let title = '旧对话';
-    if (firstUser) {
-      const t = Array.isArray(firstUser.content) ? (firstUser.content.find(function(p){return p.type==='text';})||{}).text : firstUser.content;
-      title = String(t||'旧对话').slice(0,20) || '旧对话';
-    }
-    await kv.put('conv_' + username + '_' + id, JSON.stringify(cleanMessages(msgs)));
-    await kv.put('convs_' + username, JSON.stringify([{ id, title, t: Date.now() }]));
-    await kv.delete('hist_' + username);
-  } catch(e){}
-}
-// ---- 对话列表 ----
-// 每个对话的条目同时写在 conv_<用户>_<id> 键的 metadata 里（只写自己的键，互不覆盖）；
-// convs_<用户> 汇总列表仍是主数据来源（兼容旧数据）。汇总列表是“读-改-写”，并发写可能丢条目，
-// 所以偶尔（见 CONV_RECOVERY_MS）用一次 kv.list 读 metadata，把汇总列表里丢了的对话找回来。
-// kv.list 免费额度每天只有 1000 次，因此平时的列表请求不做 kv.list。
-// convdel_<用户>_<id> 是删除标记：已删除的对话不会被迟到的保存请求或 metadata 恢复。
 const CONV_ID_RE = /^[a-z0-9]{5,20}$/;
-const CONV_DEL_TTL = 7 * 24 * 3600;
 const CONV_RECOVERY_MS = 60 * 60 * 1000;
-const convRecoveryAt = new Map(); // 每个 isolate 里每个用户上次做 metadata 找回的时间；只是个时间戳，不涉及跨请求 I/O
 async function readConvSummary(kv, username){
   // 读失败要抛出去。迁移不能把“汇总读不到”当成“汇总是空的”，否则会把迁移标成 done。
   const raw = await kv.get('convs_' + username);
@@ -643,55 +600,11 @@ async function readKeysStrict(kv, keys){
 }
 const convDelKey = (username, id) => 'convdel_' + username + '_' + id;
 // 保留最新的 50 个对话，删掉其余的键（以汇总列表 + metadata 的并集为准）
-async function pruneUserConvs(kv, username, all, extraKeep){
-  // 标记读失败时一律不删任何对话键：宁可不清理，也不能误删还在的对话。
-  if (all.markersOk === false) return all.entries.slice(0, 50);
-  if (all.keyIds.length <= 50) return all.entries.slice(0, 50);
-  const keep = new Set(all.entries.slice(0, 50).map(function(c){ return c.id; }));
-  if (extraKeep) keep.add(extraKeep);
-  try { for (const cid of all.keyIds) if (!keep.has(cid)) await kv.delete('conv_' + username + '_' + cid); } catch(e){}
-  return all.entries.filter(function(c){ return keep.has(c.id); }).slice(0, 50);
-}
-// 汇总列表 ∪ 各对话 metadata。要做一次 kv.list 和一次批量读删除标记，所以只在需要时调用。
-async function collectUserConvs(kv, username, summary){
-  const prefix = 'conv_' + username + '_';
-  const byId = new Map(summary.map(function(c){ return [c.id, c]; }));
-  const keyIds = [], extras = [];
-  try {
-    let cursor;
-    do {
-      const res = await kv.list({ prefix, cursor });
-      for (const k of res.keys) {
-        const id = k.name.slice(prefix.length);
-        keyIds.push(id);
-        const md = k.metadata;
-        const meta = md && md.cv === 1 && Number.isFinite(md.t) ? { id, title: String(md.title || '新对话'), t: md.t, think: md.think || '', web: !!md.web } : null;
-        const cur = byId.get(id);
-        if (cur) { if (meta && meta.t > (cur.t || 0)) byId.set(id, meta); }
-        else if (meta) extras.push(meta);
-      }
-      cursor = res.list_complete ? undefined : res.cursor;
-    } while (cursor);
-  } catch(e){}
-  // 删除标记：汇总列表可能被并发的保存写回已删除的条目，仅在 metadata 里找到的条目也可能是刚删的。
-  // 标记读不出来时：汇总列表里原有的条目照常显示，但不恢复仅存于 metadata 的条目（宁缺毋滥）。
-  const ids = Array.from(byId.keys()).concat(extras.map(function(c){ return c.id; }));
-  let markers = null;
-  try { markers = await readKeysStrict(kv, ids.map(function(id){ return convDelKey(username, id); })); } catch (e) { markers = null; }
-  if (markers) {
-    for (const id of ids) if (markers.get(convDelKey(username, id))) byId.delete(id);
-    for (const c of extras) if (!markers.get(convDelKey(username, c.id))) byId.set(c.id, c);
-  }
-  const entries = Array.from(byId.values()).sort(function(a, b){ return (b.t || 0) - (a.t || 0); });
-  // markersOk=false：删除标记没读全。这时 entries 里缺少仅存于 metadata 的对话，但它们的键仍在 keyIds 里，
-  // 所以不能拿 entries 当“该保留的”去清理，调用方必须跳过清理。
-  return { entries, keyIds, markersOk: markers !== null };
-}
 // ---- 对话索引：D1 是权威索引，KV 只存正文 ----
 // 正常的保存、列表、读取、删除都不调用 kv.list。
 // 正文写成独立版本键 convb_<用户>_<代际>_<对话>_<随机>，写完后用条件 SQL 把索引指针切过去。
 // 旧保存只有在 baseVersion 等于当前版本时才能切换指针；已删除的行不会被保存改回未删除。
-// 超出最新 50 条的对话只把 overflow 标成 1，不删 KV 正文。
+// 超出最新 50 条的对话保留正文和索引行，在读取时截取列表。
 // 旧的 hist_ / convs_ / conv_ / convdel_ 只读入 D1，迁移过程不删除这些键。
 const CONV_KEEP = 50;
 const CONV_LIST_DAILY_BUDGET = 600;
@@ -699,6 +612,7 @@ const convDbReady = new WeakSet();
 const convDbPending = new WeakMap();
 
 async function ensureConvDb(db) {
+  if (!db) throw Error('D1 unavailable');
   if (convDbReady.has(db)) return;
   if (convDbPending.has(db)) return convDbPending.get(db);
   const pending = (async () => {
@@ -721,6 +635,7 @@ async function ensureConvDb(db) {
 async function ensureConvDbNow(db) {
   if (convDbReady.has(db)) return;
   const schemaStatements = [
+    ...ACCOUNT_SCHEMA.map(query => db.prepare(query)),
     db.prepare(`CREATE TABLE IF NOT EXISTS conv_index (
       user_name TEXT NOT NULL,
       generation TEXT NOT NULL,
@@ -774,7 +689,8 @@ async function ensureConvDbNow(db) {
   try { await db.prepare(`ALTER TABLE conv_migration ADD COLUMN next_list_at INTEGER NOT NULL DEFAULT 0`).run(); } catch (e) {}
   try { await db.prepare(`ALTER TABLE conv_index ADD COLUMN last_save_hash TEXT`).run(); } catch (e) {}
   const indexStatements = [
-    db.prepare(`CREATE INDEX IF NOT EXISTS conv_index_list ON conv_index (user_name, generation, deleted, quarantined, overflow, updated_at DESC)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS conv_index_top50 ON conv_index (user_name, generation, deleted, quarantined, updated_at DESC, version DESC, conv_id DESC)`),
+    db.prepare('DROP INDEX IF EXISTS conv_index_list'),
     db.prepare(`CREATE INDEX IF NOT EXISTS conv_index_body ON conv_index (body_key)`),
     db.prepare(`CREATE INDEX IF NOT EXISTS conv_body_gc_age ON conv_body_gc (created_at)`),
   ];
@@ -793,15 +709,11 @@ async function takeConvListBudget(db, now) {
   return !!(res && res.meta && res.meta.changes === 1);
 }
 
-async function resolveConvGeneration(kv, username) {
-  let raw;
-  try { raw = await kv.get('user_' + username); } catch (e) { return { ok: false }; }
-  if (!raw) return { ok: false, missing: true };
+async function resolveConvGeneration(env, username) {
   try {
-    return { ok: true, generation: convGenerationOf(JSON.parse(raw)) };
-  } catch (e) {
-    return { ok: true, generation: 'legacy' };
-  }
+    const a = await currentAccount(env,username);
+    return a ? {ok:true,generation:a.generation} : {ok:false,missing:true};
+  } catch { return {ok:false}; }
 }
 
 function convBodyKey(username, generation, id) {
@@ -856,22 +768,6 @@ async function readIndexRow(db, username, generation, id) {
     FROM conv_index WHERE user_name = ? AND generation = ? AND conv_id = ?`).bind(username, generation, id).all();
   const rows = (res && res.results) || [];
   return rows[0] || null;
-}
-
-async function applyConvRetention(db, username, generation) {
-  // 最新 50 条是列表展示限制，不是存储删除。这里只改 overflow 标记，且只更新状态真的变了的行。
-  const keep = `SELECT conv_id FROM conv_index
-      WHERE user_name = ? AND generation = ? AND deleted = 0 AND quarantined = 0
-      ORDER BY updated_at DESC, version DESC, conv_id DESC
-      LIMIT ${CONV_KEEP}`;
-  await db.batch([
-    db.prepare(`UPDATE conv_index SET overflow = 0
-      WHERE user_name = ? AND generation = ? AND deleted = 0 AND overflow = 1
-        AND conv_id IN (${keep})`).bind(username, generation, username, generation),
-    db.prepare(`UPDATE conv_index SET overflow = 1
-      WHERE user_name = ? AND generation = ? AND deleted = 0 AND overflow = 0
-        AND conv_id NOT IN (${keep})`).bind(username, generation, username, generation),
-  ]);
 }
 
 async function listIndexedConvs(db, username, generation) {
@@ -1142,7 +1038,6 @@ async function migrateUserConversations(env, username, generation, options) {
   if (complete) {
     if (await migrationStillActive(db, username, generation)) {
       await updateMigrationIfActive(db, username, generation, 'done', null);
-      await applyConvRetention(db, username, generation);
       return { status: 'done' };
     }
     return { status: 'stopped', retired: true };
@@ -1251,7 +1146,7 @@ async function handleConvSave(request, env){
   }
   if (row && row.deleted) return gone();
   if (row && row.quarantined) return unavailable();
-  if (!row || Number(row.version) === 0) {
+  if (who.legacyKey && (!row || Number(row.version) === 0)) {
     let legacyDeleted = false;
     try {
       const claimRes = await env.DB.prepare(`SELECT generation FROM conv_legacy_claim WHERE user_name = ?`).bind(who.username).all();
@@ -1411,7 +1306,6 @@ async function handleConvSave(request, env){
     if (live && live.deleted) return gone();
     return uncertain();
   }
-  try { await applyConvRetention(env.DB, who.username, who.generation); } catch (e) {}
   try { await sweepConvBodyGc(env); } catch (e) {}
   return json({ ok: true, id, title, version: nextVersion });
 }
@@ -1444,13 +1338,12 @@ async function handleConvDelete(request, env){
   } catch (e) {
     return json({ ok: false, error: '删除失败，请重试' }, 503);
   }
-  // 旧删除标记不设过期，回滚到旧代码时也不会因为标记过期而复活。写失败不影响已经提交的 D1 墓碑。
-  try { await env.FEEDBACK_KV.put(convDelKey(who.username, id), '1'); } catch (e) {}
+  // D1 owns the permanent tombstone after cutover.
   try {
     const row = await readIndexRow(env.DB, who.username, who.generation, id);
     const keys = new Set();
     if (row && row.body_key) keys.add(row.body_key);
-    keys.add('conv_' + who.username + '_' + id);
+    if (who.legacyKey) keys.add('conv_' + who.username + '_' + id);
     for (const key of keys) {
       await env.DB.prepare(`INSERT OR IGNORE INTO conv_body_gc (body_key, created_at, reason) VALUES (?, ?, ?)`).bind(key, Date.now(), 'deleted').run();
     }
@@ -1462,7 +1355,7 @@ async function handleConvDelete(request, env){
 
 // ---------- 后台管理 ----------
 function adminPage(env){
-  const html = "<!doctype html>\n<html lang=\"zh\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" />\n    <title>可乐站·DeepSeek 后台</title>\n    <style>\n      * {\n        box-sizing: border-box;\n      }\n      body {\n        margin: 0;\n        background: #0b0b0f;\n        color: #e8e8ec;\n        font-family: -apple-system, sans-serif;\n        padding: 0 16px 40px;\n        max-width: 1080px;\n        margin: 0 auto;\n      }\n      h1 {\n        font-size: 20px;\n      }\n      h2 {\n        font-size: 16px;\n        margin-top: 24px;\n      }\n      .card {\n        background: rgba(20, 20, 26, 0.72);\n        backdrop-filter: blur(6px);\n        -webkit-backdrop-filter: blur(6px);\n        border: 1px solid #2c2c36;\n        border-radius: 14px;\n        padding: 14px;\n        margin-bottom: 10px;\n      }\n      .row {\n        display: flex;\n        justify-content: space-between;\n        align-items: center;\n        gap: 8px;\n      }\n      button {\n        border: none;\n        border-radius: 10px;\n        padding: 9px 14px;\n        font-size: 14px;\n        cursor: pointer;\n      }\n      .bv {\n        background: #2a2a34;\n        color: #e8e8ec;\n      }\n      .bd {\n        background: #3a2028;\n        color: #ff8ba0;\n      }\n      .msg {\n        border-left: 3px solid #2c2c36;\n        padding: 8px 10px;\n        margin: 8px 0;\n        font-size: 14px;\n        line-height: 1.7;\n        white-space: pre-wrap;\n        word-break: break-word;\n      }\n      .admin-msg-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; white-space: normal; }\n      .admin-msg-head .rl { flex: 1; min-width: 0; margin: 0; }\n      .admin-msg-head button, .admin-msg-toggle { padding: 6px 10px; font-size: 12px; }\n      .admin-msg-body { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }\n      .admin-msg-body.is-shortened { max-height: calc(1.7em * 12); overflow: hidden; }\n      .admin-msg-toggle { margin-top: 6px; }\n      .admin-msg-status { color: #b0b0b8; font-size: 12px; }\n      .msg.user {\n        border-color: #4a9eff;\n      }\n      .msg.assistant {\n        border-color: #22c55e;\n      }\n      .rl {\n        font-size: 12px;\n        color: #b0b0b8;\n        margin-bottom: 4px;\n      }\n      #kb {\n        text-align: center;\n        margin-top: 60px;\n      }\n      .hd {\n        display: none;\n      }\n      #ki,\n      .ni {\n        background: #101016;\n        border: 1px solid #2c2c36;\n        border-radius: 10px;\n        color: #e8e8ec;\n        padding: 12px;\n        font-size: 15px;\n        text-align: center;\n      }\n      #ki {\n        width: 220px;\n      }\n      .sm {\n        font-size: 12px;\n        color: #b0b0b8;\n      }\n      .fb-txt.clamp {\n        max-height: 60px;\n        overflow: hidden;\n      }\n      .blue {\n        color: #4a9eff;\n        font-size: 12px;\n      }\n      .bbar {\n        background: rgba(20, 20, 26, 0.72);\n        backdrop-filter: blur(6px);\n        -webkit-backdrop-filter: blur(6px);\n        border: 1px solid #2c2c36;\n        border-radius: 12px;\n        padding: 10px 12px;\n        margin: 10px 0;\n      }\n      .bbar .br2 {\n        display: flex;\n        gap: 8px;\n        flex-wrap: wrap;\n      }\n      .bbar .br2 button {\n        padding: 7px 12px;\n        font-size: 12px;\n        border-radius: 8px;\n      }\n      .bcount {\n        font-size: 12px;\n        color: #4a9eff;\n        margin-left: 8px;\n      }\n      .card.sel {\n        border-color: #4a9eff;\n        background: #16202f;\n      }\n      .tg {\n        background: #4a9eff22;\n        color: #4a9eff;\n        border-radius: 6px;\n        padding: 2px 6px;\n        font-size: 11px;\n      }\n      .tg2 {\n        background: #22c55e22;\n        color: #22c55e;\n        border-radius: 6px;\n        padding: 2px 6px;\n        font-size: 11px;\n      }\n      .topbar {\n        position: sticky;\n        top: 0;\n        z-index: 50;\n        background: #0b0b0fe6;\n        backdrop-filter: blur(8px);\n        -webkit-backdrop-filter: blur(8px);\n        padding: 12px 0 0;\n        margin-bottom: 14px;\n        border-bottom: 1px solid #2c2c36;\n      }\n      .topbar h1 {\n        margin: 0 0 10px;\n        font-size: 18px;\n        display: flex;\n        align-items: center;\n        justify-content: space-between;\n        gap: 8px;\n      }\n      .tabs {\n        display: flex;\n        gap: 4px;\n        overflow-x: auto;\n        scrollbar-width: none;\n      }\n      .tabs::-webkit-scrollbar {\n        display: none;\n      }\n      @media (max-width: 520px) {\n        .tab {\n          padding: 8px 9px !important;\n          font-size: 13px;\n        }\n        .tabs {\n          -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent);\n          mask-image: linear-gradient(90deg, #000 88%, transparent);\n        }\n        .tabs.end {\n          -webkit-mask-image: none;\n          mask-image: none;\n        }\n      }\n      .tab {\n        background: transparent;\n        color: #b0b0b8;\n        border-radius: 10px 10px 0 0;\n        padding: 9px 14px;\n        white-space: nowrap;\n        border-bottom: 2px solid transparent;\n      }\n      .tab.on {\n        color: #e8e8ec;\n        border-bottom-color: #4a9eff;\n        background: rgba(20, 20, 26, 0.72);\n        backdrop-filter: blur(6px);\n        -webkit-backdrop-filter: blur(6px);\n      }\n      .pane {\n        display: none;\n      }\n      .pane.on {\n        display: block;\n      }\n      .sec-hd {\n        display: flex;\n        align-items: center;\n        justify-content: space-between;\n        gap: 8px;\n        flex-wrap: wrap;\n        margin: 4px 0 10px;\n      }\n      .sec-hd h2 {\n        margin: 0;\n      }\n      .stats {\n        display: grid;\n        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));\n        gap: 10px;\n        margin-bottom: 10px;\n      }\n      .stat {\n        background: rgba(20, 20, 26, 0.72);\n        backdrop-filter: blur(6px);\n        -webkit-backdrop-filter: blur(6px);\n        border: 1px solid #2c2c36;\n        border-radius: 14px;\n        padding: 14px;\n        min-width: 0;\n      }\n      .stat .k {\n        font-size: 12px;\n        color: #b0b0b8;\n      }\n      .stat .v {\n        font-size: 22px;\n        font-weight: 600;\n        margin-top: 6px;\n        word-break: break-all;\n      }\n      .stat .s {\n        font-size: 12px;\n        color: #b0b0b8;\n        margin-top: 4px;\n      }\n      .ptab {\n        width: 100%;\n        border-collapse: collapse;\n        font-size: 14px;\n        margin-top: 8px;\n      }\n      .ptab th,\n      .ptab td {\n        padding: 6px 4px;\n        text-align: center;\n        border-bottom: 1px solid #22222a;\n      }\n      .ptab th {\n        color: #b0b0b8;\n        font-weight: 500;\n        font-size: 12px;\n      }\n      .ptab td:first-child,\n      .ptab th:first-child {\n        text-align: left;\n      }\n      .ni {\n        width: 76px;\n        padding: 6px;\n        font-size: 14px;\n        border-radius: 8px;\n      }\n      .ulist {\n        display: grid;\n        grid-template-columns: 1fr;\n        gap: 10px;\n      }\n      .ulist > .card {\n        margin-bottom: 0;\n      }\n      .ucard .row {\n        align-items: flex-start;\n      }\n      .ucard .row > div:first-child {\n        flex: 1;\n        min-width: 0;\n      }\n      .ucard .acts {\n        flex-shrink: 0;\n        display: flex;\n        gap: 6px;\n        flex-wrap: wrap;\n        justify-content: flex-end;\n      }\n      .ucard .acts button {\n        padding: 6px 10px;\n        font-size: 12px;\n        border-radius: 8px;\n      }\n      .ucard .meta {\n        margin-top: 4px;\n        line-height: 1.6;\n        word-break: break-all;\n      }\n      .cost {\n        display: inline-block;\n        margin-top: 6px;\n        color: #4a9eff;\n        font-size: 13px;\n        font-weight: 600;\n      }\n      .two {\n        display: grid;\n        grid-template-columns: 1fr;\n        gap: 16px;\n      }\n      .fld {\n        background: #101016;\n        border: 1px solid #2c2c36;\n        border-radius: 8px;\n        color: #e8e8ec;\n        padding: 8px;\n        font-size: 14px;\n      }\n      @media (min-width: 900px) {\n        .ulist {\n          grid-template-columns: 1fr 1fr;\n        }\n        .two {\n          grid-template-columns: 1fr 1fr;\n        }\n      }\n      @media (max-width: 520px) {\n        .stat .v {\n          font-size: 18px;\n        }\n        .ucard .row {\n          flex-direction: column;\n        }\n        .ucard .acts {\n          justify-content: flex-start;\n        }\n      }\n      #bgv {\n        position: fixed;\n        inset: 0;\n        overflow: hidden;\n        background: #000;\n        pointer-events: none;\n        z-index: -2;\n      }\n      #bgv .gw {\n        position: absolute;\n        left: 50%;\n        top: 50%;\n        width: max(115vmin, 720px);\n        height: max(115vmin, 720px);\n        transform-origin: center;\n        translate: -50% -50%;\n        animation: gxbreath 70s ease-in-out infinite;\n      }\n      #bgv .gx {\n        width: 100%;\n        height: 100%;\n        background: center/contain no-repeat;\n        opacity: 0.9;\n        -webkit-mask-image: radial-gradient(closest-side, #000 72%, transparent 100%);\n        mask-image: radial-gradient(closest-side, #000 72%, transparent 100%);\n        animation: gxspin 360s linear infinite;\n        will-change: transform;\n      }\n      #bgv.on .gx {\n        background-image: url(\"/bg-galaxy-v1.jpg\");\n      }\n      @keyframes gxspin {\n        to { transform: rotate(-360deg); }\n      }\n      @keyframes gxbreath {\n        0%, 100% { transform: scale(1); }\n        50% { transform: scale(1.08); }\n      }\n      @media (prefers-reduced-motion: reduce), (update: slow) {\n        #bgv .gw, #bgv .gx { animation: none; will-change: auto; }\n      }\n      .credit {\n        margin: 28px 0 8px;\n        padding: 8px 12px;\n        border-radius: 10px;\n        background: rgba(0, 0, 0, 0.7);\n        color: #c8c8d0;\n        font-size: 12px;\n        line-height: 1.6;\n      }\n      .credit a {\n        color: #8ec5ff;\n      }\n      #mn h2,\n      #mn .sec-hd + .sm,\n      #mn > .pane > .sm {\n        text-shadow: 0 1px 2px #000, 0 0 10px rgba(0, 0, 0, 0.95);\n      }\n      @media (max-width: 520px) {\n        .card, .bbar, .stat, .tab.on, .topbar {\n          backdrop-filter: none;\n          -webkit-backdrop-filter: none;\n        }\n        .card, .bbar, .stat {\n          background: rgba(20, 20, 26, 0.9);\n        }\n      }\n      body::after {\n        content: \"\";\n        position: fixed;\n        inset: 0;\n        background: radial-gradient(ellipse at center, rgba(11, 11, 16, 0.5), rgba(11, 11, 16, 0.65));\n        pointer-events: none;\n        z-index: -1;\n      }\n    </style>\n  </head>\n  <body>\n    <div id=\"bgv\" aria-hidden=\"true\"><div class=\"gw\"><div class=\"gx\"></div></div></div>\n    <div id=\"kb\">\n      <h1>可乐站·DeepSeek 后台</h1>\n      <p class=\"sm\">请输入管理密码</p>\n      <input type=\"password\" id=\"ki\" /><br /><br /><button\n        class=\"bv\"\n        id=\"goBtn\"\n      >\n        进入\n      </button>\n      <div id=\"lm\" style=\"margin-top: 10px; min-height: 20px\"></div>\n    </div>\n    <div id=\"mn\" class=\"hd\">\n      <div class=\"topbar\">\n        <h1><span>可乐站·DeepSeek 后台</span></h1>\n        <div class=\"tabs\" id=\"tabs\">\n          <button class=\"tab on\" data-p=\"ov\">📊 概览</button>\n          <button class=\"tab\" data-p=\"us\">👥 用户</button>\n          <button class=\"tab\" data-p=\"bn\">🔨 封禁 / 黑名单</button>\n          <button class=\"tab\" data-p=\"fb\">💬 反馈</button>\n          <button class=\"tab\" data-p=\"sp\">⚙️ 提示词</button>\n        </div>\n      </div>\n      <div class=\"pane on\" id=\"p_ov\">\n      <div class=\"stats\">\n        <div class=\"stat\"><div class=\"k\">💰 DeepSeek 账户余额</div><div class=\"v\" id=\"balV\">--</div><div class=\"s\"><span id=\"balInfo\">未查询</span> · <button id=\"balBtn\" style=\"background:none;color:#4a9eff;padding:0;font-size:12px\">刷新</button></div></div>\n        <div class=\"stat\"><div class=\"k\">🧾 本站累计消耗</div><div class=\"v\" id=\"sumCost\">--</div><div class=\"s\" id=\"sumNote\">按下方价格计算</div></div>\n        <div class=\"stat\"><div class=\"k\">👥 用户 / 对话</div><div class=\"v\" id=\"sumUsers\">--</div><div class=\"s\" id=\"sumConvs\"></div></div>\n        <div class=\"stat\"><div class=\"k\">🔎 联网搜索</div><div class=\"v\" id=\"sumSearch\">--</div><div class=\"s\">次（开始记录后）</div></div>\n      </div>\n      <div class=\"card\">\n        <div class=\"row\"><b>💰 价格设置</b><span class=\"sm\">空闲时段价 · 元/百万 tokens</span></div>\n        <table class=\"ptab\">\n          <tr><th>模型</th><th>输入·缓存命中</th><th>输入·未命中</th><th>输出</th></tr>\n          <tr><td>Flash</td><td><input class=\"ni\" id=\"pr_fh\" inputmode=\"decimal\" /></td><td><input class=\"ni\" id=\"pr_fi\" inputmode=\"decimal\" /></td><td><input class=\"ni\" id=\"pr_fo\" inputmode=\"decimal\" /></td></tr>\n          <tr><td>Pro</td><td><input class=\"ni\" id=\"pr_ph\" inputmode=\"decimal\" /></td><td><input class=\"ni\" id=\"pr_pi\" inputmode=\"decimal\" /></td><td><input class=\"ni\" id=\"pr_po\" inputmode=\"decimal\" /></td></tr>\n        </table>\n        <div style=\"margin-top: 10px; font-size: 14px; line-height: 2.2\">\n          高峰倍数 <input class=\"ni\" id=\"pr_pk\" inputmode=\"decimal\" /> 　联网搜索 <input class=\"ni\" id=\"pr_sr\" inputmode=\"decimal\" /> 元/千次<br />\n          法定节假日（按空闲价）<input class=\"fld\" id=\"pr_hd\" style=\"width:100%;margin-top:6px;box-sizing:border-box\" placeholder=\"例如 2026-10-01,2026-10-02，用逗号或空格分隔\" />\n        </div>\n        <div style=\"margin-top: 8px\">\n          <button class=\"bv\" id=\"prSave\">保存</button>\n          <button class=\"bv\" id=\"prDef\">恢复官方价</button>\n          <span class=\"sm\" id=\"prMsg\"></span>\n        </div>\n        <p class=\"sm\" style=\"margin-top: 6px; line-height: 1.6\">\n          默认为 DeepSeek 官网价（空闲时段）：Flash 命中 0.02 / 未命中 1 / 输出 4，Pro 命中 0.15 / 未命中 4.5 / 输出 13.5，联网搜索 5 元/千次。北京时间周一至周五 9–12 点、14–18 点为高峰，按倍数加价（官方为 2 倍）；法定节假日官方按空闲价，请在上面填日期（不填就按高峰算）。每次对话的金额在记账时就按当时价格算好存下，改价只影响以后的对话，不会改历史。改版前的旧记录没有分缓存和时段，按当前空闲未命中价估算，标「含估算」。已删除用户的消耗会单独保留在合计里。\n        </p>\n      </div>\n      </div>\n      <div class=\"pane\" id=\"p_us\">\n      <div class=\"sec-hd\"><h2>👥 用户</h2><button class=\"bv\" id=\"rfBtn\">刷新</button></div>\n      <div class=\"bbar\">\n        <div class=\"br2\">\n          <button class=\"bv\" id=\"bSelU\">全选</button\n          ><button class=\"bd\" id=\"bDelU\">删除所选</button\n          ><button class=\"bd\" id=\"bBlkU\">拉黑所选</button\n          ><button class=\"bd\" id=\"bDelBlkU\">删除并拉黑</button\n          ><button class=\"bd\" id=\"bBanU\">封禁所选</button\n          ><button class=\"bv\" id=\"bCanU\">取消选择</button\n          ><span id=\"selUCount\" class=\"bcount\"></span>\n        </div>\n      </div>\n      <div id=\"cvBox\" class=\"card hd\">\n        <div class=\"sec-hd\"><h2 id=\"ct\" class=\"hd\"></h2><button class=\"bv\" id=\"cvClose\">收起，回到用户列表</button></div>\n        <div id=\"cl\"></div>\n        <h2 id=\"mt\" class=\"hd\"></h2>\n        <div id=\"ml\"></div>\n      </div>\n      <div id=\"ul\" class=\"ulist\"></div>\n      </div>\n      <div class=\"pane\" id=\"p_bn\">\n        <div class=\"two\"><div>\n      <div class=\"sec-hd\"><h2>🔨 封禁名单</h2><button class=\"bv\" id=\"banBtn\">刷新</button></div>\n      <div class=\"bbar\">\n        <div class=\"br2\">\n          <button class=\"bv\" id=\"bSelBan\">全选</button\n          ><button class=\"bv\" id=\"bUnbBan\">解除所选</button\n          ><button class=\"bv\" id=\"bCanBan\">取消选择</button\n          ><span id=\"selBanCount\" class=\"bcount\"></span>\n        </div>\n      </div>\n      <div id=\"banl\" style=\"margin-top: 10px\"></div>\n        </div><div>\n      <div class=\"sec-hd\"><h2>🚫 黑名单</h2><button class=\"bv\" id=\"blBtn\">刷新</button></div>\n      <div class=\"bbar\">\n        <div class=\"br2\">\n          <button class=\"bv\" id=\"bSelB\">全选</button\n          ><button class=\"bv\" id=\"bUnbB\">解除所选</button\n          ><button class=\"bv\" id=\"bCanB\">取消选择</button\n          ><span id=\"selBCount\" class=\"bcount\"></span>\n        </div>\n      </div>\n      <div id=\"bl\" style=\"margin-top: 10px\"></div>\n        </div></div>\n      </div>\n      <div class=\"pane\" id=\"p_fb\">\n      <div class=\"sec-hd\"><h2>💬 反馈记录</h2><div style=\"display:flex;gap:8px;align-items:center\">\n      <select id=\"fbSite\" class=\"fld\">\n        <option value=\"[DeepSeek站]\">[DeepSeek站]</option>\n        <option value=\"[刹车站]\">[刹车站]</option>\n        <option value=\"\">全部站点</option>\n      </select>\n      <button class=\"bv\" id=\"fbBtn\">加载反馈</button></div></div>\n      <div class=\"bbar\">\n        <div class=\"br2\">\n          <button class=\"bv\" id=\"bSelF\">全选</button\n          ><button class=\"bd\" id=\"bDelF\">删除所选</button\n          ><button class=\"bv\" id=\"bCanF\">取消选择</button\n          ><span id=\"selFCount\" class=\"bcount\"></span>\n        </div>\n      </div>\n      <div id=\"fl\" style=\"margin-top: 10px\"></div>\n      </div>\n      <div class=\"pane\" id=\"p_sp\">\n      <div class=\"sec-hd\"><h2>⚙️ 预设提示词</h2></div>\n      <p class=\"sm\">\n        所有用户、所有对话生效（新对话和继续对话都一样）。清空保存即关闭。每次请求会多消耗提示词长度的输入\n        token。\n      </p>\n      <div class=\"card\">\n        <textarea\n          id=\"sysp\"\n          style=\"\n            width: 100%;\n            min-height: 120px;\n            background: #101016;\n            border: 1px solid #2c2c36;\n            border-radius: 10px;\n            color: #e8e8ec;\n            padding: 10px;\n            font-size: 14px;\n            box-sizing: border-box;\n          \"\n          placeholder=\"例如：你是一个猫娘，说话结尾要加喵~\"\n        ></textarea>\n        <div style=\"margin-top: 10px; display: flex; gap: 8px\">\n          <button class=\"bv\" id=\"syspSave\">保存</button\n          ><button class=\"bv\" id=\"syspLoad\">重新加载</button>\n          </div>\n    </div>\n      </div>\n    </div>\n    <p class=\"credit hd\" id=\"credit\">背景图：<a href=\"https://esahubble.org/images/heic0602a/\" target=\"_blank\" rel=\"noopener\">M101 风车星系，European Space Agency &amp; NASA</a>，按 <a href=\"https://creativecommons.org/licenses/by/4.0/deed.zh-hans\" target=\"_blank\" rel=\"noopener\">CC BY 4.0</a> 许可使用；本站做了裁切、暗角处理，并加了旋转和缩放动画。</p>\n    <script>\n      var K = \"\";\n      function lm(t, c) {\n        var e = document.getElementById(\"lm\");\n        if (e) {\n          e.textContent = t;\n          e.style.color = c || \"#ff8ba0\";\n        }\n      }\n      function esc(t) {\n        return String(t || \"\")\n          .replace(/&/g, \"&amp;\")\n          .replace(/</g, \"&lt;\")\n          .replace(/>/g, \"&gt;\")\n          .replace(/\"/g, \"&quot;\")\n          .replace(/'/g, \"&#39;\");\n      }\n      function fmtT(t) {\n        var d = new Date(t);\n        return (\n          d.getFullYear() +\n          \"-\" +\n          (\"0\" + (d.getMonth() + 1)).slice(-2) +\n          \"-\" +\n          (\"0\" + d.getDate()).slice(-2) +\n          \" \" +\n          (\"0\" + d.getHours()).slice(-2) +\n          \":\" +\n          (\"0\" + d.getMinutes()).slice(-2)\n        );\n      }\n      function api(p) {\n        return fetch(p, { credentials: \"same-origin\" })\n          .then(function (r) {\n            return r.text();\n          })\n          .then(function (t) {\n            try {\n              return JSON.parse(t);\n            } catch (e) {\n              return { ok: false, error: \"返回异常\" };\n            }\n          })\n          .catch(function (e) {\n            return { ok: false, error: \"网络错误\" };\n          });\n      }\n      async function doLogin() {\n        lm(\"验证中…\", \"#9a9aa3\");\n        var pw = document.getElementById(\"ki\").value.trim();\n        if (!pw) {\n          lm(\"请输入密码\");\n          return;\n        }\n        // 密码只在登录时以 JSON 发一次，换成 HttpOnly Cookie；之后所有请求都不再带密码\n        var lr = await fetch(\"/api/admin/login\", {\n          method: \"POST\",\n          headers: { \"Content-Type\": \"application/json\" },\n          body: JSON.stringify({ key: pw }),\n          credentials: \"same-origin\",\n        })\n          .then(function (r) { return r.json(); })\n          .catch(function () { return { ok: false, error: \"网络错误\" }; });\n        pw = \"\";\n        document.getElementById(\"ki\").value = \"\";\n        if (!lr.ok) {\n          lm(lr.error || \"密码错误\");\n          return;\n        }\n        var j = await api(\"/api/admin/users\");\n        if (!j.ok) {\n          lm(j.error || \"登录失败\");\n          return;\n        }\n        enterAdmin(j);\n      }\n      var adminReady = false, selectedPane = \"ov\";\n      var loadedPanes = Object.create(null);\n      function activatePane(id) {\n        selectedPane = id;\n        if (!adminReady || loadedPanes[id]) return;\n        loadedPanes[id] = true;\n        if (id === \"ov\") { loadBalance(); loadPricing(); }\n        if (id === \"bn\") { loadBlacklist(); loadBans(); }\n        if (id === \"sp\") loadSysp();\n        // 反馈保持手动按所选站点加载；离开再回来不覆盖未保存表单。\n      }\n      function enterAdmin(j) {\n        document.getElementById(\"kb\").style.display = \"none\";\n        document.getElementById(\"mn\").classList.remove(\"hd\");\n        document.getElementById(\"bgv\").classList.add(\"on\");\n        document.getElementById(\"credit\").classList.remove(\"hd\");\n        // 对账：超时的预记账转正、已删账号残留并账；有变动就刷新一次列表\n        fetch(\"/api/admin/reconcile\", { method: \"POST\" })\n          .then(function (r) { return r.json(); })\n          .then(function (x) {\n            if (x && x.ok && (x.settled || x.merged))\n              api(\"/api/admin/users\").then(function (jj) { if (jj.ok) { DELC = jj.deleted || null; showUsers(jj.users); } });\n          })\n          .catch(function () {});\n        DELC = j.deleted || null;\n        showUsers(j.users);\n        adminReady = true;\n        activatePane(selectedPane);\n      }\n      function showUsers(us) {\n        var h = \"\";\n        if (!us.length) h = '<div class=\"card\">暂无用户</div>';\n        for (var i = 0; i < us.length; i++) {\n          var u = us[i];\n          var tk = u.cost;\n          h +=\n            '<div class=\"card ucard\" data-u=\"' +\n            esc(u.username) +\n            '\" data-ip=\"' +\n            esc(u.ip || \"\") +\n            '\" data-dev=\"' +\n            esc(u.dev || \"\") +\n            '\"><div class=\"row\"><div style=\"min-width:0\"><b>' +\n            esc(u.username) +\n            \"</b> <span class=\\\"sm\\\">\" +\n            (+u.convs || 0) +\n            ' 个对话</span><div class=\"sm meta\">' +\n            esc(u.model || \"--\") +\n            \" | \" +\n            esc(u.ip || \"--\") +\n            '<br>最后活跃: ' +\n            (u.lastT ? fmtT(u.lastT) : \"--\") +\n            '</div><span class=\"cost\">消耗 ' +\n            fmtCost(tk) +\n            (u.est ? ' <span class=\"tg\">含估算</span>' : \"\") +\n            (u.search ? ' <span class=\"sm\">· 搜索 ' + (+u.search || 0) + \" 次</span>\" : \"\") +\n            '</span></div><div class=\"acts\"><button class=\"bv\" data-u=\"' +\n            esc(u.username) +\n            '\" data-a=\"v\">查看</button> <button class=\"bd\" data-u=\"' +\n            esc(u.username) +\n            '\" data-a=\"d\">删除</button> <button class=\"bd\" data-u=\"' +\n            esc(u.username) +\n            '\" data-a=\"b\" data-ip=\"' +\n            esc(u.ip || \"\") +\n            '\" data-dev=\"' +\n            esc(u.dev || \"\") +\n            '\">拉黑</button> <button class=\"bd\" data-u=\"' +\n            esc(u.username) +\n            '\" data-a=\"f\" data-ip=\"' +\n            esc(u.ip || \"\") +\n            '\" data-dev=\"' +\n            esc(u.dev || \"\") +\n            '\">封禁</button></div></div></div>';\n        }\n        document.getElementById(\"ul\").innerHTML = h;\n        showSummary(us);\n        bindSelU();\n        var bs = document\n          .getElementById(\"ul\")\n          .querySelectorAll(\"button[data-u]\");\n        for (var i = 0; i < bs.length; i++) {\n          bs[i].onclick = function () {\n            var u = this.getAttribute(\"data-u\");\n            var a = this.getAttribute(\"data-a\");\n            if (a === \"v\") viewConvs(u);\n            else if (a === \"b\")\n              blockUser(\n                u,\n                this.getAttribute(\"data-ip\"),\n                this.getAttribute(\"data-dev\"),\n              );\n            else if (a === \"f\")\n              banUser(\n                u,\n                this.getAttribute(\"data-ip\"),\n                this.getAttribute(\"data-dev\"),\n              );\n            else delUser(u);\n          };\n        }\n      }\n      async function viewConvs(u) {\n        var j = await api(\n          \"/api/admin/user-convs?user=\" + encodeURIComponent(u),\n        );\n        if (!j.ok) {\n          alert(\"失败\");\n          return;\n        }\n        document.getElementById(\"ml\").innerHTML = \"\";\n        document.getElementById(\"mt\").classList.add(\"hd\");\n        document.getElementById(\"cvBox\").classList.remove(\"hd\");\n        var t = document.getElementById(\"ct\");\n        t.classList.remove(\"hd\");\n        t.textContent = u + \" 的对话\";\n        var h = \"\";\n        if (!j.convs.length) h = '<div class=\"card\">无对话</div>';\n        for (var i = 0; i < j.convs.length; i++) {\n          var c = j.convs[i];\n          var lv = c.think === true ? \"深度思考\" : c.think || \"关闭\";\n          var tags = c.web ? ' <span class=\"tg2\">🌐联网</span>' : \"\";\n          h +=\n            '<div class=\"card\"><div class=\"row\"><div><b>' +\n            esc(c.title) +\n            \"</b>\" +\n            tags +\n            '<br><span class=\"sm\">' +\n            esc(\"⚡推理强度：\" + lv) +\n            '</span><br><span class=\"sm\">' +\n            (c.t ? fmtT(c.t) : \"--\") +\n            '</span></div><button class=\"bv\" data-u=\"' +\n            esc(u) +\n            '\" data-c=\"' +\n            c.id +\n            '\">查看内容</button></div></div>';\n        }\n        var cl = document.getElementById(\"cl\");\n        cl.innerHTML = h;\n        var bs = cl.querySelectorAll(\"button[data-c]\");\n        for (var k = 0; k < bs.length; k++) {\n          bs[k].onclick = function () {\n            viewMsgs(this.getAttribute(\"data-u\"), this.getAttribute(\"data-c\"));\n          };\n        }\n        document.getElementById(\"cvBox\").scrollIntoView();\n      }\n      function adminMessageText(content) {\n        if (!Array.isArray(content)) return String(content == null ? \"\" : content);\n        return content.map(function (p) {\n          if (!p) return \"\";\n          if (p.type === \"text\") return String(p.text == null ? \"\" : p.text);\n          return p.type === \"image_url\" ? \"[图片]\" : \"\";\n        }).join(\"\");\n      }\n      async function copyAdminMessage(text) {\n        if (navigator.clipboard && navigator.clipboard.writeText) {\n          try { await navigator.clipboard.writeText(text); return true; } catch (e) {}\n        }\n        var input = document.createElement(\"textarea\");\n        input.value = text;\n        input.readOnly = true;\n        input.style.cssText = \"position:fixed;top:0;left:0;opacity:0\";\n        document.body.appendChild(input);\n        try {\n          input.focus({ preventScroll: true });\n          input.select();\n          input.setSelectionRange(0, text.length);\n          return document.execCommand(\"copy\");\n        } catch (e) {\n          return false;\n        } finally {\n          input.remove();\n        }\n      }\n      function renderAdminMessage(message, index) {\n        var role = message.role === \"user\" ? \"user\" : \"assistant\";\n        var text = adminMessageText(message.content);\n        var card = document.createElement(\"article\");\n        card.className = \"msg \" + role;\n        var head = document.createElement(\"div\");\n        head.className = \"admin-msg-head\";\n        var label = document.createElement(\"span\");\n        label.className = \"rl\";\n        label.textContent = (role === \"user\" ? \"用户\" : \"AI\") +\n          (message.t ? \"　\" + fmtT(message.t) : \"\");\n        var button = document.createElement(\"button\");\n        button.className = \"bv\";\n        button.type = \"button\";\n        button.textContent = \"复制内容\";\n        button.disabled = !text;\n        var status = document.createElement(\"span\");\n        status.className = \"admin-msg-status\";\n        status.setAttribute(\"role\", \"status\");\n        button.onclick = async function () {\n          status.textContent = \"\";\n          status.textContent = (await copyAdminMessage(text))\n            ? \"已复制\" : \"复制失败，可长按选择正文\";\n        };\n        head.append(label, button, status);\n        var body = document.createElement(\"div\");\n        body.className = \"admin-msg-body\";\n        body.id = \"admin-msg-body-\" + index;\n        // Keep the original for clipboard/expansion; collapsed cards do not mount megabytes of text.\n        var prefix = text.slice(0, 800), rows = prefix.split(\"\\n\", 13);\n        var shortened = text.length > 800 || rows.length > 12;\n        var preview = shortened ? rows.slice(0, 12).join(\"\\n\").replace(/[\\uD800-\\uDBFF]$/, \"\") + \"…\" : text;\n        body.textContent = preview || \"（空消息）\";\n        card.append(head, body);\n        if (shortened) {\n          body.classList.add(\"is-shortened\");\n          var toggle = document.createElement(\"button\");\n          toggle.className = \"bv admin-msg-toggle\";\n          toggle.type = \"button\";\n          toggle.textContent = \"展开全文\";\n          toggle.setAttribute(\"aria-expanded\", \"false\");\n          toggle.setAttribute(\"aria-controls\", body.id);\n          toggle.onclick = function () {\n            var collapsed = body.classList.toggle(\"is-shortened\");\n            body.textContent = collapsed ? preview : text;\n            toggle.setAttribute(\"aria-expanded\", String(!collapsed));\n            toggle.textContent = collapsed ? \"展开全文\" : \"收起\";\n          };\n          card.appendChild(toggle);\n        }\n        return card;\n      }\n      var messageViewRequest = 0;\n      async function viewMsgs(u, id) {\n        var version = ++messageViewRequest;\n        var title = document.getElementById(\"mt\");\n        var list = document.getElementById(\"ml\");\n        title.classList.remove(\"hd\");\n        title.textContent = \"对话内容\";\n        list.textContent = \"正在加载…\";\n        title.scrollIntoView();\n        try {\n          var response = await api(\"/api/admin/conv?user=\" +\n            encodeURIComponent(u) + \"&id=\" + encodeURIComponent(id));\n          if (version !== messageViewRequest) return;\n          if (!response.ok) {\n            list.textContent = response.error || \"读取失败，请重试\";\n            return;\n          }\n          var fragment = document.createDocumentFragment();\n          (Array.isArray(response.messages) ? response.messages : []).forEach(function (m, i) {\n            if (m && typeof m === \"object\") fragment.appendChild(renderAdminMessage(m, i));\n          });\n          if (!fragment.firstChild) {\n            list.textContent = \"这段对话没有已保存的消息\";\n            return;\n          }\n          list.replaceChildren(fragment);\n        } catch (e) {\n          if (version === messageViewRequest) list.textContent = \"读取失败，请重试\";\n        }\n      }\n      async function delUser(u) {\n        if (!confirm(\"删除 \" + u + \" 及所有记录？不可恢复！\")) return;\n        var r = await fetch(\n          \"/api/admin/delete-user\",\n          {\n            method: \"POST\",\n            headers: { \"Content-Type\": \"application/json\" },\n            body: JSON.stringify({ user: u }),\n          },\n        );\n        var j = await r.json();\n        if (j.ok) {\n          doLogin();\n        } else {\n          alert(j.error || \"失败\");\n        }\n      }\n      async function blockUser(u, ip, dev) {\n        if (!ip && !dev) {\n          alert(\"该用户无IP/设备记录\");\n          return;\n        }\n        var reason = prompt(\"拉黑 \" + u + \" 的理由（可空）:\", \"\");\n        if (reason === null) return;\n        reason = reason.trim().slice(0, 100);\n        if (ip) {\n          await fetch(\"/api/admin/blacklist\", {\n            method: \"POST\",\n            headers: { \"Content-Type\": \"application/json\" },\n            body: JSON.stringify({\n              type: \"ip\",\n              value: ip,\n              username: u,\n              reason: reason,\n            }),\n          });\n        }\n        if (dev) {\n          await fetch(\"/api/admin/blacklist\", {\n            method: \"POST\",\n            headers: { \"Content-Type\": \"application/json\" },\n            body: JSON.stringify({\n              type: \"device\",\n              value: dev,\n              username: u,\n              reason: reason,\n            }),\n          });\n        }\n        alert(\"已拉黑\");\n        loadBlacklist();\n      }\n      async function loadBlacklist() {\n        var j = await api(\"/api/admin/blacklist\");\n        if (!j.ok) return;\n        var h = \"\";\n        if (!j.list.length) h = '<div class=\"card\">黑名单为空</div>';\n        for (var i = 0; i < j.list.length; i++) {\n          var b = j.list[i];\n          h +=\n            '<div class=\"card bcard\" data-t=\"' +\n            esc(b.type) +\n            '\" data-v=\"' +\n            esc(b.value) +\n            '\"><div class=\"row\"><div><b>' +\n            (b.type === \"ip\" ? \"IP\" : \"设备\") +\n            \"</b> \" +\n            esc(b.value) +\n            '<br><span class=\"sm\">' +\n            esc(b.username || \"--\") +\n            \" | \" +\n            fmtT(b.t) +\n            \"</span>\" +\n            (b.reason\n              ? '<br><span class=\"sm\" style=\"color:#ffb020\">理由: ' +\n                esc(b.reason) +\n                \"</span>\"\n              : \"\") +\n            '</div><button class=\"bv\" data-t=\"' +\n            esc(b.type) +\n            '\" data-v=\"' +\n            esc(b.value) +\n            '\">解除</button></div></div>';\n        }\n        var el = document.getElementById(\"bl\");\n        el.innerHTML = h;\n        bindSelB();\n        var bs = el.querySelectorAll(\"button[data-v]\");\n        for (var k = 0; k < bs.length; k++) {\n          bs[k].onclick = function () {\n            unblock(this.getAttribute(\"data-t\"), this.getAttribute(\"data-v\"));\n          };\n        }\n      }\n      async function unblock(t, v) {\n        if (!confirm(\"解除拉黑 \" + v + \"？\")) return;\n        var r = await fetch(\n          \"/api/admin/blacklist?\" +\n            \"type=\" +\n            t +\n            \"&value=\" +\n            encodeURIComponent(v),\n          { method: \"DELETE\" },\n        );\n        var j = await r.json();\n        if (j.ok) loadBlacklist();\n        else alert(\"失败\");\n      }\n      document.getElementById(\"cvClose\").onclick = function () {\n        document.getElementById(\"cvBox\").classList.add(\"hd\");\n        document.getElementById(\"cl\").innerHTML = \"\";\n        document.getElementById(\"ml\").innerHTML = \"\";\n      };\n      document.getElementById(\"goBtn\").onclick = doLogin;\n      document.getElementById(\"rfBtn\").onclick = doLogin;\n      document.getElementById(\"blBtn\").onclick = loadBlacklist;\n      var DELC = null;\n      function showSummary(us) {\n        var tot = 0, est = false, sr = 0, cv = 0;\n        var dc = DELC && +DELC.cost > 0 ? +DELC.cost : 0;\n        tot += dc;\n        for (var i = 0; i < us.length; i++) {\n          tot += +us[i].cost || 0;\n          if (us[i].est) est = true;\n          sr += +us[i].search || 0;\n          cv += +us[i].convs || 0;\n        }\n        document.getElementById(\"sumCost\").textContent = fmtCost(tot);\n        document.getElementById(\"sumNote\").textContent = (est ? \"含旧记录估算\" : \"按记账时价格\") + (dc ? \"，含已删用户 \" + fmtCost(dc) : \"\");\n        document.getElementById(\"sumUsers\").textContent = us.length + \" 人\";\n        document.getElementById(\"sumConvs\").textContent = cv + \" 个对话\";\n        document.getElementById(\"sumSearch\").textContent = sr;\n      }\n      (function () {\n        var tb = document.getElementById(\"tabs\");\n        var tbEnd = function () { tb.classList.toggle(\"end\", tb.scrollLeft + tb.clientWidth >= tb.scrollWidth - 4); };\n        tb.addEventListener(\"scroll\", tbEnd);\n        window.addEventListener(\"resize\", tbEnd);\n        setTimeout(tbEnd, 0);\n        var ts = document.querySelectorAll(\"#tabs .tab\");\n        for (var i = 0; i < ts.length; i++) {\n          ts[i].onclick = function () {\n            var id = this.getAttribute(\"data-p\");\n            for (var k = 0; k < ts.length; k++) ts[k].classList.toggle(\"on\", ts[k] === this);\n            var ps = document.querySelectorAll(\".pane\");\n            for (var k = 0; k < ps.length; k++) ps[k].classList.toggle(\"on\", ps[k].id === \"p_\" + id);\n            activatePane(id);\n            try { sessionStorage.setItem(\"ds_admin_tab\", id); } catch (e) {}\n            try { this.scrollIntoView({ inline: \"nearest\", block: \"nearest\" }); } catch (e) {}\n            window.scrollTo(0, 0);\n          };\n        }\n        try {\n          var last = sessionStorage.getItem(\"ds_admin_tab\");\n          if (last) { var b = document.querySelector('#tabs .tab[data-p=\"' + last + '\"]'); if (b) b.click(); }\n        } catch (e) {}\n      })();\n      var PR_IDS = { pr_fh: \"flash_hit\", pr_fi: \"flash_miss\", pr_fo: \"flash_out\", pr_ph: \"pro_hit\", pr_pi: \"pro_miss\", pr_po: \"pro_out\", pr_pk: \"peak_mult\", pr_sr: \"search\" };\n      var PR_DEF = { flash_hit: 0.02, flash_miss: 1, flash_out: 4, pro_hit: 0.15, pro_miss: 4.5, pro_out: 13.5, peak_mult: 2, search: 5 };\n      function fillPricing(p) {\n        for (var id in PR_IDS) { var k = PR_IDS[id]; document.getElementById(id).value = p[k] != null ? p[k] : PR_DEF[k]; }\n        document.getElementById(\"pr_hd\").value = Array.isArray(p.holidays) ? p.holidays.join(\",\") : \"\";\n      }\n      function fmtCost(c) {\n        c = +c || 0;\n        return \"¥\" + (c > 0 && c < 0.01 ? c.toFixed(4) : c.toFixed(2));\n      }\n      async function loadPricing() {\n        var save = document.getElementById(\"prSave\");\n        save.disabled = true;\n        var j = await api(\"/api/admin/pricing\");\n        if (!j.ok || !j.pricing) {\n          loadedPanes.ov = false;\n          document.getElementById(\"prMsg\").textContent = \"价格未载入，请重新打开概览重试\";\n          return;\n        }\n        fillPricing(j.pricing);\n        document.getElementById(\"prMsg\").textContent = \"\";\n        save.disabled = false;\n      }\n      document.getElementById(\"prDef\").onclick = function () {\n        fillPricing(PR_DEF);\n        var m = document.getElementById(\"prMsg\");\n        m.textContent = \"已填入官方价，点保存生效\";\n        m.style.color = \"#9a9aa3\";\n      };\n      document.getElementById(\"prSave\").onclick = async function () {\n        var b = {};\n        for (var id in PR_IDS) b[PR_IDS[id]] = document.getElementById(id).value;\n        b.holidays = document.getElementById(\"pr_hd\").value;\n        var r = await fetch(\"/api/admin/pricing\", {\n          method: \"POST\",\n          headers: { \"Content-Type\": \"application/json\" },\n          body: JSON.stringify(b),\n        });\n        var j = await r.json();\n        var m = document.getElementById(\"prMsg\");\n        if (j.ok) {\n          m.textContent = \"已保存，以后的对话按新价格记账\" + (j.badHolidays && j.badHolidays.length ? \"；以下日期不合法已忽略：\" + j.badHolidays.join(\"、\") : \"\");\n          m.style.color = j.badHolidays && j.badHolidays.length ? \"#ffb020\" : \"#22c55e\";\n          fillPricing(j.pricing);\n          var jj = await api(\"/api/admin/users\");\n          if (jj.ok) { DELC = jj.deleted || null; showUsers(jj.users); }\n        } else {\n          m.textContent = j.error || \"保存失败\";\n          m.style.color = \"#ff8ba0\";\n        }\n      };\n      async function loadBalance() {\n        var el = document.getElementById(\"balInfo\");\n        el.textContent = \"查询中…\";\n        var j = await api(\"/api/admin/balance\");\n        if (!j.ok) {\n          el.textContent = j.error || \"查询失败\";\n          return;\n        }\n        if (!j.balances.length) {\n          el.textContent = \"无余额信息\";\n          return;\n        }\n        var b0 = j.balances[0];\n        document.getElementById(\"balV\").textContent = (b0.currency === \"CNY\" ? \"¥\" : b0.currency + \" \") + b0.total;\n        el.textContent = \"充值 \" + b0.topped + \" / 赠送 \" + b0.granted + (j.is_available ? \"\" : \"（余额不足）\");\n      }\n      document.getElementById(\"balBtn\").onclick = loadBalance;\n      async function loadSysp() {\n        var field = document.getElementById(\"sysp\"), save = document.getElementById(\"syspSave\");\n        var message = document.getElementById(\"syspMsg\");\n        field.disabled = save.disabled = true;\n        message.textContent = \"加载中…\";\n        var j = await api(\"/api/admin/sysprompt\");\n        if (!j.ok) {\n          loadedPanes.sp = false;\n          message.textContent = \"提示词未载入，请重新打开此页重试\";\n          return;\n        }\n        field.value = j.prompt || \"\";\n        message.textContent = j.prompt ? \"当前已设置预设提示词\" : \"当前未设置\";\n        field.disabled = save.disabled = false;\n      }\n      document.getElementById(\"syspSave\").onclick = async function () {\n        var v = document.getElementById(\"sysp\").value.trim().slice(0, 4000);\n        var r = await fetch(\n          \"/api/admin/sysprompt\",\n          {\n            method: \"POST\",\n            headers: { \"Content-Type\": \"application/json\" },\n            body: JSON.stringify({ prompt: v }),\n          },\n        );\n        var j = await r.json();\n        var m = document.getElementById(\"syspMsg\");\n        if (j.ok) {\n          m.textContent = v ? \"已保存，即刻生效\" : \"已清空，预设提示词关闭\";\n          m.style.color = \"#22c55e\";\n        } else {\n          m.textContent = j.error || \"保存失败\";\n          m.style.color = \"#ff8ba0\";\n        }\n      };\n      document.getElementById(\"syspLoad\").onclick = loadSysp;\n      document.getElementById(\"banBtn\").onclick = loadBans;\n      var selBan = {};\n      function updSelBan() {\n        var n = Object.keys(selBan).length;\n        var e = document.getElementById(\"selBanCount\");\n        if (e) e.textContent = n ? \"已选 \" + n + \" 条\" : \"\";\n      }\n      function banDaysLabel(d) {\n        return d === 1\n          ? \"一天\"\n          : d === 3\n            ? \"三天\"\n            : d === 5\n              ? \"五天\"\n              : d === 30\n                ? \"一个月\"\n                : d === 365\n                  ? \"一年\"\n                  : d + \"天\";\n      }\n      async function banUser(u, ip, dev) {\n        var c = prompt(\n          \"封禁 \" +\n            u +\n            \"，请选择时长：\\n1. 一天\\n2. 三天\\n3. 五天\\n4. 一个月\\n5. 一年\",\n          \"1\",\n        );\n        if (c === null) return;\n        var days = { 1: 1, 2: 3, 3: 5, 4: 30, 5: 365 }[c.trim()];\n        if (!days) {\n          alert(\"请输入 1-5\");\n          return;\n        }\n        var reason = prompt(\"封禁理由（可空）:\", \"\");\n        if (reason === null) return;\n        reason = reason.trim().slice(0, 100);\n        var j = await postJ(\"/api/admin/ban\", {\n          username: u,\n          days: days,\n          reason: reason,\n        });\n        if (!j.ok) {\n          alert(j.error || \"失败\");\n          return;\n        }\n        var items = [];\n        if (ip)\n          items.push({ type: \"ip\", value: ip, username: u, reason: reason });\n        if (dev)\n          items.push({\n            type: \"device\",\n            value: dev,\n            username: u,\n            reason: reason,\n          });\n        if (items.length) await postJ(\"/api/admin/blacklist\", { items: items });\n        alert(\n          \"已封禁 \" +\n            banDaysLabel(days) +\n            (items.length ? \"，IP/设备已同步拉黑\" : \"\"),\n        );\n        loadBans();\n        loadBlacklist();\n      }\n      async function loadBans() {\n        var j = await api(\"/api/admin/bans\");\n        if (!j.ok) return;\n        var h = \"\";\n        if (!j.list.length) h = '<div class=\"card\">封禁名单为空</div>';\n        for (var i = 0; i < j.list.length; i++) {\n          var b = j.list[i];\n          h +=\n            '<div class=\"card bancard\" data-u=\"' +\n            esc(b.username) +\n            '\"><div class=\"row\"><div><b>' +\n            esc(b.username) +\n            \"</b> 封禁\" +\n            banDaysLabel(b.days) +\n            '<br><span class=\"sm\">解封：' +\n            fmtT(b.until) +\n            \"</span>\" +\n            (b.reason\n              ? '<br><span class=\"sm\" style=\"color:#ffb020\">理由: ' +\n                esc(b.reason) +\n                \"</span>\"\n              : \"\") +\n            '</div><button class=\"bv\" data-u=\"' +\n            esc(b.username) +\n            '\">解除</button></div></div>';\n        }\n        document.getElementById(\"banl\").innerHTML = h;\n        bindSelBan();\n        var bs = document\n          .getElementById(\"banl\")\n          .querySelectorAll(\"button[data-u]\");\n        for (var k = 0; k < bs.length; k++) {\n          bs[k].onclick = function () {\n            unbanUser(this.getAttribute(\"data-u\"));\n          };\n        }\n      }\n      async function unbanUser(u) {\n        if (!confirm(\"解除封禁 \" + u + \"？\")) return;\n        var r = await fetch(\"/api/admin/ban\", {\n          method: \"DELETE\",\n          headers: { \"Content-Type\": \"application/json\" },\n          body: JSON.stringify({ username: u }),\n        });\n        var j = await r.json();\n        if (j.ok) loadBans();\n        else alert(\"失败\");\n      }\n      function bindSelBan() {\n        var cs = document.getElementById(\"banl\").querySelectorAll(\".bancard\");\n        for (var i = 0; i < cs.length; i++) {\n          var c = cs[i];\n          if (selBan[c.getAttribute(\"data-u\")]) c.classList.add(\"sel\");\n          c.onclick = function (e) {\n            if (e.target.closest(\"button\")) return;\n            var u = this.getAttribute(\"data-u\");\n            if (this.classList.contains(\"sel\")) {\n              this.classList.remove(\"sel\");\n              delete selBan[u];\n            } else {\n              this.classList.add(\"sel\");\n              selBan[u] = 1;\n            }\n            updSelBan();\n          };\n        }\n        updSelBan();\n      }\n      document.getElementById(\"bSelBan\").onclick = function () {\n        var cs = document.getElementById(\"banl\").querySelectorAll(\".bancard\");\n        selBan = {};\n        for (var i = 0; i < cs.length; i++) {\n          cs[i].classList.add(\"sel\");\n          selBan[cs[i].getAttribute(\"data-u\")] = 1;\n        }\n        updSelBan();\n      };\n      document.getElementById(\"bCanBan\").onclick = function () {\n        selBan = {};\n        var cs = document.getElementById(\"banl\").querySelectorAll(\".bancard\");\n        for (var i = 0; i < cs.length; i++) cs[i].classList.remove(\"sel\");\n        updSelBan();\n      };\n      document.getElementById(\"bUnbBan\").onclick = async function () {\n        var us = Object.keys(selBan);\n        if (!us.length) {\n          alert(\"请先点选\");\n          return;\n        }\n        if (!confirm(\"解除 \" + us.length + \" 个封禁？\")) return;\n        var r = await fetch(\"/api/admin/ban\", {\n          method: \"DELETE\",\n          headers: { \"Content-Type\": \"application/json\" },\n          body: JSON.stringify({ usernames: us }),\n        });\n        var j = await r.json();\n        if (j.ok) {\n          selBan = {};\n          loadBans();\n        } else alert(\"失败\");\n      };\n      document.getElementById(\"bBanU\").onclick = async function () {\n        var us = Object.keys(selU);\n        if (!us.length) {\n          alert(\"请先点选用户卡片\");\n          return;\n        }\n        var c = prompt(\n          \"封禁 \" +\n            us.length +\n            \" 个用户，请选择时长：\\n1. 一天\\n2. 三天\\n3. 五天\\n4. 一个月\\n5. 一年\",\n          \"1\",\n        );\n        if (c === null) return;\n        var days = { 1: 1, 2: 3, 3: 5, 4: 30, 5: 365 }[c.trim()];\n        if (!days) {\n          alert(\"请输入 1-5\");\n          return;\n        }\n        var reason = prompt(\"封禁理由（可空）:\", \"\");\n        if (reason === null) return;\n        reason = reason.trim().slice(0, 100);\n        var bans = [];\n        var items = [];\n        for (var i = 0; i < us.length; i++) {\n          bans.push({ username: us[i], days: days, reason: reason });\n          var x = selU[us[i]];\n          if (x.ip)\n            items.push({\n              type: \"ip\",\n              value: x.ip,\n              username: us[i],\n              reason: reason,\n            });\n          if (x.dev)\n            items.push({\n              type: \"device\",\n              value: x.dev,\n              username: us[i],\n              reason: reason,\n            });\n        }\n        var j = await postJ(\"/api/admin/ban\", { bans: bans });\n        if (!j.ok) {\n          alert(j.error || \"失败\");\n          return;\n        }\n        if (items.length) await postJ(\"/api/admin/blacklist\", { items: items });\n        alert(\n          \"已封禁 \" +\n            us.length +\n            \" 个用户 \" +\n            banDaysLabel(days) +\n            (items.length ? \"，IP/设备已同步拉黑\" : \"\"),\n        );\n        loadBans();\n        loadBlacklist();\n      };\n      var selU = {},\n        selF = {},\n        selB = {};\n      function updSelU() {\n        var n = Object.keys(selU).length;\n        var e = document.getElementById(\"selUCount\");\n        if (e) e.textContent = n ? \"已选 \" + n + \" 个\" : \"\";\n      }\n      function updSelF() {\n        var n = Object.keys(selF).length;\n        var e = document.getElementById(\"selFCount\");\n        if (e) e.textContent = n ? \"已选 \" + n + \" 条\" : \"\";\n      }\n      function updSelB() {\n        var n = Object.keys(selB).length;\n        var e = document.getElementById(\"selBCount\");\n        if (e) e.textContent = n ? \"已选 \" + n + \" 条\" : \"\";\n      }\n      function toggleCard(c, map, key, get) {\n        if (c.classList.contains(\"sel\")) {\n          c.classList.remove(\"sel\");\n          delete map[key];\n        } else {\n          c.classList.add(\"sel\");\n          map[key] = get();\n        }\n      }\n      function bindSelU() {\n        var cs = document.getElementById(\"ul\").querySelectorAll(\".ucard\");\n        for (var i = 0; i < cs.length; i++) {\n          var c = cs[i];\n          if (selU[c.getAttribute(\"data-u\")]) c.classList.add(\"sel\");\n          c.onclick = function (e) {\n            if (e.target.closest(\"button\")) return;\n            var u = this.getAttribute(\"data-u\");\n            toggleCard(\n              this,\n              selU,\n              u,\n              function () {\n                return {\n                  ip: this.getAttribute(\"data-ip\"),\n                  dev: this.getAttribute(\"data-dev\"),\n                };\n              }.bind(this),\n            );\n            updSelU();\n          };\n        }\n        updSelU();\n      }\n      function bindSelB() {\n        var cs = document.getElementById(\"bl\").querySelectorAll(\".bcard\");\n        for (var i = 0; i < cs.length; i++) {\n          var c = cs[i];\n          var k = c.getAttribute(\"data-t\") + \":\" + c.getAttribute(\"data-v\");\n          if (selB[k]) c.classList.add(\"sel\");\n          c.onclick = function (e) {\n            if (e.target.closest(\"button\")) return;\n            var kk =\n              this.getAttribute(\"data-t\") + \":\" + this.getAttribute(\"data-v\");\n            toggleCard(\n              this,\n              selB,\n              kk,\n              function () {\n                return {\n                  t: this.getAttribute(\"data-t\"),\n                  v: this.getAttribute(\"data-v\"),\n                };\n              }.bind(this),\n            );\n            updSelB();\n          };\n        }\n        updSelB();\n      }\n      function bindSelF() {\n        var cs = document.getElementById(\"fl\").querySelectorAll(\".fcard\");\n        for (var i = 0; i < cs.length; i++) {\n          var c = cs[i];\n          if (selF[c.getAttribute(\"data-id\")]) c.classList.add(\"sel\");\n          c.onclick = function (e) {\n            if (e.target.closest(\"button\") || e.target.closest(\"a\")) return;\n            var fid = this.getAttribute(\"data-id\");\n            toggleCard(this, selF, fid, function () {\n              return 1;\n            });\n            updSelF();\n          };\n        }\n        updSelF();\n      }\n      function clearSel(cls, map, upd) {\n        selU = cls === \"u\" ? {} : selU;\n        selF = cls === \"f\" ? {} : selF;\n        selB = cls === \"b\" ? {} : selB;\n        var cs = document.querySelectorAll(\n          cls === \"u\" ? \".ucard\" : cls === \"f\" ? \".fcard\" : \".bcard\",\n        );\n        for (var i = 0; i < cs.length; i++) cs[i].classList.remove(\"sel\");\n        upd();\n      }\n      async function postJ(p, b) {\n        var r = await fetch(p + \"\", {\n          method: \"POST\",\n          headers: { \"Content-Type\": \"application/json\" },\n          body: JSON.stringify(b),\n        });\n        return r.json();\n      }\n      document.getElementById(\"bSelU\").onclick = function () {\n        var cs = document.getElementById(\"ul\").querySelectorAll(\".ucard\");\n        selU = {};\n        for (var i = 0; i < cs.length; i++) {\n          cs[i].classList.add(\"sel\");\n          var u = cs[i].getAttribute(\"data-u\");\n          selU[u] = {\n            ip: cs[i].getAttribute(\"data-ip\"),\n            dev: cs[i].getAttribute(\"data-dev\"),\n          };\n        }\n        updSelU();\n      };\n      document.getElementById(\"bCanU\").onclick = function () {\n        clearSel(\"u\", selU, updSelU);\n      };\n      document.getElementById(\"bDelU\").onclick = async function () {\n        var us = Object.keys(selU);\n        if (!us.length) {\n          alert(\"请先点选用户卡片\");\n          return;\n        }\n        if (!confirm(\"删除 \" + us.length + \" 个用户及所有记录？不可恢复！\"))\n          return;\n        var j = await postJ(\"/api/admin/delete-user\", { users: us });\n        if (j.ok) {\n          selU = {};\n          doLogin();\n        } else alert(j.error || \"失败\");\n      };\n      document.getElementById(\"bBlkU\").onclick = async function () {\n        var us = Object.keys(selU),\n          items = [];\n        for (var i = 0; i < us.length; i++) {\n          var x = selU[us[i]];\n          if (x.ip) items.push({ type: \"ip\", value: x.ip, username: us[i] });\n          if (x.dev)\n            items.push({ type: \"device\", value: x.dev, username: us[i] });\n        }\n        if (!us.length) {\n          alert(\"请先点选用户卡片\");\n          return;\n        }\n        var reason = prompt(\"拉黑 \" + us.length + \" 个用户的理由（可空）:\", \"\");\n        if (reason === null) return;\n        reason = reason.trim().slice(0, 100);\n        for (var ri = 0; ri < items.length; ri++) items[ri].reason = reason;\n        if (!items.length) {\n          alert(\"所选用户无IP/设备记录\");\n          return;\n        }\n        var j = await postJ(\"/api/admin/blacklist\", { items: items });\n        if (j.ok) {\n          loadBlacklist();\n          alert(\"已拉黑\");\n        } else alert(j.error || \"失败\");\n      };\n      document.getElementById(\"bDelBlkU\").onclick = async function () {\n        var us = Object.keys(selU),\n          items = [];\n        for (var i = 0; i < us.length; i++) {\n          var x = selU[us[i]];\n          if (x.ip) items.push({ type: \"ip\", value: x.ip, username: us[i] });\n          if (x.dev)\n            items.push({ type: \"device\", value: x.dev, username: us[i] });\n        }\n        if (!us.length) {\n          alert(\"请先点选用户卡片\");\n          return;\n        }\n        var reason2 = prompt(\n          \"删除并拉黑 \" + us.length + \" 个用户的理由（可空）:\",\n          \"\",\n        );\n        if (reason2 === null) return;\n        reason2 = reason2.trim().slice(0, 100);\n        for (var rj = 0; rj < items.length; rj++) items[rj].reason = reason2;\n        if (!confirm(\"删除并拉黑 \" + us.length + \" 个用户？不可恢复！\")) return;\n        if (items.length) await postJ(\"/api/admin/blacklist\", { items: items });\n        var j = await postJ(\"/api/admin/delete-user\", { users: us });\n        if (j.ok) {\n          selU = {};\n          doLogin();\n        } else alert(j.error || \"失败\");\n      };\n      document.getElementById(\"bSelF\").onclick = function () {\n        var cs = document.getElementById(\"fl\").querySelectorAll(\".fcard\");\n        selF = {};\n        for (var i = 0; i < cs.length; i++) {\n          cs[i].classList.add(\"sel\");\n          selF[cs[i].getAttribute(\"data-id\")] = 1;\n        }\n        updSelF();\n      };\n      document.getElementById(\"bCanF\").onclick = function () {\n        clearSel(\"f\", selF, updSelF);\n      };\n      document.getElementById(\"bDelF\").onclick = async function () {\n        var ids = Object.keys(selF);\n        if (!ids.length) {\n          alert(\"请先点选反馈卡片\");\n          return;\n        }\n        if (!confirm(\"删除 \" + ids.length + \" 条反馈（含附件）？不可恢复！\"))\n          return;\n        var r = await fetch(\n          \"/api/admin/feedbacks\",\n          {\n            method: \"DELETE\",\n            headers: { \"Content-Type\": \"application/json\" },\n            body: JSON.stringify({ ids: ids }),\n          },\n        );\n        var j = await r.json();\n        if (j.ok) {\n          selF = {};\n          document.getElementById(\"fbBtn\").click();\n        } else alert(j.error || \"失败\");\n      };\n      document.getElementById(\"bSelB\").onclick = function () {\n        var cs = document.getElementById(\"bl\").querySelectorAll(\".bcard\");\n        selB = {};\n        for (var i = 0; i < cs.length; i++) {\n          cs[i].classList.add(\"sel\");\n          selB[\n            cs[i].getAttribute(\"data-t\") + \":\" + cs[i].getAttribute(\"data-v\")\n          ] = {\n            t: cs[i].getAttribute(\"data-t\"),\n            v: cs[i].getAttribute(\"data-v\"),\n          };\n        }\n        updSelB();\n      };\n      document.getElementById(\"bCanB\").onclick = function () {\n        clearSel(\"b\", selB, updSelB);\n      };\n      document.getElementById(\"bUnbB\").onclick = async function () {\n        var ks = Object.keys(selB);\n        if (!ks.length) {\n          alert(\"请先点选\");\n          return;\n        }\n        if (!confirm(\"解除 \" + ks.length + \" 条拉黑？\")) return;\n        var items = [];\n        for (var i = 0; i < ks.length; i++) items.push(selB[ks[i]]);\n        var r = await fetch(\n          \"/api/admin/blacklist\",\n          {\n            method: \"DELETE\",\n            headers: { \"Content-Type\": \"application/json\" },\n            body: JSON.stringify({ items: items }),\n          },\n        );\n        var j = await r.json();\n        if (j.ok) {\n          selB = {};\n          loadBlacklist();\n        } else alert(j.error || \"失败\");\n      };\n      document.getElementById(\"ki\").addEventListener(\"keydown\", function (e) {\n        if (e.key === \"Enter\") doLogin();\n      });\n      function copyFbText(i) {\n        var fbs = window._fbs || [];\n        var f = fbs[i];\n        if (!f) return;\n        var txt = f.text || \"\";\n        function ok() {\n          alert(\"已复制\");\n        }\n        function fb() {\n          var ta = document.createElement(\"textarea\");\n          ta.value = txt;\n          ta.style.position = \"fixed\";\n          ta.style.opacity = \"0\";\n          document.body.appendChild(ta);\n          ta.select();\n          try {\n            document.execCommand(\"copy\");\n            ok();\n          } catch (e) {\n            alert(\"复制失败\");\n          }\n          ta.remove();\n        }\n        if (navigator.clipboard && navigator.clipboard.writeText) {\n          navigator.clipboard.writeText(txt).then(ok, fb);\n        } else {\n          fb();\n        }\n      }\n      async function saveFbFile(url, name) {\n        try {\n          var r = await fetch(url);\n          if (!r.ok) throw 0;\n          var b = await r.blob();\n          var ou = URL.createObjectURL(b);\n          var a = document.createElement(\"a\");\n          a.href = ou;\n          a.download = name || \"file\";\n          document.body.appendChild(a);\n          a.click();\n          setTimeout(function () {\n            URL.revokeObjectURL(ou);\n            a.remove();\n          }, 4000);\n        } catch (e) {\n          alert(\"保存失败，可长按附件手动保存\");\n        }\n      }\n      function showFbFiles(i) {\n        var fbs = window._fbs || [];\n        var f = fbs[i];\n        if (!f || !f.files || !f.files.length) return;\n        var el = document.getElementById(\"fbf\" + i);\n        if (el.style.display !== \"none\") {\n          el.style.display = \"none\";\n          return;\n        }\n        var h = \"\";\n        for (var k = 0; k < f.files.length; k++) {\n          var fl = f.files[k];\n          var url =\n            \"/api/admin/feedback-file?\" +\n            \"k=\" +\n            encodeURIComponent(fl.key);\n          var nm = esc(fl.name || \"附件\");\n          var nmJs = esc(String(fl.name || \"附件\").replace(/[\\\\'\"<>&\\r\\n`]/g, \"\"));\n          if ((fl.type || \"\").indexOf(\"image/\") === 0) {\n            h +=\n              '<div style=\"margin-bottom:8px\"><img src=\"' +\n              url +\n              '\" style=\"max-width:100%;border-radius:8px\"><br><button class=\"bv\" style=\"padding:4px 10px;font-size:12px\" onclick=\"saveFbFile(\\'' +\n              url +\n              \"','\" +\n              nmJs +\n              '\\')\">保存图片</button> <a href=\"' +\n              url +\n              '\" target=\"_blank\" class=\"blue\">' +\n              nm +\n              \"</a></div>\";\n          } else if ((fl.type || \"\").indexOf(\"video/\") === 0) {\n            h +=\n              '<div style=\"margin-bottom:8px\"><video src=\"' +\n              url +\n              '\" controls style=\"max-width:100%;border-radius:8px\"></video><br><button class=\"bv\" style=\"padding:4px 10px;font-size:12px\" onclick=\"saveFbFile(\\'' +\n              url +\n              \"','\" +\n              nmJs +\n              '\\')\">保存视频</button> <span class=\"sm\">' +\n              nm +\n              \"</span></div>\";\n          } else {\n            h +=\n              '<div><a href=\"' +\n              url +\n              '\" target=\"_blank\" class=\"blue\">附件: ' +\n              nm +\n              \"</a></div>\";\n          }\n        }\n        el.innerHTML = h;\n        el.style.display = \"block\";\n      }\n      document.getElementById(\"fbBtn\").onclick = async function () {\n        var _fs = document.getElementById(\"fbSite\");\n        var _sv = _fs ? _fs.value : \"[DeepSeek站]\";\n        var j = await api(\n          \"/api/admin/feedbacks?site=\" + encodeURIComponent(_sv),\n        );\n        if (!j.ok) {\n          alert(\"失败\");\n          return;\n        }\n        window._fbs = j.feedbacks;\n        var h = \"\";\n        if (!j.feedbacks.length) h = '<div class=\"card\">暂无反馈</div>';\n        for (var i = 0; i < j.feedbacks.length; i++) {\n          var f = j.feedbacks[i];\n          var txt = esc(f.text).replace(/\\n/g, \"<br>\");\n          var short = txt.length > 150;\n          h +=\n            '<div class=\"card fcard\" data-id=\"' +\n            esc(f.id) +\n            '\"><div class=\"fb-txt' +\n            (short ? \" clamp\" : \"\") +\n            '\" id=\"fbt' +\n            i +\n            '\">' +\n            txt +\n            \"</div>\" +\n            (short\n              ? '<a href=\"javascript:void(0)\" onclick=\"var e=document.getElementById(\\'fbt' +\n                i +\n                \"');e.classList.toggle('clamp');this.textContent=e.classList.contains('clamp')?'展开全文':'收起'\\\" style=\\\"color:#4a9eff;font-size:12px\\\">展开全文</a>\"\n              : \"\") +\n            '<div class=\"sm\" style=\"margin-top:6px\">' +\n            fmtT(f.t) +\n            \" | \" +\n            esc(f.ip || \"--\") +\n            (f.contact ? \" | \" + esc(f.contact) : \"\") +\n            ' <button class=\"bv\" style=\"padding:4px 10px;font-size:12px\" onclick=\"copyFbText(' +\n            i +\n            ')\">复制文本</button>' +\n            (f.files && f.files.length\n              ? \" | \" +\n                f.files.length +\n                '个附件 <button class=\"bv\" style=\"padding:4px 10px;font-size:12px\" onclick=\"showFbFiles(' +\n                i +\n                ')\">查看</button>'\n              : \"\") +\n            '</div><div id=\"fbf' +\n            i +\n            '\" style=\"display:none;margin-top:8px\"></div></div>';\n        }\n        document.getElementById(\"fl\").innerHTML = h;\n        bindSelF();\n      };\n      // 已登录（Cookie 有效）直接进入；旧书签 ?key= 由服务器换成 Cookie 后跳转回来，地址栏里不会留下密码\n      (function () {\n        var M = { wrong: \"密码错误\", locked: \"密码错误次数过多，请 15 分钟后再试\", nokey: \"本站未配置管理密码\", cross: \"请直接打开本站后台再登录\" };\n        var e = /[?&]err=([a-z]+)/.exec(location.search);\n        if (e) {\n          lm(M[e[1]] || \"登录失败\");\n          try { history.replaceState(null, \"\", location.pathname); } catch (_e) {}\n        }\n        api(\"/api/admin/users\").then(function (j) { if (j && j.ok) enterAdmin(j); });\n      })();\n    </script>\n  </body>\n</html>\n";
+  const html = "<!doctype html>\n<html lang=\"zh\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" />\n    <title>可乐站·DeepSeek 后台</title>\n    <style>\n      * {\n        box-sizing: border-box;\n      }\n      body {\n        margin: 0;\n        background: #0b0b0f;\n        color: #e8e8ec;\n        font-family: -apple-system, sans-serif;\n        padding: 0 16px 40px;\n        max-width: 1080px;\n        margin: 0 auto;\n      }\n      h1 {\n        font-size: 20px;\n      }\n      h2 {\n        font-size: 16px;\n        margin-top: 24px;\n      }\n      .card {\n        background: rgba(20, 20, 26, 0.72);\n        backdrop-filter: blur(6px);\n        -webkit-backdrop-filter: blur(6px);\n        border: 1px solid #2c2c36;\n        border-radius: 14px;\n        padding: 14px;\n        margin-bottom: 10px;\n      }\n      .row {\n        display: flex;\n        justify-content: space-between;\n        align-items: center;\n        gap: 8px;\n      }\n      button {\n        border: none;\n        border-radius: 10px;\n        padding: 9px 14px;\n        font-size: 14px;\n        cursor: pointer;\n      }\n      .bv {\n        background: #2a2a34;\n        color: #e8e8ec;\n      }\n      .bd {\n        background: #3a2028;\n        color: #ff8ba0;\n      }\n      .msg {\n        border-left: 3px solid #2c2c36;\n        padding: 8px 10px;\n        margin: 8px 0;\n        font-size: 14px;\n        line-height: 1.7;\n        white-space: pre-wrap;\n        word-break: break-word;\n      }\n      .admin-msg-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; white-space: normal; }\n      .admin-msg-head .rl { flex: 1; min-width: 0; margin: 0; }\n      .admin-msg-head button, .admin-msg-toggle { padding: 6px 10px; font-size: 12px; }\n      .admin-msg-body { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }\n      .admin-msg-body.is-shortened { max-height: calc(1.7em * 12); overflow: hidden; }\n      .admin-msg-toggle { margin-top: 6px; }\n      .admin-msg-status { color: #b0b0b8; font-size: 12px; }\n      .msg.user {\n        border-color: #4a9eff;\n      }\n      .msg.assistant {\n        border-color: #22c55e;\n      }\n      .rl {\n        font-size: 12px;\n        color: #b0b0b8;\n        margin-bottom: 4px;\n      }\n      #kb {\n        text-align: center;\n        margin-top: 60px;\n      }\n      .hd {\n        display: none;\n      }\n      #ki,\n      .ni {\n        background: #101016;\n        border: 1px solid #2c2c36;\n        border-radius: 10px;\n        color: #e8e8ec;\n        padding: 12px;\n        font-size: 15px;\n        text-align: center;\n      }\n      #ki {\n        width: 220px;\n      }\n      .sm {\n        font-size: 12px;\n        color: #b0b0b8;\n      }\n      .fb-txt.clamp {\n        max-height: 60px;\n        overflow: hidden;\n      }\n      .blue {\n        color: #4a9eff;\n        font-size: 12px;\n      }\n      .bbar {\n        background: rgba(20, 20, 26, 0.72);\n        backdrop-filter: blur(6px);\n        -webkit-backdrop-filter: blur(6px);\n        border: 1px solid #2c2c36;\n        border-radius: 12px;\n        padding: 10px 12px;\n        margin: 10px 0;\n      }\n      .bbar .br2 {\n        display: flex;\n        gap: 8px;\n        flex-wrap: wrap;\n      }\n      .bbar .br2 button {\n        padding: 7px 12px;\n        font-size: 12px;\n        border-radius: 8px;\n      }\n      .bcount {\n        font-size: 12px;\n        color: #4a9eff;\n        margin-left: 8px;\n      }\n      .card.sel {\n        border-color: #4a9eff;\n        background: #16202f;\n      }\n      .tg {\n        background: #4a9eff22;\n        color: #4a9eff;\n        border-radius: 6px;\n        padding: 2px 6px;\n        font-size: 11px;\n      }\n      .tg2 {\n        background: #22c55e22;\n        color: #22c55e;\n        border-radius: 6px;\n        padding: 2px 6px;\n        font-size: 11px;\n      }\n      .topbar {\n        position: sticky;\n        top: 0;\n        z-index: 50;\n        background: #0b0b0fe6;\n        backdrop-filter: blur(8px);\n        -webkit-backdrop-filter: blur(8px);\n        padding: 12px 0 0;\n        margin-bottom: 14px;\n        border-bottom: 1px solid #2c2c36;\n      }\n      .topbar h1 {\n        margin: 0 0 10px;\n        font-size: 18px;\n        display: flex;\n        align-items: center;\n        justify-content: space-between;\n        gap: 8px;\n      }\n      .tabs {\n        display: flex;\n        gap: 4px;\n        overflow-x: auto;\n        scrollbar-width: none;\n      }\n      .tabs::-webkit-scrollbar {\n        display: none;\n      }\n      @media (max-width: 520px) {\n        .tab {\n          padding: 8px 9px !important;\n          font-size: 13px;\n        }\n        .tabs {\n          -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent);\n          mask-image: linear-gradient(90deg, #000 88%, transparent);\n        }\n        .tabs.end {\n          -webkit-mask-image: none;\n          mask-image: none;\n        }\n      }\n      .tab {\n        background: transparent;\n        color: #b0b0b8;\n        border-radius: 10px 10px 0 0;\n        padding: 9px 14px;\n        white-space: nowrap;\n        border-bottom: 2px solid transparent;\n      }\n      .tab.on {\n        color: #e8e8ec;\n        border-bottom-color: #4a9eff;\n        background: rgba(20, 20, 26, 0.72);\n        backdrop-filter: blur(6px);\n        -webkit-backdrop-filter: blur(6px);\n      }\n      .pane {\n        display: none;\n      }\n      .pane.on {\n        display: block;\n      }\n      .sec-hd {\n        display: flex;\n        align-items: center;\n        justify-content: space-between;\n        gap: 8px;\n        flex-wrap: wrap;\n        margin: 4px 0 10px;\n      }\n      .sec-hd h2 {\n        margin: 0;\n      }\n      .stats {\n        display: grid;\n        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));\n        gap: 10px;\n        margin-bottom: 10px;\n      }\n      .stat {\n        background: rgba(20, 20, 26, 0.72);\n        backdrop-filter: blur(6px);\n        -webkit-backdrop-filter: blur(6px);\n        border: 1px solid #2c2c36;\n        border-radius: 14px;\n        padding: 14px;\n        min-width: 0;\n      }\n      .stat .k {\n        font-size: 12px;\n        color: #b0b0b8;\n      }\n      .stat .v {\n        font-size: 22px;\n        font-weight: 600;\n        margin-top: 6px;\n        word-break: break-all;\n      }\n      .stat .s {\n        font-size: 12px;\n        color: #b0b0b8;\n        margin-top: 4px;\n      }\n      .ptab {\n        width: 100%;\n        border-collapse: collapse;\n        font-size: 14px;\n        margin-top: 8px;\n      }\n      .ptab th,\n      .ptab td {\n        padding: 6px 4px;\n        text-align: center;\n        border-bottom: 1px solid #22222a;\n      }\n      .ptab th {\n        color: #b0b0b8;\n        font-weight: 500;\n        font-size: 12px;\n      }\n      .ptab td:first-child,\n      .ptab th:first-child {\n        text-align: left;\n      }\n      .ni {\n        width: 76px;\n        padding: 6px;\n        font-size: 14px;\n        border-radius: 8px;\n      }\n      .ulist {\n        display: grid;\n        grid-template-columns: 1fr;\n        gap: 10px;\n      }\n      .ulist > .card {\n        margin-bottom: 0;\n      }\n      .ucard .row {\n        align-items: flex-start;\n      }\n      .ucard .row > div:first-child {\n        flex: 1;\n        min-width: 0;\n      }\n      .ucard .acts {\n        flex-shrink: 0;\n        display: flex;\n        gap: 6px;\n        flex-wrap: wrap;\n        justify-content: flex-end;\n      }\n      .ucard .acts button {\n        padding: 6px 10px;\n        font-size: 12px;\n        border-radius: 8px;\n      }\n      .ucard .meta {\n        margin-top: 4px;\n        line-height: 1.6;\n        word-break: break-all;\n      }\n      .cost {\n        display: inline-block;\n        margin-top: 6px;\n        color: #4a9eff;\n        font-size: 13px;\n        font-weight: 600;\n      }\n      .two {\n        display: grid;\n        grid-template-columns: 1fr;\n        gap: 16px;\n      }\n      .fld {\n        background: #101016;\n        border: 1px solid #2c2c36;\n        border-radius: 8px;\n        color: #e8e8ec;\n        padding: 8px;\n        font-size: 14px;\n      }\n      @media (min-width: 900px) {\n        .ulist {\n          grid-template-columns: 1fr 1fr;\n        }\n        .two {\n          grid-template-columns: 1fr 1fr;\n        }\n      }\n      @media (max-width: 520px) {\n        .stat .v {\n          font-size: 18px;\n        }\n        .ucard .row {\n          flex-direction: column;\n        }\n        .ucard .acts {\n          justify-content: flex-start;\n        }\n      }\n      #bgv {\n        position: fixed;\n        inset: 0;\n        overflow: hidden;\n        background: #000;\n        pointer-events: none;\n        z-index: -2;\n      }\n      #bgv .gw {\n        position: absolute;\n        left: 50%;\n        top: 50%;\n        width: max(115vmin, 720px);\n        height: max(115vmin, 720px);\n        transform-origin: center;\n        translate: -50% -50%;\n        animation: gxbreath 70s ease-in-out infinite;\n      }\n      #bgv .gx {\n        width: 100%;\n        height: 100%;\n        background: center/contain no-repeat;\n        opacity: 0.9;\n        -webkit-mask-image: radial-gradient(closest-side, #000 72%, transparent 100%);\n        mask-image: radial-gradient(closest-side, #000 72%, transparent 100%);\n        animation: gxspin 360s linear infinite;\n        will-change: transform;\n      }\n      #bgv.on .gx {\n        background-image: url(\"/bg-galaxy-v1.jpg\");\n      }\n      @keyframes gxspin {\n        to { transform: rotate(-360deg); }\n      }\n      @keyframes gxbreath {\n        0%, 100% { transform: scale(1); }\n        50% { transform: scale(1.08); }\n      }\n      @media (prefers-reduced-motion: reduce), (update: slow) {\n        #bgv .gw, #bgv .gx { animation: none; will-change: auto; }\n      }\n      .credit {\n        margin: 28px 0 8px;\n        padding: 8px 12px;\n        border-radius: 10px;\n        background: rgba(0, 0, 0, 0.7);\n        color: #c8c8d0;\n        font-size: 12px;\n        line-height: 1.6;\n      }\n      .credit a {\n        color: #8ec5ff;\n      }\n      #mn h2,\n      #mn .sec-hd + .sm,\n      #mn > .pane > .sm {\n        text-shadow: 0 1px 2px #000, 0 0 10px rgba(0, 0, 0, 0.95);\n      }\n      @media (max-width: 520px) {\n        .card, .bbar, .stat, .tab.on, .topbar {\n          backdrop-filter: none;\n          -webkit-backdrop-filter: none;\n        }\n        .card, .bbar, .stat {\n          background: rgba(20, 20, 26, 0.9);\n        }\n      }\n      body::after {\n        content: \"\";\n        position: fixed;\n        inset: 0;\n        background: radial-gradient(ellipse at center, rgba(11, 11, 16, 0.5), rgba(11, 11, 16, 0.65));\n        pointer-events: none;\n        z-index: -1;\n      }\n    </style>\n  </head>\n  <body>\n    <div id=\"bgv\" aria-hidden=\"true\"><div class=\"gw\"><div class=\"gx\"></div></div></div>\n    <div id=\"kb\">\n      <h1>可乐站·DeepSeek 后台</h1>\n      <p class=\"sm\">请输入管理密码</p>\n      <input type=\"password\" id=\"ki\" /><br /><br /><button\n        class=\"bv\"\n        id=\"goBtn\"\n      >\n        进入\n      </button>\n      <div id=\"lm\" style=\"margin-top: 10px; min-height: 20px\"></div>\n    </div>\n    <div id=\"mn\" class=\"hd\">\n      <div class=\"topbar\">\n        <h1><span>可乐站·DeepSeek 后台</span></h1>\n        <div class=\"tabs\" id=\"tabs\">\n          <button class=\"tab on\" data-p=\"ov\">📊 概览</button>\n          <button class=\"tab\" data-p=\"us\">👥 用户</button>\n          <button class=\"tab\" data-p=\"bn\">🔨 封禁 / 黑名单</button>\n          <button class=\"tab\" data-p=\"fb\">💬 反馈</button>\n          <button class=\"tab\" data-p=\"sp\">⚙️ 提示词</button>\n        </div>\n      </div>\n      <div class=\"pane on\" id=\"p_ov\">\n      <div class=\"stats\">\n        <div class=\"stat\"><div class=\"k\">💰 DeepSeek 账户余额</div><div class=\"v\" id=\"balV\">--</div><div class=\"s\"><span id=\"balInfo\">未查询</span> · <button id=\"balBtn\" style=\"background:none;color:#4a9eff;padding:0;font-size:12px\">刷新</button></div></div>\n        <div class=\"stat\"><div class=\"k\">🧾 本站累计消耗</div><div class=\"v\" id=\"sumCost\">--</div><div class=\"s\" id=\"sumNote\">按下方价格计算</div></div>\n        <div class=\"stat\"><div class=\"k\">👥 用户 / 对话</div><div class=\"v\" id=\"sumUsers\">--</div><div class=\"s\" id=\"sumConvs\"></div></div>\n        <div class=\"stat\"><div class=\"k\">🔎 联网搜索</div><div class=\"v\" id=\"sumSearch\">--</div><div class=\"s\">次（开始记录后）</div></div>\n      </div>\n      <div class=\"card\">\n        <div class=\"row\"><b>💰 价格设置</b><span class=\"sm\">空闲时段价 · 元/百万 tokens</span></div>\n        <table class=\"ptab\">\n          <tr><th>模型</th><th>输入·缓存命中</th><th>输入·未命中</th><th>输出</th></tr>\n          <tr><td>Flash</td><td><input class=\"ni\" id=\"pr_fh\" inputmode=\"decimal\" /></td><td><input class=\"ni\" id=\"pr_fi\" inputmode=\"decimal\" /></td><td><input class=\"ni\" id=\"pr_fo\" inputmode=\"decimal\" /></td></tr>\n          <tr><td>Pro</td><td><input class=\"ni\" id=\"pr_ph\" inputmode=\"decimal\" /></td><td><input class=\"ni\" id=\"pr_pi\" inputmode=\"decimal\" /></td><td><input class=\"ni\" id=\"pr_po\" inputmode=\"decimal\" /></td></tr>\n        </table>\n        <div style=\"margin-top: 10px; font-size: 14px; line-height: 2.2\">\n          高峰倍数 <input class=\"ni\" id=\"pr_pk\" inputmode=\"decimal\" /> 　联网搜索 <input class=\"ni\" id=\"pr_sr\" inputmode=\"decimal\" /> 元/千次<br />\n          法定节假日（按空闲价）<input class=\"fld\" id=\"pr_hd\" style=\"width:100%;margin-top:6px;box-sizing:border-box\" placeholder=\"例如 2026-10-01,2026-10-02，用逗号或空格分隔\" />\n        </div>\n        <div style=\"margin-top: 8px\">\n          <button class=\"bv\" id=\"prSave\">保存</button>\n          <button class=\"bv\" id=\"prDef\">恢复官方价</button>\n          <span class=\"sm\" id=\"prMsg\"></span>\n        </div>\n        <p class=\"sm\" style=\"margin-top: 6px; line-height: 1.6\">\n          默认为 DeepSeek 官网价（空闲时段）：Flash 命中 0.02 / 未命中 1 / 输出 4，Pro 命中 0.15 / 未命中 4.5 / 输出 13.5，联网搜索 5 元/千次。北京时间周一至周五 9–12 点、14–18 点为高峰，按倍数加价（官方为 2 倍）；法定节假日官方按空闲价，请在上面填日期（不填就按高峰算）。每次对话的金额在记账时就按当时价格算好存下，改价只影响以后的对话，不会改历史。改版前的旧记录没有分缓存和时段，按当前空闲未命中价估算，标「含估算」。已删除用户的消耗会单独保留在合计里。\n        </p>\n      </div>\n      </div>\n      <div class=\"pane\" id=\"p_us\">\n      <div class=\"sec-hd\"><h2>👥 用户</h2><button class=\"bv\" id=\"rfBtn\">刷新</button></div>\n      <div class=\"bbar\">\n        <div class=\"br2\">\n          <button class=\"bv\" id=\"bSelU\">全选</button\n          ><button class=\"bd\" id=\"bDelU\">删除所选</button\n          ><button class=\"bd\" id=\"bBlkU\">拉黑所选</button\n          ><button class=\"bd\" id=\"bDelBlkU\">删除并拉黑</button\n          ><button class=\"bd\" id=\"bBanU\">封禁所选</button\n          ><button class=\"bv\" id=\"bCanU\">取消选择</button\n          ><span id=\"selUCount\" class=\"bcount\"></span>\n        </div>\n      </div>\n      <div id=\"cvBox\" class=\"card hd\">\n        <div class=\"sec-hd\"><h2 id=\"ct\" class=\"hd\"></h2><button class=\"bv\" id=\"cvClose\">收起，回到用户列表</button></div>\n        <div id=\"cl\"></div>\n        <h2 id=\"mt\" class=\"hd\"></h2>\n        <div id=\"ml\"></div>\n      </div>\n      <div id=\"ul\" class=\"ulist\"></div>\n      </div>\n      <div class=\"pane\" id=\"p_bn\">\n        <div class=\"two\"><div>\n      <div class=\"sec-hd\"><h2>🔨 封禁名单</h2><button class=\"bv\" id=\"banBtn\">刷新</button></div>\n      <div class=\"bbar\">\n        <div class=\"br2\">\n          <button class=\"bv\" id=\"bSelBan\">全选</button\n          ><button class=\"bv\" id=\"bUnbBan\">解除所选</button\n          ><button class=\"bv\" id=\"bCanBan\">取消选择</button\n          ><span id=\"selBanCount\" class=\"bcount\"></span>\n        </div>\n      </div>\n      <div id=\"banl\" style=\"margin-top: 10px\"></div>\n        </div><div>\n      <div class=\"sec-hd\"><h2>🚫 黑名单</h2><button class=\"bv\" id=\"blBtn\">刷新</button></div>\n      <div class=\"bbar\">\n        <div class=\"br2\">\n          <button class=\"bv\" id=\"bSelB\">全选</button\n          ><button class=\"bv\" id=\"bUnbB\">解除所选</button\n          ><button class=\"bv\" id=\"bCanB\">取消选择</button\n          ><span id=\"selBCount\" class=\"bcount\"></span>\n        </div>\n      </div>\n      <div id=\"bl\" style=\"margin-top: 10px\"></div>\n        </div></div>\n      </div>\n      <div class=\"pane\" id=\"p_fb\">\n      <div class=\"sec-hd\"><h2>💬 反馈记录</h2><div style=\"display:flex;gap:8px;align-items:center\">\n      <select id=\"fbSite\" class=\"fld\">\n        <option value=\"[DeepSeek站]\">[DeepSeek站]</option>\n        <option value=\"[刹车站]\">[刹车站]</option>\n        <option value=\"\">全部站点</option>\n      </select>\n      <button class=\"bv\" id=\"fbBtn\">加载反馈</button></div></div>\n      <div class=\"bbar\">\n        <div class=\"br2\">\n          <button class=\"bv\" id=\"bSelF\">全选</button\n          ><button class=\"bd\" id=\"bDelF\">删除所选</button\n          ><button class=\"bv\" id=\"bCanF\">取消选择</button\n          ><span id=\"selFCount\" class=\"bcount\"></span>\n        </div>\n      </div>\n      <div id=\"fl\" style=\"margin-top: 10px\"></div>\n      </div>\n      <div class=\"pane\" id=\"p_sp\">\n      <div class=\"sec-hd\"><h2>⚙️ 预设提示词</h2></div>\n      <p class=\"sm\">\n        所有用户、所有对话生效（新对话和继续对话都一样）。清空保存即关闭。每次请求会多消耗提示词长度的输入\n        token。\n      </p>\n      <div class=\"card\">\n        <textarea\n          id=\"sysp\"\n          style=\"\n            width: 100%;\n            min-height: 120px;\n            background: #101016;\n            border: 1px solid #2c2c36;\n            border-radius: 10px;\n            color: #e8e8ec;\n            padding: 10px;\n            font-size: 14px;\n            box-sizing: border-box;\n          \"\n          placeholder=\"例如：你是一个猫娘，说话结尾要加喵~\"\n        ></textarea>\n        <div style=\"margin-top: 10px; display: flex; gap: 8px\">\n          <button class=\"bv\" id=\"syspSave\">保存</button\n          ><button class=\"bv\" id=\"syspLoad\">重新加载</button>\n          </div>\n    </div>\n      </div>\n    </div>\n    <p class=\"credit hd\" id=\"credit\">背景图：<a href=\"https://esahubble.org/images/heic0602a/\" target=\"_blank\" rel=\"noopener\">M101 风车星系，European Space Agency &amp; NASA</a>，按 <a href=\"https://creativecommons.org/licenses/by/4.0/deed.zh-hans\" target=\"_blank\" rel=\"noopener\">CC BY 4.0</a> 许可使用；本站做了裁切、暗角处理，并加了旋转和缩放动画。</p>\n    <script>\n      var K = \"\";\n      function lm(t, c) {\n        var e = document.getElementById(\"lm\");\n        if (e) {\n          e.textContent = t;\n          e.style.color = c || \"#ff8ba0\";\n        }\n      }\n      function esc(t) {\n        return String(t || \"\")\n          .replace(/&/g, \"&amp;\")\n          .replace(/</g, \"&lt;\")\n          .replace(/>/g, \"&gt;\")\n          .replace(/\"/g, \"&quot;\")\n          .replace(/'/g, \"&#39;\");\n      }\n      function fmtT(t) {\n        var d = new Date(t);\n        return (\n          d.getFullYear() +\n          \"-\" +\n          (\"0\" + (d.getMonth() + 1)).slice(-2) +\n          \"-\" +\n          (\"0\" + d.getDate()).slice(-2) +\n          \" \" +\n          (\"0\" + d.getHours()).slice(-2) +\n          \":\" +\n          (\"0\" + d.getMinutes()).slice(-2)\n        );\n      }\n      function api(p) {\n        return fetch(p, { credentials: \"same-origin\" })\n          .then(function (r) {\n            return r.text();\n          })\n          .then(function (t) {\n            try {\n              return JSON.parse(t);\n            } catch (e) {\n              return { ok: false, error: \"返回异常\" };\n            }\n          })\n          .catch(function (e) {\n            return { ok: false, error: \"网络错误\" };\n          });\n      }\n      async function doLogin() {\n        lm(\"验证中…\", \"#9a9aa3\");\n        var pw = document.getElementById(\"ki\").value.trim();\n        if (!pw) {\n          lm(\"请输入密码\");\n          return;\n        }\n        // 密码只在登录时以 JSON 发一次，换成 HttpOnly Cookie；之后所有请求都不再带密码\n        var lr = await fetch(\"/api/admin/login\", {\n          method: \"POST\",\n          headers: { \"Content-Type\": \"application/json\" },\n          body: JSON.stringify({ key: pw }),\n          credentials: \"same-origin\",\n        })\n          .then(function (r) { return r.json(); })\n          .catch(function () { return { ok: false, error: \"网络错误\" }; });\n        pw = \"\";\n        document.getElementById(\"ki\").value = \"\";\n        if (!lr.ok) {\n          lm(lr.error || \"密码错误\");\n          return;\n        }\n        var j = await api(\"/api/admin/users\");\n        if (!j.ok) {\n          lm(j.error || \"登录失败\");\n          return;\n        }\n        enterAdmin(j);\n      }\n      var adminReady = false, selectedPane = \"ov\";\n      var loadedPanes = Object.create(null);\n      function activatePane(id) {\n        selectedPane = id;\n        if (!adminReady || loadedPanes[id]) return;\n        loadedPanes[id] = true;\n        if (id === \"ov\") { loadBalance(); loadPricing(); }\n        if (id === \"bn\") { loadBlacklist(); loadBans(); }\n        if (id === \"sp\") loadSysp();\n        // 反馈保持手动按所选站点加载；离开再回来不覆盖未保存表单。\n      }\n      function enterAdmin(j) {\n        document.getElementById(\"kb\").style.display = \"none\";\n        document.getElementById(\"mn\").classList.remove(\"hd\");\n        document.getElementById(\"bgv\").classList.add(\"on\");\n        document.getElementById(\"credit\").classList.remove(\"hd\");\n        // 对账：超时的预记账转正、已删账号残留并账；有变动就刷新一次列表\n        fetch(\"/api/admin/reconcile\", { method: \"POST\" })\n          .then(function (r) { return r.json(); })\n          .then(function (x) {\n            if (x && x.ok && (x.settled || x.merged))\n              api(\"/api/admin/users\").then(function (jj) { if (jj.ok) { DELC = jj.deleted || null; showUsers(jj.users); } });\n          })\n          .catch(function () {});\n        DELC = j.deleted || null;\n        showUsers(j.users);\n        adminReady = true;\n        activatePane(selectedPane);\n      }\n      var userGenerations = Object.create(null);\n      function showUsers(us) {\n        userGenerations = Object.fromEntries(us.map(function(u){return [u.username,u.generation]}));\n        var h = \"\";\n        if (!us.length) h = '<div class=\"card\">暂无用户</div>';\n        for (var i = 0; i < us.length; i++) {\n          var u = us[i];\n          var tk = u.cost;\n          h +=\n            '<div class=\"card ucard\" data-u=\"' +\n            esc(u.username) +\n            '\" data-ip=\"' +\n            esc(u.ip || \"\") +\n            '\" data-dev=\"' +\n            esc(u.dev || \"\") +\n            '\"><div class=\"row\"><div style=\"min-width:0\"><b>' +\n            esc(u.username) +\n            \"</b> <span class=\\\"sm\\\">\" +\n            (+u.convs || 0) +\n            ' 个对话</span><div class=\"sm meta\">' +\n            esc(u.model || \"--\") +\n            \" | \" +\n            esc(u.ip || \"--\") +\n            '<br>最后活跃: ' +\n            (u.lastT ? fmtT(u.lastT) : \"--\") +\n            '</div><span class=\"cost\">消耗 ' +\n            fmtCost(tk) +\n            (u.est ? ' <span class=\"tg\">含估算</span>' : \"\") +\n            (u.search ? ' <span class=\"sm\">· 搜索 ' + (+u.search || 0) + \" 次</span>\" : \"\") +\n            '</span></div><div class=\"acts\"><button class=\"bv\" data-u=\"' +\n            esc(u.username) +\n            '\" data-a=\"v\">查看</button> <button class=\"bd\" data-u=\"' +\n            esc(u.username) +\n            '\" data-a=\"d\">删除</button> <button class=\"bd\" data-u=\"' +\n            esc(u.username) +\n            '\" data-a=\"b\" data-ip=\"' +\n            esc(u.ip || \"\") +\n            '\" data-dev=\"' +\n            esc(u.dev || \"\") +\n            '\">拉黑</button> <button class=\"bd\" data-u=\"' +\n            esc(u.username) +\n            '\" data-a=\"f\" data-ip=\"' +\n            esc(u.ip || \"\") +\n            '\" data-dev=\"' +\n            esc(u.dev || \"\") +\n            '\">封禁</button></div></div></div>';\n        }\n        document.getElementById(\"ul\").innerHTML = h;\n        showSummary(us);\n        bindSelU();\n        var bs = document\n          .getElementById(\"ul\")\n          .querySelectorAll(\"button[data-u]\");\n        for (var i = 0; i < bs.length; i++) {\n          bs[i].onclick = function () {\n            var u = this.getAttribute(\"data-u\");\n            var a = this.getAttribute(\"data-a\");\n            if (a === \"v\") viewConvs(u);\n            else if (a === \"b\")\n              blockUser(\n                u,\n                this.getAttribute(\"data-ip\"),\n                this.getAttribute(\"data-dev\"),\n              );\n            else if (a === \"f\")\n              banUser(\n                u,\n                this.getAttribute(\"data-ip\"),\n                this.getAttribute(\"data-dev\"),\n              );\n            else delUser(u);\n          };\n        }\n      }\n      async function viewConvs(u) {\n        var j = await api(\n          \"/api/admin/user-convs?user=\" + encodeURIComponent(u),\n        );\n        if (!j.ok) {\n          alert(\"失败\");\n          return;\n        }\n        document.getElementById(\"ml\").innerHTML = \"\";\n        document.getElementById(\"mt\").classList.add(\"hd\");\n        document.getElementById(\"cvBox\").classList.remove(\"hd\");\n        var t = document.getElementById(\"ct\");\n        t.classList.remove(\"hd\");\n        t.textContent = u + \" 的对话\";\n        var h = \"\";\n        if (!j.convs.length) h = '<div class=\"card\">无对话</div>';\n        for (var i = 0; i < j.convs.length; i++) {\n          var c = j.convs[i];\n          var lv = c.think === true ? \"深度思考\" : c.think || \"关闭\";\n          var tags = c.web ? ' <span class=\"tg2\">🌐联网</span>' : \"\";\n          h +=\n            '<div class=\"card\"><div class=\"row\"><div><b>' +\n            esc(c.title) +\n            \"</b>\" +\n            tags +\n            '<br><span class=\"sm\">' +\n            esc(\"⚡推理强度：\" + lv) +\n            '</span><br><span class=\"sm\">' +\n            (c.t ? fmtT(c.t) : \"--\") +\n            '</span></div><button class=\"bv\" data-u=\"' +\n            esc(u) +\n            '\" data-c=\"' +\n            c.id +\n            '\">查看内容</button></div></div>';\n        }\n        var cl = document.getElementById(\"cl\");\n        cl.innerHTML = h;\n        var bs = cl.querySelectorAll(\"button[data-c]\");\n        for (var k = 0; k < bs.length; k++) {\n          bs[k].onclick = function () {\n            viewMsgs(this.getAttribute(\"data-u\"), this.getAttribute(\"data-c\"));\n          };\n        }\n        document.getElementById(\"cvBox\").scrollIntoView();\n      }\n      function adminMessageText(content) {\n        if (!Array.isArray(content)) return String(content == null ? \"\" : content);\n        return content.map(function (p) {\n          if (!p) return \"\";\n          if (p.type === \"text\") return String(p.text == null ? \"\" : p.text);\n          return p.type === \"image_url\" ? \"[图片]\" : \"\";\n        }).join(\"\");\n      }\n      async function copyAdminMessage(text) {\n        if (navigator.clipboard && navigator.clipboard.writeText) {\n          try { await navigator.clipboard.writeText(text); return true; } catch (e) {}\n        }\n        var input = document.createElement(\"textarea\");\n        input.value = text;\n        input.readOnly = true;\n        input.style.cssText = \"position:fixed;top:0;left:0;opacity:0\";\n        document.body.appendChild(input);\n        try {\n          input.focus({ preventScroll: true });\n          input.select();\n          input.setSelectionRange(0, text.length);\n          return document.execCommand(\"copy\");\n        } catch (e) {\n          return false;\n        } finally {\n          input.remove();\n        }\n      }\n      function renderAdminMessage(message, index) {\n        var role = message.role === \"user\" ? \"user\" : \"assistant\";\n        var text = adminMessageText(message.content);\n        var card = document.createElement(\"article\");\n        card.className = \"msg \" + role;\n        var head = document.createElement(\"div\");\n        head.className = \"admin-msg-head\";\n        var label = document.createElement(\"span\");\n        label.className = \"rl\";\n        label.textContent = (role === \"user\" ? \"用户\" : \"AI\") +\n          (message.t ? \"　\" + fmtT(message.t) : \"\");\n        var button = document.createElement(\"button\");\n        button.className = \"bv\";\n        button.type = \"button\";\n        button.textContent = \"复制内容\";\n        button.disabled = !text;\n        var status = document.createElement(\"span\");\n        status.className = \"admin-msg-status\";\n        status.setAttribute(\"role\", \"status\");\n        button.onclick = async function () {\n          status.textContent = \"\";\n          status.textContent = (await copyAdminMessage(text))\n            ? \"已复制\" : \"复制失败，可长按选择正文\";\n        };\n        head.append(label, button, status);\n        var body = document.createElement(\"div\");\n        body.className = \"admin-msg-body\";\n        body.id = \"admin-msg-body-\" + index;\n        // Keep the original for clipboard/expansion; collapsed cards do not mount megabytes of text.\n        var prefix = text.slice(0, 800), rows = prefix.split(\"\\n\", 13);\n        var shortened = text.length > 800 || rows.length > 12;\n        var preview = shortened ? rows.slice(0, 12).join(\"\\n\").replace(/[\\uD800-\\uDBFF]$/, \"\") + \"…\" : text;\n        body.textContent = preview || \"（空消息）\";\n        card.append(head, body);\n        if (shortened) {\n          body.classList.add(\"is-shortened\");\n          var toggle = document.createElement(\"button\");\n          toggle.className = \"bv admin-msg-toggle\";\n          toggle.type = \"button\";\n          toggle.textContent = \"展开全文\";\n          toggle.setAttribute(\"aria-expanded\", \"false\");\n          toggle.setAttribute(\"aria-controls\", body.id);\n          toggle.onclick = function () {\n            var collapsed = body.classList.toggle(\"is-shortened\");\n            body.textContent = collapsed ? preview : text;\n            toggle.setAttribute(\"aria-expanded\", String(!collapsed));\n            toggle.textContent = collapsed ? \"展开全文\" : \"收起\";\n          };\n          card.appendChild(toggle);\n        }\n        return card;\n      }\n      var messageViewRequest = 0;\n      async function viewMsgs(u, id) {\n        var version = ++messageViewRequest;\n        var title = document.getElementById(\"mt\");\n        var list = document.getElementById(\"ml\");\n        title.classList.remove(\"hd\");\n        title.textContent = \"对话内容\";\n        list.textContent = \"正在加载…\";\n        title.scrollIntoView();\n        try {\n          var response = await api(\"/api/admin/conv?user=\" +\n            encodeURIComponent(u) + \"&id=\" + encodeURIComponent(id));\n          if (version !== messageViewRequest) return;\n          if (!response.ok) {\n            list.textContent = response.error || \"读取失败，请重试\";\n            return;\n          }\n          var fragment = document.createDocumentFragment();\n          (Array.isArray(response.messages) ? response.messages : []).forEach(function (m, i) {\n            if (m && typeof m === \"object\") fragment.appendChild(renderAdminMessage(m, i));\n          });\n          if (!fragment.firstChild) {\n            list.textContent = \"这段对话没有已保存的消息\";\n            return;\n          }\n          list.replaceChildren(fragment);\n        } catch (e) {\n          if (version === messageViewRequest) list.textContent = \"读取失败，请重试\";\n        }\n      }\n      async function delUser(u) {\n        if (!confirm(\"删除 \" + u + \" 及所有记录？不可恢复！\")) return;\n        var r = await fetch(\n          \"/api/admin/delete-user\",\n          {\n            method: \"POST\",\n            headers: { \"Content-Type\": \"application/json\" },\n            body: JSON.stringify({ user: u, generations: userGenerations }),\n          },\n        );\n        var j = await r.json();\n        if (j.ok) {\n          doLogin();\n        } else {\n          alert(j.error || \"失败\");\n        }\n      }\n      async function blockUser(u, ip, dev) {\n        if (!ip && !dev) {\n          alert(\"该用户无IP/设备记录\");\n          return;\n        }\n        var reason = prompt(\"拉黑 \" + u + \" 的理由（可空）:\", \"\");\n        if (reason === null) return;\n        reason = reason.trim().slice(0, 100);\n        if (ip) {\n          await fetch(\"/api/admin/blacklist\", {\n            method: \"POST\",\n            headers: { \"Content-Type\": \"application/json\" },\n            body: JSON.stringify({\n              type: \"ip\",\n              value: ip,\n              username: u,\n              reason: reason,\n            }),\n          });\n        }\n        if (dev) {\n          await fetch(\"/api/admin/blacklist\", {\n            method: \"POST\",\n            headers: { \"Content-Type\": \"application/json\" },\n            body: JSON.stringify({\n              type: \"device\",\n              value: dev,\n              username: u,\n              reason: reason,\n            }),\n          });\n        }\n        alert(\"已拉黑\");\n        loadBlacklist();\n      }\n      async function loadBlacklist() {\n        var j = await api(\"/api/admin/blacklist\");\n        if (!j.ok) return;\n        var h = \"\";\n        if (!j.list.length) h = '<div class=\"card\">黑名单为空</div>';\n        for (var i = 0; i < j.list.length; i++) {\n          var b = j.list[i];\n          h +=\n            '<div class=\"card bcard\" data-t=\"' +\n            esc(b.type) +\n            '\" data-v=\"' +\n            esc(b.value) +\n            '\"><div class=\"row\"><div><b>' +\n            (b.type === \"ip\" ? \"IP\" : \"设备\") +\n            \"</b> \" +\n            esc(b.value) +\n            '<br><span class=\"sm\">' +\n            esc(b.username || \"--\") +\n            \" | \" +\n            fmtT(b.t) +\n            \"</span>\" +\n            (b.reason\n              ? '<br><span class=\"sm\" style=\"color:#ffb020\">理由: ' +\n                esc(b.reason) +\n                \"</span>\"\n              : \"\") +\n            '</div><button class=\"bv\" data-t=\"' +\n            esc(b.type) +\n            '\" data-v=\"' +\n            esc(b.value) +\n            '\">解除</button></div></div>';\n        }\n        var el = document.getElementById(\"bl\");\n        el.innerHTML = h;\n        bindSelB();\n        var bs = el.querySelectorAll(\"button[data-v]\");\n        for (var k = 0; k < bs.length; k++) {\n          bs[k].onclick = function () {\n            unblock(this.getAttribute(\"data-t\"), this.getAttribute(\"data-v\"));\n          };\n        }\n      }\n      async function unblock(t, v) {\n        if (!confirm(\"解除拉黑 \" + v + \"？\")) return;\n        var r = await fetch(\n          \"/api/admin/blacklist?\" +\n            \"type=\" +\n            t +\n            \"&value=\" +\n            encodeURIComponent(v),\n          { method: \"DELETE\" },\n        );\n        var j = await r.json();\n        if (j.ok) loadBlacklist();\n        else alert(\"失败\");\n      }\n      document.getElementById(\"cvClose\").onclick = function () {\n        document.getElementById(\"cvBox\").classList.add(\"hd\");\n        document.getElementById(\"cl\").innerHTML = \"\";\n        document.getElementById(\"ml\").innerHTML = \"\";\n      };\n      document.getElementById(\"goBtn\").onclick = doLogin;\n      document.getElementById(\"rfBtn\").onclick = doLogin;\n      document.getElementById(\"blBtn\").onclick = loadBlacklist;\n      var DELC = null;\n      function showSummary(us) {\n        var tot = 0, est = false, sr = 0, cv = 0;\n        var dc = DELC && +DELC.cost > 0 ? +DELC.cost : 0;\n        tot += dc;\n        for (var i = 0; i < us.length; i++) {\n          tot += +us[i].cost || 0;\n          if (us[i].est) est = true;\n          sr += +us[i].search || 0;\n          cv += +us[i].convs || 0;\n        }\n        document.getElementById(\"sumCost\").textContent = fmtCost(tot);\n        document.getElementById(\"sumNote\").textContent = (est ? \"含旧记录估算\" : \"按记账时价格\") + (dc ? \"，含已删用户 \" + fmtCost(dc) : \"\");\n        document.getElementById(\"sumUsers\").textContent = us.length + \" 人\";\n        document.getElementById(\"sumConvs\").textContent = cv + \" 个对话\";\n        document.getElementById(\"sumSearch\").textContent = sr;\n      }\n      (function () {\n        var tb = document.getElementById(\"tabs\");\n        var tbEnd = function () { tb.classList.toggle(\"end\", tb.scrollLeft + tb.clientWidth >= tb.scrollWidth - 4); };\n        tb.addEventListener(\"scroll\", tbEnd);\n        window.addEventListener(\"resize\", tbEnd);\n        setTimeout(tbEnd, 0);\n        var ts = document.querySelectorAll(\"#tabs .tab\");\n        for (var i = 0; i < ts.length; i++) {\n          ts[i].onclick = function () {\n            var id = this.getAttribute(\"data-p\");\n            for (var k = 0; k < ts.length; k++) ts[k].classList.toggle(\"on\", ts[k] === this);\n            var ps = document.querySelectorAll(\".pane\");\n            for (var k = 0; k < ps.length; k++) ps[k].classList.toggle(\"on\", ps[k].id === \"p_\" + id);\n            activatePane(id);\n            try { sessionStorage.setItem(\"ds_admin_tab\", id); } catch (e) {}\n            try { this.scrollIntoView({ inline: \"nearest\", block: \"nearest\" }); } catch (e) {}\n            window.scrollTo(0, 0);\n          };\n        }\n        try {\n          var last = sessionStorage.getItem(\"ds_admin_tab\");\n          if (last) { var b = document.querySelector('#tabs .tab[data-p=\"' + last + '\"]'); if (b) b.click(); }\n        } catch (e) {}\n      })();\n      var PR_IDS = { pr_fh: \"flash_hit\", pr_fi: \"flash_miss\", pr_fo: \"flash_out\", pr_ph: \"pro_hit\", pr_pi: \"pro_miss\", pr_po: \"pro_out\", pr_pk: \"peak_mult\", pr_sr: \"search\" };\n      var PR_DEF = { flash_hit: 0.02, flash_miss: 1, flash_out: 4, pro_hit: 0.15, pro_miss: 4.5, pro_out: 13.5, peak_mult: 2, search: 5 };\n      function fillPricing(p) {\n        for (var id in PR_IDS) { var k = PR_IDS[id]; document.getElementById(id).value = p[k] != null ? p[k] : PR_DEF[k]; }\n        document.getElementById(\"pr_hd\").value = Array.isArray(p.holidays) ? p.holidays.join(\",\") : \"\";\n      }\n      function fmtCost(c) {\n        c = +c || 0;\n        return \"¥\" + (c > 0 && c < 0.01 ? c.toFixed(4) : c.toFixed(2));\n      }\n      async function loadPricing() {\n        var save = document.getElementById(\"prSave\");\n        save.disabled = true;\n        var j = await api(\"/api/admin/pricing\");\n        if (!j.ok || !j.pricing) {\n          loadedPanes.ov = false;\n          document.getElementById(\"prMsg\").textContent = \"价格未载入，请重新打开概览重试\";\n          return;\n        }\n        fillPricing(j.pricing);\n        document.getElementById(\"prMsg\").textContent = \"\";\n        save.disabled = false;\n      }\n      document.getElementById(\"prDef\").onclick = function () {\n        fillPricing(PR_DEF);\n        var m = document.getElementById(\"prMsg\");\n        m.textContent = \"已填入官方价，点保存生效\";\n        m.style.color = \"#9a9aa3\";\n      };\n      document.getElementById(\"prSave\").onclick = async function () {\n        var b = {};\n        for (var id in PR_IDS) b[PR_IDS[id]] = document.getElementById(id).value;\n        b.holidays = document.getElementById(\"pr_hd\").value;\n        var r = await fetch(\"/api/admin/pricing\", {\n          method: \"POST\",\n          headers: { \"Content-Type\": \"application/json\" },\n          body: JSON.stringify(b),\n        });\n        var j = await r.json();\n        var m = document.getElementById(\"prMsg\");\n        if (j.ok) {\n          m.textContent = \"已保存，以后的对话按新价格记账\" + (j.badHolidays && j.badHolidays.length ? \"；以下日期不合法已忽略：\" + j.badHolidays.join(\"、\") : \"\");\n          m.style.color = j.badHolidays && j.badHolidays.length ? \"#ffb020\" : \"#22c55e\";\n          fillPricing(j.pricing);\n          var jj = await api(\"/api/admin/users\");\n          if (jj.ok) { DELC = jj.deleted || null; showUsers(jj.users); }\n        } else {\n          m.textContent = j.error || \"保存失败\";\n          m.style.color = \"#ff8ba0\";\n        }\n      };\n      async function loadBalance() {\n        var el = document.getElementById(\"balInfo\");\n        el.textContent = \"查询中…\";\n        var j = await api(\"/api/admin/balance\");\n        if (!j.ok) {\n          el.textContent = j.error || \"查询失败\";\n          return;\n        }\n        if (!j.balances.length) {\n          el.textContent = \"无余额信息\";\n          return;\n        }\n        var b0 = j.balances[0];\n        document.getElementById(\"balV\").textContent = (b0.currency === \"CNY\" ? \"¥\" : b0.currency + \" \") + b0.total;\n        el.textContent = \"充值 \" + b0.topped + \" / 赠送 \" + b0.granted + (j.is_available ? \"\" : \"（余额不足）\");\n      }\n      document.getElementById(\"balBtn\").onclick = loadBalance;\n      async function loadSysp() {\n        var field = document.getElementById(\"sysp\"), save = document.getElementById(\"syspSave\");\n        var message = document.getElementById(\"syspMsg\");\n        field.disabled = save.disabled = true;\n        message.textContent = \"加载中…\";\n        var j = await api(\"/api/admin/sysprompt\");\n        if (!j.ok) {\n          loadedPanes.sp = false;\n          message.textContent = \"提示词未载入，请重新打开此页重试\";\n          return;\n        }\n        field.value = j.prompt || \"\";\n        message.textContent = j.prompt ? \"当前已设置预设提示词\" : \"当前未设置\";\n        field.disabled = save.disabled = false;\n      }\n      document.getElementById(\"syspSave\").onclick = async function () {\n        var v = document.getElementById(\"sysp\").value.trim().slice(0, 4000);\n        var r = await fetch(\n          \"/api/admin/sysprompt\",\n          {\n            method: \"POST\",\n            headers: { \"Content-Type\": \"application/json\" },\n            body: JSON.stringify({ prompt: v }),\n          },\n        );\n        var j = await r.json();\n        var m = document.getElementById(\"syspMsg\");\n        if (j.ok) {\n          m.textContent = v ? \"已保存，即刻生效\" : \"已清空，预设提示词关闭\";\n          m.style.color = \"#22c55e\";\n        } else {\n          m.textContent = j.error || \"保存失败\";\n          m.style.color = \"#ff8ba0\";\n        }\n      };\n      document.getElementById(\"syspLoad\").onclick = loadSysp;\n      document.getElementById(\"banBtn\").onclick = loadBans;\n      var selBan = {};\n      function updSelBan() {\n        var n = Object.keys(selBan).length;\n        var e = document.getElementById(\"selBanCount\");\n        if (e) e.textContent = n ? \"已选 \" + n + \" 条\" : \"\";\n      }\n      function banDaysLabel(d) {\n        return d === 1\n          ? \"一天\"\n          : d === 3\n            ? \"三天\"\n            : d === 5\n              ? \"五天\"\n              : d === 30\n                ? \"一个月\"\n                : d === 365\n                  ? \"一年\"\n                  : d + \"天\";\n      }\n      async function banUser(u, ip, dev) {\n        var c = prompt(\n          \"封禁 \" +\n            u +\n            \"，请选择时长：\\n1. 一天\\n2. 三天\\n3. 五天\\n4. 一个月\\n5. 一年\",\n          \"1\",\n        );\n        if (c === null) return;\n        var days = { 1: 1, 2: 3, 3: 5, 4: 30, 5: 365 }[c.trim()];\n        if (!days) {\n          alert(\"请输入 1-5\");\n          return;\n        }\n        var reason = prompt(\"封禁理由（可空）:\", \"\");\n        if (reason === null) return;\n        reason = reason.trim().slice(0, 100);\n        var j = await postJ(\"/api/admin/ban\", {\n          username: u,\n          days: days,\n          reason: reason,\n        });\n        if (!j.ok) {\n          alert(j.error || \"失败\");\n          return;\n        }\n        var items = [];\n        if (ip)\n          items.push({ type: \"ip\", value: ip, username: u, reason: reason });\n        if (dev)\n          items.push({\n            type: \"device\",\n            value: dev,\n            username: u,\n            reason: reason,\n          });\n        if (items.length) await postJ(\"/api/admin/blacklist\", { items: items });\n        alert(\n          \"已封禁 \" +\n            banDaysLabel(days) +\n            (items.length ? \"，IP/设备已同步拉黑\" : \"\"),\n        );\n        loadBans();\n        loadBlacklist();\n      }\n      async function loadBans() {\n        var j = await api(\"/api/admin/bans\");\n        if (!j.ok) return;\n        var h = \"\";\n        if (!j.list.length) h = '<div class=\"card\">封禁名单为空</div>';\n        for (var i = 0; i < j.list.length; i++) {\n          var b = j.list[i];\n          h +=\n            '<div class=\"card bancard\" data-u=\"' +\n            esc(b.username) +\n            '\"><div class=\"row\"><div><b>' +\n            esc(b.username) +\n            \"</b> 封禁\" +\n            banDaysLabel(b.days) +\n            '<br><span class=\"sm\">解封：' +\n            fmtT(b.until) +\n            \"</span>\" +\n            (b.reason\n              ? '<br><span class=\"sm\" style=\"color:#ffb020\">理由: ' +\n                esc(b.reason) +\n                \"</span>\"\n              : \"\") +\n            '</div><button class=\"bv\" data-u=\"' +\n            esc(b.username) +\n            '\">解除</button></div></div>';\n        }\n        document.getElementById(\"banl\").innerHTML = h;\n        bindSelBan();\n        var bs = document\n          .getElementById(\"banl\")\n          .querySelectorAll(\"button[data-u]\");\n        for (var k = 0; k < bs.length; k++) {\n          bs[k].onclick = function () {\n            unbanUser(this.getAttribute(\"data-u\"));\n          };\n        }\n      }\n      async function unbanUser(u) {\n        if (!confirm(\"解除封禁 \" + u + \"？\")) return;\n        var r = await fetch(\"/api/admin/ban\", {\n          method: \"DELETE\",\n          headers: { \"Content-Type\": \"application/json\" },\n          body: JSON.stringify({ username: u }),\n        });\n        var j = await r.json();\n        if (j.ok) loadBans();\n        else alert(\"失败\");\n      }\n      function bindSelBan() {\n        var cs = document.getElementById(\"banl\").querySelectorAll(\".bancard\");\n        for (var i = 0; i < cs.length; i++) {\n          var c = cs[i];\n          if (selBan[c.getAttribute(\"data-u\")]) c.classList.add(\"sel\");\n          c.onclick = function (e) {\n            if (e.target.closest(\"button\")) return;\n            var u = this.getAttribute(\"data-u\");\n            if (this.classList.contains(\"sel\")) {\n              this.classList.remove(\"sel\");\n              delete selBan[u];\n            } else {\n              this.classList.add(\"sel\");\n              selBan[u] = 1;\n            }\n            updSelBan();\n          };\n        }\n        updSelBan();\n      }\n      document.getElementById(\"bSelBan\").onclick = function () {\n        var cs = document.getElementById(\"banl\").querySelectorAll(\".bancard\");\n        selBan = {};\n        for (var i = 0; i < cs.length; i++) {\n          cs[i].classList.add(\"sel\");\n          selBan[cs[i].getAttribute(\"data-u\")] = 1;\n        }\n        updSelBan();\n      };\n      document.getElementById(\"bCanBan\").onclick = function () {\n        selBan = {};\n        var cs = document.getElementById(\"banl\").querySelectorAll(\".bancard\");\n        for (var i = 0; i < cs.length; i++) cs[i].classList.remove(\"sel\");\n        updSelBan();\n      };\n      document.getElementById(\"bUnbBan\").onclick = async function () {\n        var us = Object.keys(selBan);\n        if (!us.length) {\n          alert(\"请先点选\");\n          return;\n        }\n        if (!confirm(\"解除 \" + us.length + \" 个封禁？\")) return;\n        var r = await fetch(\"/api/admin/ban\", {\n          method: \"DELETE\",\n          headers: { \"Content-Type\": \"application/json\" },\n          body: JSON.stringify({ usernames: us }),\n        });\n        var j = await r.json();\n        if (j.ok) {\n          selBan = {};\n          loadBans();\n        } else alert(\"失败\");\n      };\n      document.getElementById(\"bBanU\").onclick = async function () {\n        var us = Object.keys(selU);\n        if (!us.length) {\n          alert(\"请先点选用户卡片\");\n          return;\n        }\n        var c = prompt(\n          \"封禁 \" +\n            us.length +\n            \" 个用户，请选择时长：\\n1. 一天\\n2. 三天\\n3. 五天\\n4. 一个月\\n5. 一年\",\n          \"1\",\n        );\n        if (c === null) return;\n        var days = { 1: 1, 2: 3, 3: 5, 4: 30, 5: 365 }[c.trim()];\n        if (!days) {\n          alert(\"请输入 1-5\");\n          return;\n        }\n        var reason = prompt(\"封禁理由（可空）:\", \"\");\n        if (reason === null) return;\n        reason = reason.trim().slice(0, 100);\n        var bans = [];\n        var items = [];\n        for (var i = 0; i < us.length; i++) {\n          bans.push({ username: us[i], days: days, reason: reason });\n          var x = selU[us[i]];\n          if (x.ip)\n            items.push({\n              type: \"ip\",\n              value: x.ip,\n              username: us[i],\n              reason: reason,\n            });\n          if (x.dev)\n            items.push({\n              type: \"device\",\n              value: x.dev,\n              username: us[i],\n              reason: reason,\n            });\n        }\n        var j = await postJ(\"/api/admin/ban\", { bans: bans });\n        if (!j.ok) {\n          alert(j.error || \"失败\");\n          return;\n        }\n        if (items.length) await postJ(\"/api/admin/blacklist\", { items: items });\n        alert(\n          \"已封禁 \" +\n            us.length +\n            \" 个用户 \" +\n            banDaysLabel(days) +\n            (items.length ? \"，IP/设备已同步拉黑\" : \"\"),\n        );\n        loadBans();\n        loadBlacklist();\n      };\n      var selU = {},\n        selF = {},\n        selB = {};\n      function updSelU() {\n        var n = Object.keys(selU).length;\n        var e = document.getElementById(\"selUCount\");\n        if (e) e.textContent = n ? \"已选 \" + n + \" 个\" : \"\";\n      }\n      function updSelF() {\n        var n = Object.keys(selF).length;\n        var e = document.getElementById(\"selFCount\");\n        if (e) e.textContent = n ? \"已选 \" + n + \" 条\" : \"\";\n      }\n      function updSelB() {\n        var n = Object.keys(selB).length;\n        var e = document.getElementById(\"selBCount\");\n        if (e) e.textContent = n ? \"已选 \" + n + \" 条\" : \"\";\n      }\n      function toggleCard(c, map, key, get) {\n        if (c.classList.contains(\"sel\")) {\n          c.classList.remove(\"sel\");\n          delete map[key];\n        } else {\n          c.classList.add(\"sel\");\n          map[key] = get();\n        }\n      }\n      function bindSelU() {\n        var cs = document.getElementById(\"ul\").querySelectorAll(\".ucard\");\n        for (var i = 0; i < cs.length; i++) {\n          var c = cs[i];\n          if (selU[c.getAttribute(\"data-u\")]) c.classList.add(\"sel\");\n          c.onclick = function (e) {\n            if (e.target.closest(\"button\")) return;\n            var u = this.getAttribute(\"data-u\");\n            toggleCard(\n              this,\n              selU,\n              u,\n              function () {\n                return { generation:userGenerations[u],\n                  ip: this.getAttribute(\"data-ip\"),\n                  dev: this.getAttribute(\"data-dev\"),\n                };\n              }.bind(this),\n            );\n            updSelU();\n          };\n        }\n        updSelU();\n      }\n      function bindSelB() {\n        var cs = document.getElementById(\"bl\").querySelectorAll(\".bcard\");\n        for (var i = 0; i < cs.length; i++) {\n          var c = cs[i];\n          var k = c.getAttribute(\"data-t\") + \":\" + c.getAttribute(\"data-v\");\n          if (selB[k]) c.classList.add(\"sel\");\n          c.onclick = function (e) {\n            if (e.target.closest(\"button\")) return;\n            var kk =\n              this.getAttribute(\"data-t\") + \":\" + this.getAttribute(\"data-v\");\n            toggleCard(\n              this,\n              selB,\n              kk,\n              function () {\n                return {\n                  t: this.getAttribute(\"data-t\"),\n                  v: this.getAttribute(\"data-v\"),\n                };\n              }.bind(this),\n            );\n            updSelB();\n          };\n        }\n        updSelB();\n      }\n      function bindSelF() {\n        var cs = document.getElementById(\"fl\").querySelectorAll(\".fcard\");\n        for (var i = 0; i < cs.length; i++) {\n          var c = cs[i];\n          if (selF[c.getAttribute(\"data-id\")]) c.classList.add(\"sel\");\n          c.onclick = function (e) {\n            if (e.target.closest(\"button\") || e.target.closest(\"a\")) return;\n            var fid = this.getAttribute(\"data-id\");\n            toggleCard(this, selF, fid, function () {\n              return 1;\n            });\n            updSelF();\n          };\n        }\n        updSelF();\n      }\n      function clearSel(cls, map, upd) {\n        selU = cls === \"u\" ? {} : selU;\n        selF = cls === \"f\" ? {} : selF;\n        selB = cls === \"b\" ? {} : selB;\n        var cs = document.querySelectorAll(\n          cls === \"u\" ? \".ucard\" : cls === \"f\" ? \".fcard\" : \".bcard\",\n        );\n        for (var i = 0; i < cs.length; i++) cs[i].classList.remove(\"sel\");\n        upd();\n      }\n      async function postJ(p, b) {\n        var r = await fetch(p + \"\", {\n          method: \"POST\",\n          headers: { \"Content-Type\": \"application/json\" },\n          body: JSON.stringify(b),\n        });\n        return r.json();\n      }\n      document.getElementById(\"bSelU\").onclick = function () {\n        var cs = document.getElementById(\"ul\").querySelectorAll(\".ucard\");\n        selU = {};\n        for (var i = 0; i < cs.length; i++) {\n          cs[i].classList.add(\"sel\");\n          var u = cs[i].getAttribute(\"data-u\");\n          selU[u] = { generation:userGenerations[u],\n            ip: cs[i].getAttribute(\"data-ip\"),\n            dev: cs[i].getAttribute(\"data-dev\"),\n          };\n        }\n        updSelU();\n      };\n      document.getElementById(\"bCanU\").onclick = function () {\n        clearSel(\"u\", selU, updSelU);\n      };\n      document.getElementById(\"bDelU\").onclick = async function () {\n        var us = Object.keys(selU);\n        if (!us.length) {\n          alert(\"请先点选用户卡片\");\n          return;\n        }\n        if (!confirm(\"删除 \" + us.length + \" 个用户及所有记录？不可恢复！\"))\n          return;\n        var j = await postJ(\"/api/admin/delete-user\", { users: us, generations: Object.fromEntries(us.map(function(u){return [u, selU[u].generation]})) });\n        if (j.ok) {\n          selU = {};\n          doLogin();\n        } else alert(j.error || \"失败\");\n      };\n      document.getElementById(\"bBlkU\").onclick = async function () {\n        var us = Object.keys(selU),\n          items = [];\n        for (var i = 0; i < us.length; i++) {\n          var x = selU[us[i]];\n          if (x.ip) items.push({ type: \"ip\", value: x.ip, username: us[i] });\n          if (x.dev)\n            items.push({ type: \"device\", value: x.dev, username: us[i] });\n        }\n        if (!us.length) {\n          alert(\"请先点选用户卡片\");\n          return;\n        }\n        var reason = prompt(\"拉黑 \" + us.length + \" 个用户的理由（可空）:\", \"\");\n        if (reason === null) return;\n        reason = reason.trim().slice(0, 100);\n        for (var ri = 0; ri < items.length; ri++) items[ri].reason = reason;\n        if (!items.length) {\n          alert(\"所选用户无IP/设备记录\");\n          return;\n        }\n        var j = await postJ(\"/api/admin/blacklist\", { items: items });\n        if (j.ok) {\n          loadBlacklist();\n          alert(\"已拉黑\");\n        } else alert(j.error || \"失败\");\n      };\n      document.getElementById(\"bDelBlkU\").onclick = async function () {\n        var us = Object.keys(selU),\n          items = [];\n        for (var i = 0; i < us.length; i++) {\n          var x = selU[us[i]];\n          if (x.ip) items.push({ type: \"ip\", value: x.ip, username: us[i] });\n          if (x.dev)\n            items.push({ type: \"device\", value: x.dev, username: us[i] });\n        }\n        if (!us.length) {\n          alert(\"请先点选用户卡片\");\n          return;\n        }\n        var reason2 = prompt(\n          \"删除并拉黑 \" + us.length + \" 个用户的理由（可空）:\",\n          \"\",\n        );\n        if (reason2 === null) return;\n        reason2 = reason2.trim().slice(0, 100);\n        for (var rj = 0; rj < items.length; rj++) items[rj].reason = reason2;\n        if (!confirm(\"删除并拉黑 \" + us.length + \" 个用户？不可恢复！\")) return;\n        if (items.length) await postJ(\"/api/admin/blacklist\", { items: items });\n        var j = await postJ(\"/api/admin/delete-user\", { users: us, generations: Object.fromEntries(us.map(function(u){return [u, selU[u].generation]})) });\n        if (j.ok) {\n          selU = {};\n          doLogin();\n        } else alert(j.error || \"失败\");\n      };\n      document.getElementById(\"bSelF\").onclick = function () {\n        var cs = document.getElementById(\"fl\").querySelectorAll(\".fcard\");\n        selF = {};\n        for (var i = 0; i < cs.length; i++) {\n          cs[i].classList.add(\"sel\");\n          selF[cs[i].getAttribute(\"data-id\")] = 1;\n        }\n        updSelF();\n      };\n      document.getElementById(\"bCanF\").onclick = function () {\n        clearSel(\"f\", selF, updSelF);\n      };\n      document.getElementById(\"bDelF\").onclick = async function () {\n        var ids = Object.keys(selF);\n        if (!ids.length) {\n          alert(\"请先点选反馈卡片\");\n          return;\n        }\n        if (!confirm(\"删除 \" + ids.length + \" 条反馈（含附件）？不可恢复！\"))\n          return;\n        var r = await fetch(\n          \"/api/admin/feedbacks\",\n          {\n            method: \"DELETE\",\n            headers: { \"Content-Type\": \"application/json\" },\n            body: JSON.stringify({ ids: ids }),\n          },\n        );\n        var j = await r.json();\n        if (j.ok) {\n          selF = {};\n          document.getElementById(\"fbBtn\").click();\n        } else alert(j.error || \"失败\");\n      };\n      document.getElementById(\"bSelB\").onclick = function () {\n        var cs = document.getElementById(\"bl\").querySelectorAll(\".bcard\");\n        selB = {};\n        for (var i = 0; i < cs.length; i++) {\n          cs[i].classList.add(\"sel\");\n          selB[\n            cs[i].getAttribute(\"data-t\") + \":\" + cs[i].getAttribute(\"data-v\")\n          ] = {\n            t: cs[i].getAttribute(\"data-t\"),\n            v: cs[i].getAttribute(\"data-v\"),\n          };\n        }\n        updSelB();\n      };\n      document.getElementById(\"bCanB\").onclick = function () {\n        clearSel(\"b\", selB, updSelB);\n      };\n      document.getElementById(\"bUnbB\").onclick = async function () {\n        var ks = Object.keys(selB);\n        if (!ks.length) {\n          alert(\"请先点选\");\n          return;\n        }\n        if (!confirm(\"解除 \" + ks.length + \" 条拉黑？\")) return;\n        var items = [];\n        for (var i = 0; i < ks.length; i++) items.push(selB[ks[i]]);\n        var r = await fetch(\n          \"/api/admin/blacklist\",\n          {\n            method: \"DELETE\",\n            headers: { \"Content-Type\": \"application/json\" },\n            body: JSON.stringify({ items: items }),\n          },\n        );\n        var j = await r.json();\n        if (j.ok) {\n          selB = {};\n          loadBlacklist();\n        } else alert(j.error || \"失败\");\n      };\n      document.getElementById(\"ki\").addEventListener(\"keydown\", function (e) {\n        if (e.key === \"Enter\") doLogin();\n      });\n      function copyFbText(i) {\n        var fbs = window._fbs || [];\n        var f = fbs[i];\n        if (!f) return;\n        var txt = f.text || \"\";\n        function ok() {\n          alert(\"已复制\");\n        }\n        function fb() {\n          var ta = document.createElement(\"textarea\");\n          ta.value = txt;\n          ta.style.position = \"fixed\";\n          ta.style.opacity = \"0\";\n          document.body.appendChild(ta);\n          ta.select();\n          try {\n            document.execCommand(\"copy\");\n            ok();\n          } catch (e) {\n            alert(\"复制失败\");\n          }\n          ta.remove();\n        }\n        if (navigator.clipboard && navigator.clipboard.writeText) {\n          navigator.clipboard.writeText(txt).then(ok, fb);\n        } else {\n          fb();\n        }\n      }\n      async function saveFbFile(url, name) {\n        try {\n          var r = await fetch(url);\n          if (!r.ok) throw 0;\n          var b = await r.blob();\n          var ou = URL.createObjectURL(b);\n          var a = document.createElement(\"a\");\n          a.href = ou;\n          a.download = name || \"file\";\n          document.body.appendChild(a);\n          a.click();\n          setTimeout(function () {\n            URL.revokeObjectURL(ou);\n            a.remove();\n          }, 4000);\n        } catch (e) {\n          alert(\"保存失败，可长按附件手动保存\");\n        }\n      }\n      function showFbFiles(i) {\n        var fbs = window._fbs || [];\n        var f = fbs[i];\n        if (!f || !f.files || !f.files.length) return;\n        var el = document.getElementById(\"fbf\" + i);\n        if (el.style.display !== \"none\") {\n          el.style.display = \"none\";\n          return;\n        }\n        var h = \"\";\n        for (var k = 0; k < f.files.length; k++) {\n          var fl = f.files[k];\n          var url =\n            \"/api/admin/feedback-file?\" +\n            \"k=\" +\n            encodeURIComponent(fl.key);\n          var nm = esc(fl.name || \"附件\");\n          var nmJs = esc(String(fl.name || \"附件\").replace(/[\\\\'\"<>&\\r\\n`]/g, \"\"));\n          if ((fl.type || \"\").indexOf(\"image/\") === 0) {\n            h +=\n              '<div style=\"margin-bottom:8px\"><img src=\"' +\n              url +\n              '\" style=\"max-width:100%;border-radius:8px\"><br><button class=\"bv\" style=\"padding:4px 10px;font-size:12px\" onclick=\"saveFbFile(\\'' +\n              url +\n              \"','\" +\n              nmJs +\n              '\\')\">保存图片</button> <a href=\"' +\n              url +\n              '\" target=\"_blank\" class=\"blue\">' +\n              nm +\n              \"</a></div>\";\n          } else if ((fl.type || \"\").indexOf(\"video/\") === 0) {\n            h +=\n              '<div style=\"margin-bottom:8px\"><video src=\"' +\n              url +\n              '\" controls style=\"max-width:100%;border-radius:8px\"></video><br><button class=\"bv\" style=\"padding:4px 10px;font-size:12px\" onclick=\"saveFbFile(\\'' +\n              url +\n              \"','\" +\n              nmJs +\n              '\\')\">保存视频</button> <span class=\"sm\">' +\n              nm +\n              \"</span></div>\";\n          } else {\n            h +=\n              '<div><a href=\"' +\n              url +\n              '\" target=\"_blank\" class=\"blue\">附件: ' +\n              nm +\n              \"</a></div>\";\n          }\n        }\n        el.innerHTML = h;\n        el.style.display = \"block\";\n      }\n      document.getElementById(\"fbBtn\").onclick = async function () {\n        var _fs = document.getElementById(\"fbSite\");\n        var _sv = _fs ? _fs.value : \"[DeepSeek站]\";\n        var j = await api(\n          \"/api/admin/feedbacks?site=\" + encodeURIComponent(_sv),\n        );\n        if (!j.ok) {\n          alert(\"失败\");\n          return;\n        }\n        window._fbs = j.feedbacks;\n        var h = \"\";\n        if (!j.feedbacks.length) h = '<div class=\"card\">暂无反馈</div>';\n        for (var i = 0; i < j.feedbacks.length; i++) {\n          var f = j.feedbacks[i];\n          var txt = esc(f.text).replace(/\\n/g, \"<br>\");\n          var short = txt.length > 150;\n          h +=\n            '<div class=\"card fcard\" data-id=\"' +\n            esc(f.id) +\n            '\"><div class=\"fb-txt' +\n            (short ? \" clamp\" : \"\") +\n            '\" id=\"fbt' +\n            i +\n            '\">' +\n            txt +\n            \"</div>\" +\n            (short\n              ? '<a href=\"javascript:void(0)\" onclick=\"var e=document.getElementById(\\'fbt' +\n                i +\n                \"');e.classList.toggle('clamp');this.textContent=e.classList.contains('clamp')?'展开全文':'收起'\\\" style=\\\"color:#4a9eff;font-size:12px\\\">展开全文</a>\"\n              : \"\") +\n            '<div class=\"sm\" style=\"margin-top:6px\">' +\n            fmtT(f.t) +\n            \" | \" +\n            esc(f.ip || \"--\") +\n            (f.contact ? \" | \" + esc(f.contact) : \"\") +\n            ' <button class=\"bv\" style=\"padding:4px 10px;font-size:12px\" onclick=\"copyFbText(' +\n            i +\n            ')\">复制文本</button>' +\n            (f.files && f.files.length\n              ? \" | \" +\n                f.files.length +\n                '个附件 <button class=\"bv\" style=\"padding:4px 10px;font-size:12px\" onclick=\"showFbFiles(' +\n                i +\n                ')\">查看</button>'\n              : \"\") +\n            '</div><div id=\"fbf' +\n            i +\n            '\" style=\"display:none;margin-top:8px\"></div></div>';\n        }\n        document.getElementById(\"fl\").innerHTML = h;\n        bindSelF();\n      };\n      // 已登录（Cookie 有效）直接进入；旧书签 ?key= 由服务器换成 Cookie 后跳转回来，地址栏里不会留下密码\n      (function () {\n        var M = { wrong: \"密码错误\", locked: \"密码错误次数过多，请 15 分钟后再试\", nokey: \"本站未配置管理密码\", cross: \"请直接打开本站后台再登录\" };\n        var e = /[?&]err=([a-z]+)/.exec(location.search);\n        if (e) {\n          lm(M[e[1]] || \"登录失败\");\n          try { history.replaceState(null, \"\", location.pathname); } catch (_e) {}\n        }\n        api(\"/api/admin/users\").then(function (j) { if (j && j.ok) enterAdmin(j); });\n      })();\n    </script>\n  </body>\n</html>\n";
   return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 // 后台鉴权：DeepSeek 后台接口只认登录 Cookie（写操作还要求同源）；
@@ -1603,156 +1496,11 @@ function chatUsageCharge(model, usage, searched, pricing, now){
   }
   return { costMicros, inputTokens, outputTokens, tier, peak, hit, miss };
 }
-// 转正过的预记账编号表（编号 → 当时入账的估算金额），只留最近 300 条
-// pp：按真实 usage 记过账的预记账编号（编号 → 当时的估算），删号时这笔估算已并入合计的，并账时扣掉
-function stPut(obj, key, c6, field){
-  field = field || 'st';
-  const st = obj[field] && typeof obj[field] === 'object' ? obj[field] : {};
-  const now = Date.now();
-  st[key] = { c: c6, t: now };
-  // 只留 30 天内的（和预记账过期时间对齐），最多 300 条
-  for (const k of Object.keys(st)) { const v = st[k]; if (v && typeof v === 'object' && now - num0(v.t) > (PEND_TTL + 24 * 3600) * 1000) delete st[k]; }
-  const ks = Object.keys(st);
-  if (field === 'st' && ks.length > 300) for (const k of ks.slice(0, ks.length - 300)) delete st[k];
-  obj[field] = st;
-}
-function markHas(m, k){ return !!(m && k && ((Array.isArray(m.p) && m.p.indexOf(k) >= 0) || (Array.isArray(m.s) && m.s.indexOf(k) >= 0))); }
-// 已删账号名下记完一笔后，把编号补进删除标记，之后同一编号再来就跳过（尽力写，失败不影响）
-async function markAdd(kv, mkKey, mk, k){
-  if (!mk || !k) return;
-  try { const m = JSON.parse(mk); if (markHas(m, k)) return; m.s = (Array.isArray(m.s) ? m.s : []).concat([k]); await kv.put(mkKey, JSON.stringify(m), { expirationTtl: PEND_TTL + 24 * 3600 }); } catch(e){}
-}
-function stVal(v){ return v && typeof v === 'object' ? num0(v.c) : num0(v); }
-// 已删账号残留的 tokens_ 折算成金额：删号时已按估算并进合计的预记账（删除标记 p 里有），扣掉那笔估算
-async function foldCost6(kv, uname, o, pricing){
-  let c = Math.round(calcCost(o, pricing).cost * 1e6);
-  const pp = o.v2 && o.v2.pp;
-  if (pp && o.g) {
-    let mk = null; try { mk = await kv.get('udel_' + uname + '_' + o.g); } catch(e){}
-    if (mk) { try { const m = JSON.parse(mk); if (Array.isArray(m.p)) for (const k of m.p) if (pp[k] != null) c -= stVal(pp[k]); } catch(e){} }
-  }
-  return c;
-}
-// 加到「已删用户」合计。stKey：转正的预记账编号，已经记过就不再加（幂等）；takeKey：迟到的真实记账，扣掉该编号转正时的估算
-async function addDeletedCost(kv, c6, n, o2){
-  o2 = o2 || {};
-  let d = { c6: 0, n: 0 };
-  const dr = await kv.get('cost_deleted');
-  if (dr) { try { d = JSON.parse(dr) || d; } catch(e){} }
-  let add = Math.round(num0(c6));
-  if (o2.stKey) { if (d.st && d.st[o2.stKey] != null) return false; stPut(d, o2.stKey, add); }
-  if (o2.takeKey && d.st && d.st[o2.takeKey] != null) { add -= stVal(d.st[o2.takeKey]); delete d.st[o2.takeKey]; }
-  if (!add && !n && !o2.stKey) return true;
-  d.c6 = num0(d.c6) + add; d.n = num0(d.n) + num0(n);
-  await kv.put('cost_deleted', JSON.stringify(d));
-  return true;
-}
-// 账号代号：同名用户删了再注册，代号不同，旧对话的费用不会记到新账号头上（旧账号没有代号，统一当 g0）
-function newGen(){ return 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
-function genOf(raw){ try { const u = typeof raw === 'string' ? JSON.parse(raw) : raw; return (u && u.g) || 'g0'; } catch(e){ return 'g0'; } }
-const PEND_TTL = 30 * 24 * 3600;      // 预记账最长保留 30 天
-const PEND_SETTLE_MS = 3600 * 1000;    // 超过 1 小时还没结掉的预记账，按估算正式入账（在后台点「对账」时做）
-// 记一笔用量：usage 为 DeepSeek 返回的 usage；searched 为本次是否成功调用了联网搜索；now 为请求开始时间（判断高峰）。
-// opts.gen：发起对话时账号的代号（读不到就不传，不做已删判断）；opts.pendKey/pendC6：这次的预记账；
-// opts.extra6 + opts.settleKey：预记账转正（按估算入账，编号记进 st，同一编号只入一次）。写成功返回 true
-async function recordUsage(kv, uname, model, usage, searched, pricing, now, opts){
-  if (!kv || !uname) return false;
-  opts = opts || {};
-  pricing = pricing || DEFAULT_PRICING;
-  now = now || Date.now();
-  const { costMicros, inputTokens: pt, outputTokens: ct, tier, peak, hit, miss } = chatUsageCharge(model, usage, searched, pricing, now);
-  let delta = Math.round(num0(opts.extra6)) + costMicros;
-  // 账号还在不在：代号变了（删了又同名注册），或有这个代号的删除标记，都算已删除。
-  // 读用户失败、或用户记录还读不到，都当作没变（和 handleChat 读不到代号时不传 gen 一致）
-  let gone = false, mk = null;
-  if (opts.gen) {
-    let cur = opts.gen;
-    try { const ur = await kv.get('user_' + uname); if (ur) cur = genOf(ur); } catch(e){}
-    if (cur !== opts.gen) gone = true;
-    try { mk = await kv.get('udel_' + uname + '_' + opts.gen); if (mk) gone = true; } catch(e){}
-  }
-  if (gone) {
-    // 删除时已并入合计的预记账（记在删除标记里），只补差额；已转正进已删合计的，由 takeKey 扣掉
-    let prepaid = 0, m = null;
-    const mkKey = 'udel_' + uname + '_' + opts.gen;
-    if (mk) { try { m = JSON.parse(mk); } catch(e){} }
-    if (opts.pendKey && markHas(m, opts.pendKey)) prepaid = num0(opts.pendC6);
-    try {
-      // 删号时这笔预记账已并进合计或早已记过账（删除标记里有编号）：转正直接跳过
-      if (opts.settleKey && markHas(m, opts.settleKey)) return true;
-      if (opts.settleKey) { await addDeletedCost(kv, delta, 0, { stKey: opts.settleKey }); await markAdd(kv, mkKey, mk, opts.settleKey); return true; }
-      await addDeletedCost(kv, delta - prepaid, 0, prepaid ? {} : { takeKey: opts.pendKey });
-      if (opts.pendKey) await markAdd(kv, mkKey, mk, opts.pendKey);
-      return true;
-    } catch(e){ return false; }
-  }
-  let o = null;
-  try { const v = await kv.get('tokens_' + uname); if (v) o = JSON.parse(v); } catch(e){}
-  if (!o || typeof o !== 'object') o = {};
-  // tokens_ 是别的代号留下的（旧账号删除时没清干净）：先把它并进已删合计，再从头记
-  if (opts.gen && o.g && o.g !== opts.gen) {
-    try { const c = await foldCost6(kv, uname, o, pricing); if (c) await addDeletedCost(kv, c, 0); } catch(e){ return false; }
-    o = {};
-  }
-  // 转正幂等：这个编号已经入过账就什么都不做
-  if (opts.settleKey && o.v2 && ((o.v2.st && o.v2.st[opts.settleKey] != null) || (o.v2.pp && o.v2.pp[opts.settleKey] != null))) return true;
-  // 迟到的真实记账：只认 st 里明确记下的转正编号，扣掉当时的估算
-  let adj = 0;
-  if (opts.pendKey && o.v2 && o.v2.st && o.v2.st[opts.pendKey] != null) { adj = stVal(o.v2.st[opts.pendKey]); delete o.v2.st[opts.pendKey]; delta -= adj; }
-  if (!o.models) {
-    const leg = (typeof o.p === 'number') ? { p: o.p || 0, c: o.c || 0, t: o.t || 0 } : { p: 0, c: 0, t: 0 };
-    o = { models: {}, legacy: leg };
-  }
-  if (opts.gen) o.g = opts.gen;
-  if (!o.v2) {
-    // 第一次按新算法记账：把之前的总量冻结为旧记录（按 flash/pro 归类）
-    const base = { flash: { p: 0, c: 0 }, pro: { p: 0, c: 0 } };
-    for (const name in o.models) { const m = o.models[name] || {}; const b = base[modelTier(name)]; b.p += num0(m.p); b.c += num0(m.c); }
-    base.flash.p += num0(o.legacy && o.legacy.p); base.flash.c += num0(o.legacy && o.legacy.c);
-    o.v2 = { since: now, base: base, flash: {}, pro: {}, search: 0, c6: 0 };
-  }
-  if (searched) o.v2.search = num0(o.v2.search) + 1;
-  o.v2.c6 = num0(o.v2.c6) + delta;
-  if (opts.extra6) o.v2.e6 = num0(o.v2.e6) + Math.round(num0(opts.extra6));
-  if (adj) o.v2.e6 = Math.max(0, num0(o.v2.e6) - adj);
-  if (opts.settleKey) stPut(o.v2, opts.settleKey, Math.round(num0(opts.extra6)));
-  if (opts.pendKey && opts.pendC6) stPut(o.v2, opts.pendKey, Math.round(num0(opts.pendC6)), 'pp');
-  if (usage) {
-    const slot = peak ? 'pk' : 'op';
-    const b = o.v2[tier] || (o.v2[tier] = {});
-    const x = b[slot] || (b[slot] = { hit: 0, miss: 0, out: 0, n: 0 });
-    x.hit += hit; x.miss += miss; x.out += ct; x.n = (x.n || 0) + 1;
-    const mm = o.models[model] || (o.models[model] = { p: 0, c: 0, t: 0 });
-    mm.p += pt; mm.c += ct; mm.t += (pt + ct);
-  }
-  try { await kv.put('tokens_' + uname, JSON.stringify(o)); return true; } catch(e){ return false; }
-}
-// 进行中的对话预记账（pend_<用户>_<id>，金额、时间、代号放在 metadata）。拿到 usage 记账成功后删除；
-// 没删掉的在用户列表里按估算显示；超过 1 小时的在「对账」时转正
-async function listPending(kv, prefix){
-  const out = [];
-  const now = Date.now();
-  let cursor = undefined;
-  do {
-    const res = await kv.list({ prefix: prefix, cursor: cursor });
-    for (const k of res.keys) {
-      let md = k.metadata || null;
-      if (!md || md.c6 == null) { try { const v = await kv.get(k.name); if (v) md = JSON.parse(v); } catch(e){} }
-      md = md || {};
-      const t = num0(md.t);
-      if (t && now - t > PEND_TTL * 1000) continue;
-      const rest = k.name.slice(5); const i = rest.indexOf('_');
-      out.push({ name: k.name, user: i > 0 ? rest.slice(0, i) : rest, c6: num0(md.c6), t: t, g: md.g || '', m: md.m || '' });
-    }
-    cursor = res.list_complete ? undefined : res.cursor;
-  } while (cursor);
-  return out;
-}
-// 预记账转正：按估算入账（账号还在记到账号上并标估算，已删进已删合计），编号记进 st 防重复，然后删掉
-async function settlePending(kv, x, pricing){
-  const ok = await recordUsage(kv, x.user, x.m || 'deepseek-v4-flash', null, false, pricing, x.t || Date.now(), { gen: x.g || undefined, extra6: x.c6, settleKey: x.name });
-  if (ok) { try { await kv.delete(x.name); } catch(e){} }
-  return ok;
+const PEND_SETTLE_MS = 3600000;
+async function finishCharge(db, who, receipt, charge, searched) {
+  await db.prepare(`UPDATE account_charge SET micros=?,searched=?,status='actual',input_tokens=?,output_tokens=?,hit=?,miss=?,peak=?
+    WHERE user_name=? AND generation=? AND receipt=? AND status<>'actual'`)
+    .bind(charge.costMicros,Number(searched),charge.inputTokens,charge.outputTokens,charge.hit,charge.miss,Number(charge.peak),who.username,who.generation,receipt).run();
 }
 async function handleAdminPricing(request, env){
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
@@ -1791,91 +1539,60 @@ async function readAdminKeyBatch(kv, keys) {
 }
 async function handleAdminUsers(request, env){
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  const pricing = await getPricing(env);
-  const out = [];
-  const pend = {};
   try {
-    for (const x of await listPending(kv, 'pend_')) { const q = pend[x.user] || (pend[x.user] = { c6: 0, n: 0 }); q.c6 += x.c6; q.n++; }
-  } catch(e){}
-  try {
-    let cursor = undefined;
-    do {
-      const res = await kv.list({ prefix: 'user_', cursor });
-      for (let i = 0; i < res.keys.length; i += 25) {
-        const chunk = res.keys.slice(i, i + 25);
-        const rows = await readAdminKeyBatch(kv, chunk.flatMap(k => {
-          const user = k.name.slice(5);
-          return [k.name, 'convs_' + user, 'umodel_' + user, 'tokens_' + user];
-        }));
-        for (const k of chunk) {
-          const uname = k.name.slice(5);
-          let convCount = 0, lastT = 0;
-          try {
-            const raw = rows.get('convs_' + uname);
-            if (raw) { const l = JSON.parse(raw); if (Array.isArray(l)) { convCount = l.length; for (const c of l) if (c.t > lastT) lastT = c.t; } }
-          } catch(e){}
-          let regIp2='', lm='', tk=null, dev='';
-          try { const ur=rows.get(k.name); if(ur) { const uo=JSON.parse(ur); regIp2=uo.ip||''; dev=uo.dev||''; } } catch(e){}
-          try { lm=rows.get('umodel_'+uname)||''; } catch(e){}
-          try { const tr=rows.get('tokens_'+uname); if(tr) tk=JSON.parse(tr); } catch(e){}
-          const cc = calcCost(tk, pricing);
-          if (pend[uname]) { cc.cost += pend[uname].c6 / 1e6; cc.est = true; delete pend[uname]; }
-          out.push({ username: uname, convs: convCount, ip: regIp2, model: lm, lastT: lastT, cost: cc.cost, est: cc.est, search: cc.search, dev: dev });
-        }
-      }
-      cursor = res.list_complete ? undefined : res.cursor;
-    } while (cursor);
-  } catch(e){}
-  out.sort(function(a,b){ return b.convs - a.convs; });
-  let deleted = null;
-  try { const dr = await kv.get('cost_deleted'); if (dr) { const d = JSON.parse(dr); deleted = { cost: num0(d.c6) / 1e6, n: num0(d.n) }; } } catch(e){}
-  // 已删用户残留的预记账也算进已删合计
-  for (const u in pend) { if (!deleted) deleted = { cost: 0, n: 0 }; deleted.cost += pend[u].c6 / 1e6; }
-  return json({ ok: true, users: out, deleted: deleted });
-}
-// 对账（POST）：超过 1 小时的预记账转正；已删账号被进行中对话写回的 tokens_ 并进已删合计。查看列表本身只读
-async function handleAdminReconcile(request, env){
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  if (request.method !== 'POST') return json({ ok: false, error: '方法错误' }, 405);
-  const kv = env.FEEDBACK_KV;
-  const pricing = await getPricing(env);
-  let settled = 0, merged = 0;
-  const nowL = Date.now();
-  try {
-    for (const x of await listPending(kv, 'pend_')) {
-      if (x.t && nowL - x.t > PEND_SETTLE_MS && await settlePending(kv, x, pricing)) settled++;
+    const db = env.DB;
+    await ensureConvDb(db);
+    const pricing = await getPricing(env);
+    const rows = (await db.prepare(`SELECT a.*,
+      (SELECT count(*) FROM (SELECT 1 FROM conv_index c WHERE c.user_name=a.user_name AND c.generation=a.generation
+        AND deleted=0 AND quarantined=0 LIMIT 50)) AS n,
+      (SELECT updated_at FROM conv_index c WHERE c.user_name=a.user_name AND c.generation=a.generation
+        AND deleted=0 AND quarantined=0 ORDER BY updated_at DESC,version DESC,conv_id DESC LIMIT 1) AS last
+      FROM account_generation a`).run()).results;
+    const users = [], cleaning = [];
+    const historical = (await db.prepare('SELECT deleted_micros,deleted_count FROM account_inventory WHERE id=1').run()).results[0];
+    const deleted = {cost:historical.deleted_micros/1e6,n:historical.deleted_count};
+    for (const a of rows) {
+      const base = calcCost(JSON.parse(a.base_usage),pricing);
+      const cost = base.cost + a.amount/1e6;
+      if (a.state === 'cleaning') cleaning.push({user:a.user_name,generation:a.generation});
+      if (a.state !== 'active') { deleted.cost += cost; deleted.n++; continue; }
+      users.push({username:a.user_name,generation:a.generation,ip:a.ip,dev:a.device,model:a.model,
+        cost,est:!!a.estimated || base.est,search:base.search+a.searches,convs:a.n,lastT:a.last || 0});
     }
-  } catch(e){}
-  // 只处理有删除标记的：tokens_ 带代号，且 udel_<用户>_<代号> 存在
+    users.sort((a,b) => b.convs-a.convs);
+    return json({ok:true,users,deleted,cleaning});
+  } catch { return json({ok:false,error:'账号列表暂时无法确认'},503); }
+}
+async function handleAdminReconcile(request, env){
+  if (!(await adminAuth(request, env))) return json({ok:false,error:'无权'},403);
+  if (request.method !== 'POST') return json({ok:false,error:'方法错误'},405);
   try {
-    let c3 = undefined;
-    do {
-      const res = await kv.list({ prefix: 'tokens_', cursor: c3 });
-      for (const k of res.keys) {
-        const u = k.name.slice(7);
-        if (!/^[a-z]{1,8}$/.test(u)) continue;
-        const tr = await kv.get(k.name); if (!tr) continue;
-        let to; try { to = JSON.parse(tr); } catch(e){ continue; }
-        if (!to || !to.g || !to.v2) continue;
-        if (!(await kv.get('udel_' + u + '_' + to.g))) continue;
-        const ur = await kv.get('user_' + u);
-        if (ur && genOf(ur) === to.g) continue;
-        const c = await foldCost6(kv, u, to, pricing);
-        try { if (c) await addDeletedCost(kv, c, 0); await kv.delete(k.name); merged++; } catch(e){}
-      }
-      c3 = res.list_complete ? undefined : res.cursor;
-    } while (c3);
-  } catch(e){}
-  return json({ ok: true, settled: settled, merged: merged });
+    await ensureConvDb(env.DB);
+    const r = await env.DB.prepare("UPDATE account_charge SET status='estimated' WHERE status='pending' AND started<?")
+      .bind(Date.now()-PEND_SETTLE_MS).run();
+    const db = env.DB;
+    await registrationDb(db);
+    await db.prepare('DELETE FROM registration_hold WHERE expires_at<=?').bind(Date.now()).run();
+    const abandoned = (await db.prepare(`SELECT generation,user_name FROM account_staging s WHERE expires_at<=?
+      AND NOT EXISTS (SELECT 1 FROM registration_hold h WHERE h.generation=s.generation) LIMIT 25`)
+      .bind(Date.now()).run()).results;
+    for (const a of abandoned) {
+      await env.FEEDBACK_KV.delete(credentialKey(a.user_name,a.generation));
+      await db.prepare('DELETE FROM account_staging WHERE generation=?').bind(a.generation).run();
+    }
+    const unfinished = (await db.prepare("SELECT user_name,generation FROM account_generation WHERE state='cleaning' LIMIT 10").run()).results;
+    for (const a of unfinished) await deleteUserData(env.FEEDBACK_KV,a.user_name,db,a.generation);
+    return json({ok:true,settled:r.meta.changes,merged:0,resumed:unfinished.length});
+  } catch { return json({ok:false,error:'对账暂时不可用'},503); }
 }
 async function handleAdminUserConvs(request, env){
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
   const uname = (new URL(request.url).searchParams.get('user') || '').toLowerCase();
   if (!/^[a-z]{1,8}$/.test(uname)) return json({ ok: false, error: '参数错误' }, 400);
   if (!env.DB) return json({ ok: false, error: '对话索引暂时不可用' }, 503);
-  const gen = await resolveConvGeneration(env.FEEDBACK_KV, uname);
-  if (!gen.ok) return json({ ok: true, convs: [] });
+  const gen = await resolveConvGeneration(env, uname);
+  if (!gen.ok) return gen.missing ? json({ok:true,convs:[]}) : json({ok:false,error:'账号暂时不可用'},503);
   try {
     await ensureConvDb(env.DB);
     if (await isGenerationRetired(env.DB, uname, gen.generation)) {
@@ -1896,7 +1613,7 @@ async function handleAdminConvView(request, env){
   if (!/^[a-z]{1,8}$/.test(uname) || !/^[a-z0-9]{5,20}$/.test(id)) return json({ ok: false, error: '参数错误' }, 400);
   try {
     if (!env.DB) return json({ ok: false, error: '对话索引暂时不可用，请重试' }, 503);
-    const gen = await resolveConvGeneration(env.FEEDBACK_KV, uname);
+    const gen = await resolveConvGeneration(env, uname);
     if (!gen.ok) return json({ ok: false, error: gen.missing ? '用户不存在' : '对话索引暂时不可用，请重试' }, gen.missing ? 404 : 503);
     await ensureConvDb(env.DB);
     if (await isGenerationRetired(env.DB, uname, gen.generation)) {
@@ -1917,7 +1634,7 @@ async function handleAdminConvView(request, env){
     return json({ ok: false, error: '对话读取失败，请重试' }, 503);
   }
 }
-async function retireConvGeneration(db, uname, generation){
+async function retireConvGeneration(db, uname, generation, baseMicros){
   if (!db) throw new Error('对话索引暂时不可用');
   await ensureConvDb(db);
   const aliases = generationAliases(generation || 'legacy');
@@ -1935,142 +1652,65 @@ async function retireConvGeneration(db, uname, generation){
     ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'
     WHERE conv_legacy_claim.generation IN (${inPh})`);
   retireStatements.push(claimStmt.bind.apply(claimStmt, [uname].concat(aliases)));
+  retireStatements.push(db.prepare(`UPDATE account_generation SET state='cleaning', pass_hash='',epoch='',ip='',device='',model='',
+    amount=amount+?,base_usage=NULL
+    WHERE user_name=? AND generation=? AND state='active'`).bind(baseMicros,uname,generation));
+  retireStatements.push(db.prepare(`INSERT OR IGNORE INTO conv_body_gc(body_key,created_at,reason)
+    SELECT body_key,?,'account-retired' FROM conv_index WHERE user_name=? AND generation IN (${inPh}) AND body_key IS NOT NULL`)
+    .bind(now,uname,...aliases));
+  retireStatements.push(db.prepare('DELETE FROM registration_hold WHERE user_key=? AND generation=?').bind('user_'+uname,generation));
+  retireStatements.push(db.prepare(INVALIDATE_REGISTRATION_COUNT));
   await db.batch(retireStatements);
-  const bodyStmt = db.prepare(`SELECT body_key FROM conv_index WHERE user_name = ? AND generation IN (${inPh}) AND body_key IS NOT NULL`);
-  const bodies = await bodyStmt.bind.apply(bodyStmt, [uname].concat(aliases)).run();
-  for (const r of ((bodies && bodies.results) || [])) {
-    if (!r.body_key) continue;
-    await db.prepare(`INSERT OR IGNORE INTO conv_body_gc (body_key, created_at, reason) VALUES (?, ?, ?)`).bind(r.body_key, now, 'account-retired').run();
-  }
 }
-async function deleteUserData(kv, uname, db, generation){
-  await retireConvGeneration(db, uname, generation);
-  const retiring = generationAliases(generation || 'legacy');
-  let liveRaw = null;
-  try { liveRaw = await kv.get('user_' + uname); } catch (e) {
-    // 读不到当前账号时，不碰 KV 用户数据和 session，避免误删同名新账号。
-    return;
+async function deleteUserData(kv, uname, db, generation, pricing){
+  await registrationDb(db);
+  await ensureConvDb(db);
+  const row = (await db.prepare('SELECT state,legacy_key,base_usage FROM account_generation WHERE user_name=? AND generation=?')
+    .bind(uname,generation).run()).results[0];
+  if (!row) throw Error('删除目标不存在');
+  if (row.state==='retired') return 'already_retired';
+  if (row.state==='active') {
+    const baseMicros = Math.round(calcCost(JSON.parse(row.base_usage), pricing).cost * 1e6);
+    await retireConvGeneration(db,uname,generation,baseMicros);
   }
-  let liveGen = null;
-  if (liveRaw) {
-    try {
-      const liveUser = JSON.parse(liveRaw);
-      liveGen = (liveUser && typeof liveUser.g === 'string' && liveUser.g) ? liveUser.g : null;
-    } catch (e) { liveGen = null; }
-  }
-  // 当前 KV 账号已经是另一个明确代际：只做了 D1 退役，不再清 KV。
-  if (liveGen && retiring.indexOf(liveGen) < 0) return;
-  // 当前是无代号旧账号，但这次退役的不是 legacy/g0：也不清 KV。
-  if (liveRaw && !liveGen && retiring.indexOf('legacy') < 0 && retiring.indexOf('g0') < 0) return;
-
-  try { await kv.delete('tokens_' + uname); } catch(e){}
-  try { await kv.delete('umodel_' + uname); } catch(e){}
-  const key = 'user_' + uname;
-  try {
-    if (liveRaw) await kv.delete(key);
-    if (db) {
-      await registrationDb(db);
-      for (const gen of retiring) {
-        await db.prepare('DELETE FROM registration_hold WHERE user_key = ? AND generation = ?').bind(key, gen).run();
-      }
-      await db.prepare(INVALIDATE_REGISTRATION_COUNT).run();
+  if (row.legacy_key) {
+    // The frozen import manifest enumerates physical keys. An empty/stale KV list
+    // cannot acknowledge a delete. Remove the work item only after KV acknowledges it.
+    for (;;) {
+      const page = (await db.prepare(`SELECT key FROM account_cleanup_key WHERE user_name=? AND generation=? LIMIT 64`)
+        .bind(uname,generation).run()).results;
+      if (!page.length) break;
+      for (const item of page) await kv.delete(item.key);
+      await db.batch(page.map(item => db.prepare('DELETE FROM account_cleanup_key WHERE user_name=? AND generation=? AND key=?')
+        .bind(uname,generation,item.key)));
     }
-  } catch(e){}
-  try { await kv.delete('convs_' + uname); } catch(e){}
-  const prefixes = ['conv_' + uname + '_', 'convdel_' + uname + '_'];
-  try {
-    for (const p of prefixes) {
-      let cursor = undefined;
-      do {
-        const res = await kv.list({ prefix: p, cursor });
-        for (const k of res.keys) await kv.delete(k.name);
-        cursor = res.list_complete ? undefined : res.cursor;
-      } while (cursor);
-    }
-    // 只删属于这次退役代际的 session，不动同名新账号的 session。
-    let cursor2 = undefined;
-    do {
-      const res = await kv.list({ prefix: 'sess_', cursor: cursor2 });
-      for (const k of res.keys) {
-        try {
-          const v = await kv.get(k.name);
-          const sess = parseSessionRecord(v);
-          if (!sess || sess.username !== uname) continue;
-          if (sess.generation && retiring.indexOf(sess.generation) < 0 &&
-              !(isLegacyGenerationAlias(sess.generation) && (retiring.indexOf('legacy') >= 0 || retiring.indexOf('g0') >= 0))) {
-            continue;
-          }
-          // 无代际的旧 session：仅在退役 legacy/g0 时删除。
-          if (!sess.generation && retiring.indexOf('legacy') < 0 && retiring.indexOf('g0') < 0) continue;
-          await kv.delete(k.name);
-        } catch(e){}
-      }
-      cursor2 = res.list_complete ? undefined : res.cursor;
-    } while (cursor2);
-  } catch(e){}
+  } else await kv.delete(credentialKey(uname,generation));
+  const completed = await db.prepare("UPDATE account_generation SET state='retired' WHERE user_name=? AND generation=? AND state='cleaning'")
+    .bind(uname,generation).run();
+  return completed.meta.changes ? 'retired' : 'already_retired';
 }
 async function handleAdminDeleteUser(request, env){
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
+  if (!(await adminAuth(request, env))) return json({ok:false,error:'无权'},403);
   let body;
-  try { body = await request.json(); } catch { return json({ ok: false, error: '格式错误' }, 400); }
-  const kv = env.FEEDBACK_KV;
-  let unames = [];
-  if (Array.isArray(body.users)) {
-    for (const u of body.users.slice(0,100)) {
-      const uname = String(u || '').toLowerCase();
-      if (/^[a-z]{1,8}$/.test(uname)) unames.push(uname);
-    }
-  } else {
-    const uname = String(body.user || '').toLowerCase();
-    if (!/^[a-z]{1,8}$/.test(uname)) return json({ ok: false, error: '参数错误' }, 400);
-    unames = [uname];
-  }
-  unames = Array.from(new Set(unames));
-  if (!unames.length) return json({ ok: true, deleted: 0 });
-  // 1) 列出每人的代号和预记账，写删除标记（记下已并入合计的预记账，对话收尾时只补差额）；标记写失败整批不删
+  try { body = await request.json(); } catch { return json({ok:false,error:'格式错误'},400); }
+  const targets = body.users || [body.user];
+  if (!Array.isArray(targets) || !targets.length || targets.length>100) return json({ok:false,error:'参数错误'},400);
+  const results = [];
   const pricing = await getPricing(env);
-  const info = [];
-  for (const u of unames) {
-    let g = 'g0';
-    try { const ur = await kv.get('user_' + u); if (ur) g = genOf(ur); } catch(e){}
-    let pl = [], done = [];
-    try { pl = await listPending(kv, 'pend_' + u + '_'); } catch(e){}
-    // 已经记过账的编号：st（按估算转正过）、pp（按实际记过）。这些预记账的钱已经在 tokens_ 里，不再加估算
-    try { const tr = await kv.get('tokens_' + u); if (tr) { const to = JSON.parse(tr); if (to && to.v2) done = Object.keys(to.v2.st || {}).concat(Object.keys(to.v2.pp || {})); } } catch(e){}
-    pl = pl.filter(function(q){ return done.indexOf(q.name) < 0; }).concat(pl.filter(function(q){ return done.indexOf(q.name) >= 0; }).map(function(q){ return Object.assign({}, q, { done: true }); }));
-    info.push({ u: u, g: g, pl: pl, done: done });
-  }
-  const marked = [];
-  const unmark = async function(){ for (const k of marked) { try { await kv.delete(k); } catch(e){} } };
-  for (const x of info) {
-    const mk = 'udel_' + x.u + '_' + x.g;
-    try { await kv.put(mk, JSON.stringify({ t: Date.now(), p: x.pl.filter(function(q){ return !q.done; }).map(function(q){ return q.name; }), s: x.done }), { expirationTtl: PEND_TTL + 24 * 3600 }); marked.push(mk); }
-    catch(e){ await unmark(); return json({ ok: false, error: '删除标记写入失败，没有删除，请稍后重试' }, 500); }
-  }
-  // 2) 汇总这批用户的消耗（含预记账），一次写入合计；写失败就整批不删
-  const pendNames = [];
-  for (const x of info) {
-    let userSum = 0, userN = 0;
-    try { const tr = await kv.get('tokens_' + x.u); if (tr) { userSum += Math.round(calcCost(JSON.parse(tr), pricing).cost * 1e6); userN++; } } catch(e){}
-    for (const q of x.pl) { if (!q.done) { userSum += q.c6; pendNames.push(q.name); } else { pendNames.push(q.name); } }
-    // 按用户+代际幂等入账，避免删号重试把已删合计加两次。
-    try {
-      if (userSum || userN) await addDeletedCost(kv, userSum, userN, { stKey: 'adel_' + x.u + '_' + x.g });
-    } catch(e){
-      await unmark();
-      return json({ ok: false, error: '消耗合计写入失败，没有删除，请稍后重试' }, 500);
+  for (const name of new Set(targets)) {
+    const g = body.generations?.[name];
+    if (typeof name !== 'string' || !validUsername(name) || typeof g !== 'string' || !g) {
+      results.push({user:name,ok:false,error:'请刷新用户列表，确认删除代际'}); continue;
     }
-  }
-  for (const k of pendNames) { try { await kv.delete(k); } catch(e){} }
-  for (const x of info) {
     try {
-      // 对话索引用 convGenerationOf 语义退役：无代号账号同时覆盖 g0/legacy。
-      const retireGen = (x.g === 'g0') ? 'legacy' : x.g;
-      await deleteUserData(kv, x.u, env.DB, retireGen);
-    }
-    catch (e) { return json({ ok: false, error: '账号对话索引退役失败，没有确认删除，请稍后重试' }, 503); }
+      const state = await deleteUserData(env.FEEDBACK_KV,name,env.DB,g,pricing);
+      results.push({user:name,generation:g,state,ok:true});
+    } catch { results.push({user:name,generation:g,ok:false,error:'清理尚未确认，可重试'}); }
   }
-  return json({ ok: true, deleted: unames.length });
+  const confirmed = results.filter(r => r.ok).length;
+  const deleted = results.filter(r => r.state === 'retired').length;
+  return json({ok:confirmed===results.length,deleted,results,error:results.filter(r=>!r.ok).map(r=>r.user+'：'+r.error).join('，')},
+    confirmed===results.length ? 200 : confirmed ? 207 : 503);
 }
 
 // ---------- DeepSeek 聊天代理 ----------
@@ -2121,16 +1761,16 @@ async function chatLoadDb(db, withHistory = false) {
   return db;
 }
 
-async function registeredChatUsers(db, kv, snapshot, now) {
-  // revision 防止注册/删号前开始的 KV 扫描覆盖变更后的缓存。
+async function registeredChatUsers(db, snapshot, now) {
+  // 注册和退役都会使人数缓存失效。
   while (snapshot.valid_until <= now) {
-    const visible = await registeredUserKeys(kv);
+
     const deadline = now + CHAT_ACCOUNT_CACHE_MS;
     const [, current] = await db.batch([
       db.prepare(`UPDATE registration_count_cache SET total = (${REGISTRATION_COUNT_SQL}),
         valid_until = MIN(?, COALESCE((SELECT MIN(expires_at) FROM registration_hold WHERE expires_at > ?), ?)),
         revision = revision + 1 WHERE id = 1 AND revision = ?`)
-        .bind(JSON.stringify(visible), now, deadline, now, deadline, snapshot.revision),
+        .bind(now, deadline, now, deadline, snapshot.revision),
       db.prepare('SELECT total, valid_until, revision FROM registration_count_cache WHERE id = 1'),
     ]);
     snapshot = current.results[0];
@@ -2204,7 +1844,7 @@ async function handleChatLoad(request, env, ctx) {
     if (loadWho.error) {
       response = loadWho.error;
     } else if (env.DB) {
-      const username = loadWho.username;
+      const username = loadWho.username + ':' + loadWho.generation;
       const db = await chatLoadDb(env.DB);
       await registrationDb(db);
       const now = Date.now();
@@ -2222,7 +1862,7 @@ async function handleChatLoad(request, env, ctx) {
       ]);
       // D1 往返用时，包含等待数据库返回的时间，排除浏览器网络和 KV 注册人数刷新。
       const statsMs = Math.max(0, Date.now() - now);
-      const registered = await registeredChatUsers(db, env.FEEDBACK_KV, accounts.results[0], now);
+      const registered = await registeredChatUsers(db, accounts.results[0], now);
       response = json({ ok: true, registered, registerLimit: REGISTER_LIMIT, ...counts.results[0], statsMs, updatedAt: now });
       ctx?.waitUntil(recordPressureSample(db, now, counts.results[0].activeTasks, statsMs)
         .catch(() => console.warn('压力采样写入失败')));
@@ -2284,26 +1924,17 @@ async function handleChat(request, env, ctx) {
   // 记账：每次请求最多记一次；写 KV 交给 waitUntil
   const t0 = Date.now();
   const pricing0 = await getPricing(env);
-  // 读不到用户记录（刚注册别的机房还没同步）或读失败：代号未知，不做已删判断
-  let gen0 = null;
-  try { const ur = kv && await kv.get('user_' + username); if (ur) gen0 = genOf(ur); } catch(e){}
-  let searched = false, billed = false, pendKey = '', pendP = null, pendC6 = 0;
-  // 记账。usage 为对象：按实际用量记；'fail'：上游明确出错（DeepSeek 不收 token 费），只记搜索费；
-  // 其它（正常结束却没给 usage、中途异常）：保留预记账，之后按估算入账
+  const receipt = crypto.randomUUID();
+  let searched = false, billed = false;
   const bill = function(usage){
-    if (billed) return Promise.resolve();
+    if (billed || (!usage || typeof usage !== 'object') && usage !== 'fail') return Promise.resolve();
     billed = true;
-    const pr = (async function(){
-      let ok = true;
-      if (usage && typeof usage === 'object') ok = await recordUsage(kv, username, model, usage, searched, pricing0, t0, { gen: gen0 || undefined, pendKey: pendKey, pendC6: pendC6 });
-      else if (usage === 'fail') { if (searched) ok = await recordUsage(kv, username, model, null, true, pricing0, t0, { gen: gen0 || undefined, pendKey: pendKey, pendC6: pendKey ? pendC6 : 0 }); }
-      else return;
-      if (ok && pendKey) { try { await pendP; } catch(e){} try { await kv.delete(pendKey); } catch(e){} }
-    })().catch(function(){});
-    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(pr);
+    const actual = usage === 'fail' ? null : usage;
+    const amount = chatUsageCharge(model,actual,searched,pricing0,t0);
+    const pr = finishCharge(env.DB,chatWho,receipt,amount,searched);
+    if (ctx?.waitUntil) ctx.waitUntil(pr);
     return pr;
   };
-  try { if (kv) await kv.put('umodel_' + username, model, { expirationTtl: 90*24*3600 }); } catch(e){}
   const messages = Array.isArray(body.messages) ? body.messages.slice(-30) : [];
   if (!messages.length || !messages.some(function(m){ return m.role === 'user'; }))
     return json({ ok: false, error: '消息为空' }, 400);
@@ -2320,7 +1951,6 @@ async function handleChat(request, env, ctx) {
     }
     if (await brakeHasSensitive(lastText, request, env)) return json({ ok: false, error: '消息包含敏感词，请修改后重试' }, 400);
   }
-  if (env.DB) finishTask = trackChatTask(env.DB, username);
   // 联网搜索：用 DeepSeek 官方搜索搜最新信息，注入到最后一条用户消息（与对话共用 DEEPSEEK_API_KEY）
   if (body.websearch === true) {
     let q = '';
@@ -2378,12 +2008,14 @@ async function handleChat(request, env, ctx) {
       else for (const pt of m.content) if (pt.type === 'text') chars += String(pt.text || '').length;
     }
     const c6 = (searched ? Math.round(num0(pricing0.search) / 1000 * 1e6) : 0) + usageCost6(modelTier(model), 0, chars, 0, isPeakTime(t0, pricing0.holidays), pricing0);
-    pendKey = 'pend_' + username + '_' + t0.toString(36) + Math.random().toString(36).slice(2, 8);
-    pendC6 = c6;
-    const md = { c6: c6, t: t0, m: model, g: gen0 || '' };
-    pendP = kv.put(pendKey, JSON.stringify(md), { metadata: md, expirationTtl: PEND_TTL }).catch(function(){});
-    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(pendP);
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO account_charge(user_name,generation,receipt,micros,searched,started,model,status)
+        VALUES (?,?,?,?,?,?,?,'pending')`).bind(username,chatWho.generation,receipt,c6,Number(searched),t0,model),
+      env.DB.prepare(`UPDATE account_generation SET model=? WHERE user_name=? AND generation=? AND state='active' AND model<>?`)
+        .bind(model,username,chatWho.generation,model)
+    ]);
   }
+  finishTask = trackChatTask(env.DB, username + ':' + chatWho.generation);
   // Flash 开推理时不能看图（实测 Load failed）：对话里带图片就自动关闭推理
   const hasImage = clean.some(function(m){ return Array.isArray(m.content) && m.content.some(function(p){ return p && p.type === 'image_url'; }); });
   if (hasImage && model === 'deepseek-v4-flash') { thinking = { type: 'disabled' }; reasoningEffort = null; }
@@ -3641,7 +3273,7 @@ async function checkBan(username, env){
     const raw = await kv.get('ban_' + username);
     if (!raw) return null;
     const d = JSON.parse(raw);
-    if (d.until && d.until < Date.now()) { await kv.delete('ban_' + username); return null; }
+    if (d.until && d.until < Date.now()) { return null; }
     return d;
   } catch(e){ return null; }
 }
@@ -3654,7 +3286,7 @@ async function handleAdminBans(request, env){
     for (const k of list.keys) {
       try {
         const d = JSON.parse(await kv.get(k.name));
-        if (d.until && d.until < Date.now()) { await kv.delete(k.name); continue; }
+        if (d.until && d.until < Date.now()) { continue; }
         out.push({ username: k.name.slice(4), days: d.days||0, reason: d.reason||'', until: d.until||0, t: d.t||0 });
       } catch(e){}
     }

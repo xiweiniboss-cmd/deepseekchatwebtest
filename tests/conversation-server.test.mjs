@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { makeD1 } from './d1-shim.mjs';
+import { fixtureAccount, makeD1 } from './d1-shim.mjs';
 
 const workerText = await fs.readFile(new URL('../_worker.js', import.meta.url), 'utf8');
 const worker = (await import('data:text/javascript;base64,' + Buffer.from(workerText).toString('base64'))).default;
@@ -24,9 +24,10 @@ function makeKV() {
 let seq = 0;
 function api(kv) {
   const user = 'user' + (++seq);
-  kv.vals.set('sess_tok', user);
+  kv.vals.set('sess4_tok', JSON.stringify({u:user,g:'gen-'+user,sg:''}));
   kv.vals.set('user_' + user, JSON.stringify({ g: 'gen-' + user }));
   const env = {FEEDBACK_KV: kv, DB: makeD1()};
+  fixtureAccount(env.DB,kv,user);
   const call = (method, path, body) => worker.fetch(new Request(origin + path, {method, headers:{authorization:'Bearer tok','content-type':'application/json'}, body:body && JSON.stringify(body)}), env);
   return { user, env,
     save: (id, text, extra) => call('POST', '/api/conv', {id, messages:[{role:'user', content:text, t:1}], ...extra}),
@@ -75,7 +76,7 @@ test('unreadable delete markers fail closed: metadata-only conversations are not
   assert.deepEqual(ids(await a.list()), ['convaaaa1'], 'recovered-only entry hidden while markers cannot be read');
   // 恢复后（标记可读）它才出现
   kv.hooks.failMarkers = false;
-  kv.vals.set('sess_tok2', a.user);
+  kv.vals.set('sess4_tok2', JSON.stringify({u:a.user,g:'gen-'+a.user,sg:''}));
   const r = await worker.fetch(new Request(origin + '/api/convs', {headers:{authorization:'Bearer tok2'}}), {FEEDBACK_KV: kv, DB: a.env.DB});
   assert.deepEqual(ids((await r.json()).convs), ['convaaaa1'], 'still inside the hourly window, so no new recovery yet');
   const realNow = Date.now; Date.now = () => realNow() + 61 * 60 * 1000;

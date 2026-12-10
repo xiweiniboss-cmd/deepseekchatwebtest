@@ -1,3 +1,4 @@
+import { inventory, seedAccount } from './d1-shim.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -6,6 +7,7 @@ import { siteAssets } from './site-assets.mjs';
 
 function registrationFixture(t, initialCount = 99) {
   const sql = new DatabaseSync(':memory:');
+  inventory(sql);
   t.after(() => sql.close());
   function prepare(query, args = []) {
     return {
@@ -32,7 +34,7 @@ function registrationFixture(t, initialCount = 99) {
     },
   };
   const values = new Map();
-  for (let i = 0; i < initialCount; i++) values.set('user_old' + i, '{}');
+  for (let i = 0; i < initialCount; i++) { seedAccount(sql,'old'+i,{}); values.set('user_old'+i,JSON.stringify({ph:'fixture'})); }
   const invisible = new Set();
   let userScans = 0;
   const kv = {
@@ -57,7 +59,7 @@ function registrationFixture(t, initialCount = 99) {
     return post('/api/auth', { action, username, password: '123' });
   }
   async function panelCount() {
-    values.set('sess_panel', 'old0');
+    values.set('sess4_panel', JSON.stringify({u:'old0',g:'legacy',sg:''}));
     const response = await post('/api/chat-load', {}, { Authorization: 'Bearer panel' });
     assert.equal(response.status, 200);
     return (await response.json()).registered;
@@ -77,7 +79,7 @@ test('第 100 个账号可注册，第 101 个被拒绝，满员仍可查重和�
   assert.equal((await duplicate.json()).error, '用户名已存在，请直接登录');
   // Login does not depend on the capacity database.
   f.env.DB = undefined;
-  assert.ok((await (await f.auth('alice', 'login')).json()).token);
+  assert.equal((await f.auth('alice','login')).status,503);
 });
 
 test('同抢最后一个名额时，即使 KV 列表尚未显示新账号也只放行一个', async t => {
@@ -93,7 +95,7 @@ test('管理员删除新账号后可以补位，名额检查故障时不写新�
   assert.equal((await f.auth('Alice')).status, 200);
   const login = await f.post('/api/admin/login', { key: 'fixture' });
   const cookie = login.headers.get('set-cookie').split(';')[0];
-  const deleted = await f.post('/api/admin/delete-user', { user: 'alice' }, { cookie });
+  const deleted = await f.post('/api/admin/delete-user', { user:'alice', generations:{alice:f.sql.prepare("SELECT generation FROM account_generation WHERE user_name='alice'").get().generation} }, { cookie });
   assert.equal((await deleted.json()).deleted, 1);
   assert.equal((await f.auth('Betty')).status, 200);
   f.env.DB = undefined;
@@ -130,7 +132,7 @@ test('面板用同一并集计数：注册与删号使共享缓存失效，重�
   assert.equal((await f.auth('Betty')).status, 409);
   const login = await f.post('/api/admin/login', { key: 'fixture' });
   const cookie = login.headers.get('set-cookie').split(';')[0];
-  await f.post('/api/admin/delete-user', { user: 'alice' }, { cookie });
+  await f.post('/api/admin/delete-user', { user:'alice', generations:{alice:f.sql.prepare("SELECT generation FROM account_generation WHERE user_name='alice'").get().generation} }, { cookie });
   assert.equal(await f.panelCount(), 99);
   assert.equal((await f.auth('Betty')).status, 200);
   assert.equal(await f.panelCount(), 100); // KV 和预留都包含 Betty，也只算一次。

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { makeD1 } from './d1-shim.mjs';
+import { fixtureAccount, makeD1 } from './d1-shim.mjs';
 
 const workerText = await fs.readFile(new URL('../_worker.js', import.meta.url), 'utf8');
 const worker = (await import('data:text/javascript;base64,' + Buffer.from(workerText).toString('base64'))).default;
@@ -28,8 +28,9 @@ function makeKV() {
 }
 
 function client(kv, db, user, token = 'tok') {
-  kv.vals.set('sess_' + token, user);
+  kv.vals.set('sess4_' + token, JSON.stringify({u:user,g:'gen-'+user,sg:''}));
   if (!kv.vals.has('user_' + user)) kv.vals.set('user_' + user, JSON.stringify({ g: 'gen-' + user }));
+  fixtureAccount(db,kv,user);
   const env = { FEEDBACK_KV: kv, DB: db };
   const call = (method, path, body) => worker.fetch(new Request(origin + path, {
     method,
@@ -137,8 +138,11 @@ test('re-registered same username does not inherit retired legacy conversations'
   db.sql.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES ('alice', '__retired__')
     ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).run();
   kv.vals.set('user_alice', JSON.stringify({ g: 'gen-new' }));
-  const listed = await (await a.list()).json();
-  assert.deepEqual(listed.convs.map(c => c.id), []);
+  db.sql.exec("UPDATE account_generation SET state='retired' WHERE user_name='alice'");
+  assert.equal((await a.list()).status,401);
+  fixtureAccount(db,kv,'alice');
+  kv.vals.set('sess4_tok',JSON.stringify({u:'alice',g:'gen-new',sg:''}));
+  assert.deepEqual((await (await a.list()).json()).convs, []);
 });
 
 test('conversation prefix scans share one daily KV list budget of 600', async () => {

@@ -351,7 +351,7 @@ test('整个流程不碰账号 / 会话 / 聊天键', async () => {
   const cookie = await login(env);
   await call(env, '/api/admin/feedbacks', { cookie });
   await call(env, '/api/feedback', { method: 'POST', body: { site: '[智驾站]', text: 'x' }, headers: { origin: ZJ } });
-  const touched = env.FEEDBACK_KV.log.map((x) => x[1]).filter((k) => /^(sess_|conv_)/.test(k));
+  const touched = env.FEEDBACK_KV.log.map((x) => x[1]).filter((k) => /^(sess_|sess4_|credential:|conv_)/.test(k));
   assert.deepEqual(touched, []);
 });
 
