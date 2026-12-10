@@ -271,28 +271,83 @@ function randToken(){
   crypto.getRandomValues(a);
   return Array.from(a).map(function(b){ return b.toString(36); }).join('').replace(/[^a-z0-9]/gi,'').slice(0,32);
 }
-async function getUserByToken(request, env) {
+// 对话索引默认代际是 legacy；计费删除标记默认是 g0。两边都要认，退役时两边一起标。
+const LEGACY_GENERATION_ALIASES = ['g0', 'legacy'];
+function isLegacyGenerationAlias(generation) {
+  return generation === 'g0' || generation === 'legacy' || !generation;
+}
+function generationAliases(generation) {
+  const g = generation || 'legacy';
+  if (g === 'g0' || g === 'legacy') return LEGACY_GENERATION_ALIASES.slice();
+  return [g];
+}
+function generationsEquivalent(a, b) {
+  if (a === b) return true;
+  if (a === '__retired__' || b === '__retired__') return false;
+  return isLegacyGenerationAlias(a) && isLegacyGenerationAlias(b);
+}
+// 认领归属：精确代际，或 g0/legacy 这对旧默认值互相兼容。__retired__ 不算任何活代际。
+function claimOwnedSql(column) {
+  return `(${column} = ? OR (${column} IN ('g0', 'legacy') AND ? IN ('g0', 'legacy')))`;
+}
+function convGenerationOf(user) {
+  if (user && typeof user.g === 'string' && user.g) return user.g;
+  return 'legacy';
+}
+function sessionGenerationMatches(sessGeneration, accountGeneration) {
+  if (!sessGeneration) return true;
+  if (sessGeneration === accountGeneration) return true;
+  return isLegacyGenerationAlias(sessGeneration) && isLegacyGenerationAlias(accountGeneration);
+}
+async function isGenerationRetired(db, username, generation) {
+  const aliases = generationAliases(generation);
+  const placeholders = aliases.map(function () { return '?'; }).join(',');
+  const stmt = db.prepare(
+    `SELECT 1 AS ok FROM conv_retired_generation WHERE user_name = ? AND generation IN (${placeholders}) LIMIT 1`
+  );
+  const res = await stmt.bind.apply(stmt, [username].concat(aliases)).run();
+  return ((res && res.results) || []).length > 0;
+}
+// 公共身份验证：KV session/账号 + D1 退役状态。已配置 DB 时查询失败一律拒绝；未绑定 DB 时无法核对退役，仅靠 KV。
+async function resolveAuthIdentity(request, env) {
   const auth = request.headers.get('Authorization') || '';
   const m = auth.match(/^Bearer\s+(\S+)$/);
   const token = m ? m[1] : new URL(request.url).searchParams.get('token');
-  if (!token || !env.FEEDBACK_KV) return null;
-  const raw = await env.FEEDBACK_KV.get('sess_' + token);
-  const sess = parseSessionRecord(raw);
-  if (!sess) return null;
-  // 账号记录不在，说明账号已删。残留 session 不能再当这个用户用。
-  try {
-    const userRaw = await env.FEEDBACK_KV.get('user_' + sess.username);
-    if (!userRaw) return null;
-    let user = null;
-    try { user = JSON.parse(userRaw); } catch (e) { user = null; }
-    const generation = user && typeof user.g === 'string' && user.g ? user.g : 'legacy';
-    const epoch = user && typeof user.sg === 'string' ? user.sg : '';
-    if (sess.generation && sess.generation !== generation) return null;
-    if (epoch && sess.epoch !== epoch) return null;
-  } catch (e) {
-    return null;
+  if (!token || !env.FEEDBACK_KV) return { error: json({ ok: false, error: '未登录' }, 401) };
+  let sessRaw;
+  try { sessRaw = await env.FEEDBACK_KV.get('sess_' + token); } catch (e) {
+    return { error: json({ ok: false, error: '登录状态暂时无法确认，请重试' }, 503) };
   }
-  return sess.username;
+  const sess = parseSessionRecord(sessRaw);
+  if (!sess) return { error: json({ ok: false, error: '未登录' }, 401) };
+  const username = sess.username;
+  let userRaw;
+  try { userRaw = await env.FEEDBACK_KV.get('user_' + username); } catch (e) {
+    return { error: json({ ok: false, error: '登录状态暂时无法确认，请重试' }, 503) };
+  }
+  if (!userRaw) return { error: json({ ok: false, error: '未登录' }, 401) };
+  let user = null;
+  try { user = JSON.parse(userRaw); } catch (e) { user = null; }
+  const generation = convGenerationOf(user);
+  const epoch = user && typeof user.sg === 'string' ? user.sg : '';
+  if (!sessionGenerationMatches(sess.generation, generation)) return { error: json({ ok: false, error: '未登录' }, 401) };
+  if (epoch && sess.epoch !== epoch) return { error: json({ ok: false, error: '未登录' }, 401) };
+  if (env.DB) {
+    try {
+      await ensureConvDb(env.DB);
+      if (await isGenerationRetired(env.DB, username, generation)) {
+        return { error: json({ ok: false, error: '未登录' }, 401) };
+      }
+    } catch (e) {
+      return { error: json({ ok: false, error: '登录状态暂时无法确认，请重试' }, 503) };
+    }
+  }
+  return { username: username, generation: generation };
+}
+async function getUserByToken(request, env) {
+  const who = await resolveAuthIdentity(request, env);
+  if (who.error) return null;
+  return who.username;
 }
 
 function parseSessionRecord(raw) {
@@ -446,10 +501,22 @@ async function handleAuth(request, env) {
   } else {
     const raw = await kv.get(ukey);
     if (!raw) return json({ ok: false, error: '用户不存在，请先注册' }, 400);
+    let loginUser = null;
     try {
-      const u = JSON.parse(raw);
-      if (u.ph !== passHash) return json({ ok: false, error: '密码错误' }, 401);
+      loginUser = JSON.parse(raw);
+      if (loginUser.ph !== passHash) return json({ ok: false, error: '密码错误' }, 401);
     } catch { return json({ ok: false, error: '账户异常' }, 500); }
+    const loginGeneration = convGenerationOf(loginUser);
+    if (env.DB) {
+      try {
+        await ensureConvDb(env.DB);
+        if (await isGenerationRetired(env.DB, username.toLowerCase(), loginGeneration)) {
+          return json({ ok: false, error: '用户不存在，请先注册' }, 400);
+        }
+      } catch (e) {
+        return json({ ok: false, error: '暂时无法确认账号状态，请稍后重试' }, 503);
+      }
+    }
   }
   const token = randToken();
   let sessionGeneration = 'legacy';
@@ -458,10 +525,20 @@ async function handleAuth(request, env) {
     const uraw = await kv.get('user_' + username.toLowerCase());
     if (uraw) {
       const u = JSON.parse(uraw);
-      if (u && typeof u.g === 'string' && u.g) sessionGeneration = u.g;
+      sessionGeneration = convGenerationOf(u);
       if (u && typeof u.sg === 'string' && u.sg) sessionEpoch = u.sg;
     }
   } catch (e) {}
+  if (env.DB) {
+    try {
+      await ensureConvDb(env.DB);
+      if (await isGenerationRetired(env.DB, username.toLowerCase(), sessionGeneration)) {
+        return json({ ok: false, error: '用户不存在，请先注册' }, 400);
+      }
+    } catch (e) {
+      return json({ ok: false, error: '暂时无法确认账号状态，请稍后重试' }, 503);
+    }
+  }
   await kv.put('sess_' + token, JSON.stringify({ u: username.toLowerCase(), g: sessionGeneration, sg: sessionEpoch }), { expirationTtl: 30*24*3600 });
   const devId = getDeviceId(request);
   if (devId) {
@@ -721,10 +798,10 @@ async function resolveConvGeneration(kv, username) {
   try { raw = await kv.get('user_' + username); } catch (e) { return { ok: false }; }
   if (!raw) return { ok: false, missing: true };
   try {
-    const u = JSON.parse(raw);
-    if (u && typeof u.g === 'string' && u.g) return { ok: true, generation: u.g };
-  } catch (e) {}
-  return { ok: true, generation: 'legacy' };
+    return { ok: true, generation: convGenerationOf(JSON.parse(raw)) };
+  } catch (e) {
+    return { ok: true, generation: 'legacy' };
+  }
 }
 
 function convBodyKey(username, generation, id) {
@@ -798,9 +875,10 @@ async function applyConvRetention(db, username, generation) {
 }
 
 async function listIndexedConvs(db, username, generation) {
+  // 最新 50 条直接按排序取，不依赖预先维护的 overflow，删除后自动补位。
   const res = await db.prepare(`SELECT conv_id AS id, title, updated_at AS t, think, web, version
     FROM conv_index
-    WHERE user_name = ? AND generation = ? AND deleted = 0 AND quarantined = 0 AND overflow = 0
+    WHERE user_name = ? AND generation = ? AND deleted = 0 AND quarantined = 0
     ORDER BY updated_at DESC, version DESC, conv_id DESC
     LIMIT ${CONV_KEEP}`).bind(username, generation).all();
   return ((res && res.results) || []).map(function (r) {
@@ -811,11 +889,19 @@ async function listIndexedConvs(db, username, generation) {
 async function importLegacyConversation(db, username, generation, entry, bodyKey, flags) {
   const deleted = flags && flags.deleted ? 1 : 0;
   const quarantined = flags && flags.quarantined ? 1 : 0;
-  await db.prepare(`INSERT INTO conv_index
+  const aliases = generationAliases(generation);
+  const inPh = aliases.map(function () { return '?'; }).join(',');
+  const sql = `INSERT INTO conv_index
     (user_name, generation, conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key, think, web)
     SELECT ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?
     WHERE NOT EXISTS (
       SELECT 1 FROM conv_body_gc WHERE body_key = ? AND reason IN ('purging', 'purged')
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${inPh})
+    )
+    AND EXISTS (
+      SELECT 1 FROM conv_legacy_claim WHERE user_name = ? AND ${claimOwnedSql('generation')}
     )
     ON CONFLICT(user_name, generation, conv_id) DO UPDATE SET
       deleted = CASE WHEN conv_index.deleted = 1 OR excluded.deleted = 1 THEN 1 ELSE 0 END,
@@ -824,41 +910,125 @@ async function importLegacyConversation(db, username, generation, entry, bodyKey
         WHEN excluded.quarantined = 0 THEN 0
         ELSE conv_index.quarantined
       END
-    WHERE conv_index.version = 0`)
-    .bind(username, generation, entry.id, entry.title || '新对话', entry.t || 0, deleted, quarantined, bodyKey, entry.think || '', entry.web ? 1 : 0, bodyKey)
-    .run();
+    WHERE conv_index.version = 0
+      AND NOT EXISTS (
+        SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${inPh})
+      )
+      AND EXISTS (
+        SELECT 1 FROM conv_legacy_claim WHERE user_name = ? AND ${claimOwnedSql('generation')}
+      )`;
+  const stmt = db.prepare(sql);
+  await stmt.bind.apply(stmt, [
+    username, generation, entry.id, entry.title || '新对话', entry.t || 0, deleted, quarantined, bodyKey, entry.think || '', entry.web ? 1 : 0,
+    bodyKey,
+    username
+  ].concat(aliases).concat([
+    username, generation, generation,
+    username
+  ]).concat(aliases).concat([
+    username, generation, generation
+  ])).run();
+}
+
+
+async function migrationStillActive(db, username, generation) {
+  const aliases = generationAliases(generation);
+  const inPh = aliases.map(function () { return '?'; }).join(',');
+  const stmt = db.prepare(`SELECT 1 AS ok
+    FROM conv_legacy_claim
+    WHERE user_name = ? AND ${claimOwnedSql('generation')}
+      AND NOT EXISTS (
+        SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${inPh})
+      )
+    LIMIT 1`);
+  const res = await stmt.bind.apply(stmt, [username, generation, generation, username].concat(aliases)).run();
+  return ((res && res.results) || []).length > 0;
+}
+
+async function updateMigrationIfActive(db, username, generation, status, cursor) {
+  const aliases = generationAliases(generation);
+  const inPh = aliases.map(function () { return '?'; }).join(',');
+  const stmt = db.prepare(`UPDATE conv_migration
+    SET status = ?, cursor = ?, updated_at = ?
+    WHERE user_name = ? AND generation = ?
+      AND EXISTS (SELECT 1 FROM conv_legacy_claim WHERE user_name = ? AND ${claimOwnedSql('generation')})
+      AND NOT EXISTS (
+        SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${inPh})
+      )`);
+  return stmt.bind.apply(stmt, [status, cursor, Date.now(), username, generation, username, generation, generation, username].concat(aliases)).run();
 }
 
 async function migrateUserConversations(env, username, generation, options) {
   const db = env.DB;
   const kv = env.FEEDBACK_KV;
   await ensureConvDb(db);
+  if (await isGenerationRetired(db, username, generation)) {
+    return { status: 'stopped', retired: true };
+  }
   const mig = await db.prepare(`SELECT status, cursor FROM conv_migration WHERE user_name = ? AND generation = ?`).bind(username, generation).all();
   const state = ((mig && mig.results) || [])[0];
   if (state && state.status === 'done') return { status: 'done' };
-  await db.prepare(`INSERT INTO conv_migration (user_name, generation, status, cursor, updated_at) VALUES (?, ?, 'pending', NULL, ?)
-    ON CONFLICT(user_name, generation) DO NOTHING`).bind(username, generation, Date.now()).run();
+  const pendingAliases = generationAliases(generation);
+  const pendingPh = pendingAliases.map(function () { return '?'; }).join(',');
+  const pendingStmt = db.prepare(`INSERT INTO conv_migration (user_name, generation, status, cursor, updated_at)
+    SELECT ?, ?, 'pending', NULL, ?
+    WHERE NOT EXISTS (
+      SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${pendingPh})
+    )
+    ON CONFLICT(user_name, generation) DO NOTHING`);
+  await pendingStmt.bind.apply(pendingStmt, [username, generation, Date.now(), username].concat(pendingAliases)).run();
 
   // 汇总列表和旧单会话：各一次 KV get，不占 list 预算。
   let summary = [];
   let legacyUnread = false;
   try { summary = await readConvSummary(kv, username); } catch (e) { summary = []; legacyUnread = true; }
   const summaryIds = new Set(summary.map(function (c) { return c.id; }));
+  if (await isGenerationRetired(db, username, generation)) {
+    return { status: 'stopped', retired: true };
+  }
   const claim = await db.prepare(`SELECT generation FROM conv_legacy_claim WHERE user_name = ?`).bind(username).all();
   const claimed = ((claim && claim.results) || [])[0];
-  if (claimed && claimed.generation !== generation) {
-    await db.prepare(`INSERT INTO conv_migration (user_name, generation, status, cursor, updated_at) VALUES (?, ?, 'done', NULL, ?)
-      ON CONFLICT(user_name, generation) DO UPDATE SET status = 'done', updated_at = excluded.updated_at`)
-      .bind(username, generation, Date.now()).run();
+  if (claimed && !generationsEquivalent(claimed.generation, generation)) {
+    const skipAliases = generationAliases(generation);
+    const skipPh = skipAliases.map(function () { return '?'; }).join(',');
+    const skipStmt = db.prepare(`INSERT INTO conv_migration (user_name, generation, status, cursor, updated_at)
+      SELECT ?, ?, 'done', NULL, ?
+      WHERE NOT EXISTS (
+        SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${skipPh})
+      )
+      ON CONFLICT(user_name, generation) DO UPDATE SET status = 'done', updated_at = excluded.updated_at
+      WHERE NOT EXISTS (
+        SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${skipPh})
+      )`);
+    await skipStmt.bind.apply(skipStmt, [username, generation, Date.now(), username].concat(skipAliases).concat([username]).concat(skipAliases)).run();
+    if (await isGenerationRetired(db, username, generation)) return { status: 'stopped', retired: true };
     return { status: 'done', skippedLegacy: true };
   }
-  await db.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES (?, ?) ON CONFLICT(user_name) DO NOTHING`).bind(username, generation).run();
+  const claimAliases = generationAliases(generation);
+  const claimInPh = claimAliases.map(function () { return '?'; }).join(',');
+  const claimInsert = db.prepare(`INSERT INTO conv_legacy_claim (user_name, generation)
+    SELECT ?, ?
+    WHERE NOT EXISTS (
+      SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${claimInPh})
+    )
+    ON CONFLICT(user_name) DO NOTHING`);
+  await claimInsert.bind.apply(claimInsert, [username, generation, username].concat(claimAliases)).run();
   const claimAgain = await db.prepare(`SELECT generation FROM conv_legacy_claim WHERE user_name = ?`).bind(username).run();
   const owner = ((claimAgain && claimAgain.results) || [])[0];
-  if (!owner || owner.generation !== generation) {
-    await db.prepare(`INSERT INTO conv_migration (user_name, generation, status, cursor, updated_at) VALUES (?, ?, 'done', NULL, ?)
-      ON CONFLICT(user_name, generation) DO UPDATE SET status = 'done', updated_at = excluded.updated_at`)
-      .bind(username, generation, Date.now()).run();
+  if (!owner || !generationsEquivalent(owner.generation, generation)) {
+    if (await isGenerationRetired(db, username, generation)) return { status: 'stopped', retired: true };
+    const skipAliases2 = generationAliases(generation);
+    const skipPh2 = skipAliases2.map(function () { return '?'; }).join(',');
+    const skipStmt2 = db.prepare(`INSERT INTO conv_migration (user_name, generation, status, cursor, updated_at)
+      SELECT ?, ?, 'done', NULL, ?
+      WHERE NOT EXISTS (
+        SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${skipPh2})
+      )
+      ON CONFLICT(user_name, generation) DO UPDATE SET status = 'done', updated_at = excluded.updated_at
+      WHERE NOT EXISTS (
+        SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${skipPh2})
+      )`);
+    await skipStmt2.bind.apply(skipStmt2, [username, generation, Date.now(), username].concat(skipAliases2).concat([username]).concat(skipAliases2)).run();
     return { status: 'done', skippedLegacy: true };
   }
   let summaryMarkers = null;
@@ -908,13 +1078,26 @@ async function migrateUserConversations(env, username, generation, options) {
     legacyUnread = true;
   }
 
+  if (!(await migrationStillActive(db, username, generation))) {
+    return { status: 'stopped', retired: true };
+  }
   if (!options || !options.scan) return { status: 'summary' };
 
   // 前缀扫描不跟在每次打开列表/保存后面连着跑。同一个用户两次扫描至少隔 1 小时，且每次只扫 1 页。
   // 用 D1 条件更新抢这一次扫描资格，跨 isolate 也只有一个请求能扫。
   const now = Date.now();
-  const gate = await db.prepare(`UPDATE conv_migration SET next_list_at = ? WHERE user_name = ? AND generation = ? AND next_list_at <= ?`)
-    .bind(now + CONV_RECOVERY_MS, username, generation, now).run();
+  if (!(await migrationStillActive(db, username, generation))) {
+    return { status: 'stopped', retired: true };
+  }
+  const aliasesGate = generationAliases(generation);
+  const inPhGate = aliasesGate.map(function () { return '?'; }).join(',');
+  const gateStmt = db.prepare(`UPDATE conv_migration SET next_list_at = ?
+    WHERE user_name = ? AND generation = ? AND next_list_at <= ?
+      AND EXISTS (SELECT 1 FROM conv_legacy_claim WHERE user_name = ? AND ${claimOwnedSql('generation')})
+      AND NOT EXISTS (
+        SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${inPhGate})
+      )`);
+  const gate = await gateStmt.bind.apply(gateStmt, [now + CONV_RECOVERY_MS, username, generation, now, username, generation, generation, username].concat(aliasesGate)).run();
   if (!(gate && gate.meta && gate.meta.changes === 1)) {
     return { status: 'partial', deferred: true };
   }
@@ -954,49 +1137,25 @@ async function migrateUserConversations(env, username, generation, options) {
     if (markers === null) { complete = false; break; }
     if (!page || page.list_complete) { complete = !legacyUnread; break; }
     cursor = page.cursor;
-    await db.prepare(`UPDATE conv_migration SET cursor = ?, status = 'partial', updated_at = ? WHERE user_name = ? AND generation = ?`)
-      .bind(cursor || null, Date.now(), username, generation).run();
+    await updateMigrationIfActive(db, username, generation, 'partial', cursor || null);
   }
   if (complete) {
-    await db.prepare(`UPDATE conv_migration SET status = 'done', cursor = NULL, updated_at = ? WHERE user_name = ? AND generation = ?`)
-      .bind(Date.now(), username, generation).run();
-    await applyConvRetention(db, username, generation);
-    return { status: 'done' };
+    if (await migrationStillActive(db, username, generation)) {
+      await updateMigrationIfActive(db, username, generation, 'done', null);
+      await applyConvRetention(db, username, generation);
+      return { status: 'done' };
+    }
+    return { status: 'stopped', retired: true };
   }
-  await db.prepare(`UPDATE conv_migration SET status = 'partial', updated_at = ? WHERE user_name = ? AND generation = ?`)
-    .bind(Date.now(), username, generation).run();
+  await updateMigrationIfActive(db, username, generation, 'partial', cursor || null);
   return { status: 'partial' };
 }
 
 async function convIdentity(request, env) {
-  const auth = request.headers.get('Authorization') || '';
-  const m = auth.match(/^Bearer\s+(\S+)$/);
-  const token = m ? m[1] : new URL(request.url).searchParams.get('token');
-  if (!token || !env.FEEDBACK_KV) return { error: json({ ok: false, error: '未登录' }, 401) };
-  let sessRaw;
-  try { sessRaw = await env.FEEDBACK_KV.get('sess_' + token); } catch (e) {
-    return { error: json({ ok: false, error: '对话索引暂时不可用，请重试' }, 503) };
-  }
-  const sess = parseSessionRecord(sessRaw);
-  if (!sess) return { error: json({ ok: false, error: '未登录' }, 401) };
-  const username = sess.username;
+  const who = await resolveAuthIdentity(request, env);
+  if (who.error) return who;
   if (!env.DB) return { error: json({ ok: false, error: '对话索引暂时不可用，请重试' }, 503) };
-  let userRaw;
-  try { userRaw = await env.FEEDBACK_KV.get('user_' + username); } catch (e) {
-    return { error: json({ ok: false, error: '对话索引暂时不可用，请重试' }, 503) };
-  }
-  if (!userRaw) return { error: json({ ok: false, error: '未登录' }, 401) };
-  let user = null;
-  try { user = JSON.parse(userRaw); } catch (e) { user = null; }
-  const generation = user && typeof user.g === 'string' && user.g ? user.g : 'legacy';
-  const epoch = user && typeof user.sg === 'string' ? user.sg : '';
-  if (sess.generation && sess.generation !== generation) return { error: json({ ok: false, error: '未登录' }, 401) };
-  if (epoch && sess.epoch !== epoch) return { error: json({ ok: false, error: '未登录' }, 401) };
-  const gen = { ok: true, generation };
-  try { await ensureConvDb(env.DB); } catch (e) {
-    return { error: json({ ok: false, error: '对话索引暂时不可用，请重试' }, 503) };
-  }
-  return { username, generation: gen.generation };
+  return who;
 }
 
 async function handleConvsList(request, env){
@@ -1069,6 +1228,14 @@ async function handleConvSave(request, env){
   const saveId = typeof body.saveId === 'string' ? body.saveId.slice(0, 80) : '';
   const saveHash = await sha256(saved);
   if (row && saveId && row.last_save_id === saveId && !row.deleted) {
+    // 幂等重试不走提交 SQL。鉴权之后若代际已退役，这里仍要拒绝，不能回成功。
+    try {
+      if (await isGenerationRetired(env.DB, who.username, who.generation)) {
+        return json({ ok: false, error: '未登录' }, 401);
+      }
+    } catch (e) {
+      return json({ ok: false, error: '登录状态暂时无法确认，请重试' }, 503);
+    }
     if (row.last_save_hash && row.last_save_hash === saveHash) {
       return json({ ok: true, id, title: row.title, version: row.version });
     }
@@ -1089,7 +1256,7 @@ async function handleConvSave(request, env){
     try {
       const claimRes = await env.DB.prepare(`SELECT generation FROM conv_legacy_claim WHERE user_name = ?`).bind(who.username).all();
       const claim = ((claimRes && claimRes.results) || [])[0];
-      const ownsLegacy = !claim || claim.generation === who.generation;
+      const ownsLegacy = !claim || generationsEquivalent(claim.generation, who.generation);
       if (ownsLegacy) {
         const marker = await kv.get(convDelKey(who.username, id));
         legacyDeleted = !!marker;
@@ -1170,11 +1337,13 @@ async function handleConvSave(request, env){
   const now = Date.now();
   let committed = false;
   try {
-    const res = await env.DB.prepare(`INSERT INTO conv_index
+    const saveAliases = generationAliases(who.generation);
+    const saveInPh = saveAliases.map(function () { return '?'; }).join(',');
+    const saveStmt = env.DB.prepare(`INSERT INTO conv_index
       (user_name, generation, conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key, think, web, last_save_id, last_save_hash)
       SELECT ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?, ?
       WHERE NOT EXISTS (
-        SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation = ?
+        SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${saveInPh})
       )
       ON CONFLICT(user_name, generation, conv_id) DO UPDATE SET
         title = excluded.title,
@@ -1188,10 +1357,14 @@ async function handleConvSave(request, env){
         quarantined = 0
       WHERE conv_index.deleted = 0 AND conv_index.quarantined = 0 AND conv_index.version = ?
         AND NOT EXISTS (
-          SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation = ?
-        )`)
-      .bind(who.username, who.generation, id, title, now, nextVersion, bodyKey, thinkLabel, webFlag ? 1 : 0, saveId || null, saveHash, who.username, who.generation, baseVersion, who.username, who.generation)
-      .run();
+          SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${saveInPh})
+        )`);
+    const res = await saveStmt.bind.apply(saveStmt, [
+      who.username, who.generation, id, title, now, nextVersion, bodyKey, thinkLabel, webFlag ? 1 : 0, saveId || null, saveHash,
+      who.username
+    ].concat(saveAliases).concat([
+      baseVersion, who.username
+    ]).concat(saveAliases)).run();
     committed = !!(res && res.meta && res.meta.changes === 1);
   } catch (e) {
     await noteOrphanBody(env.DB, bodyKey, 'index-uncertain');
@@ -1248,11 +1421,26 @@ async function handleConvDelete(request, env){
   const id = new URL(request.url).searchParams.get('id') || '';
   if (!CONV_ID_RE.test(id)) return json({ ok: false, error: '参数错误' }, 400);
   try {
-    await env.DB.prepare(`INSERT INTO conv_index
+    const delAliases = generationAliases(who.generation);
+    const delInPh = delAliases.map(function () { return '?'; }).join(',');
+    const delStmt = env.DB.prepare(`INSERT INTO conv_index
       (user_name, generation, conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key)
-      VALUES (?, ?, ?, '新对话', ?, 0, 1, 0, 0, NULL)
-      ON CONFLICT(user_name, generation, conv_id) DO UPDATE SET deleted = 1`)
-      .bind(who.username, who.generation, id, Date.now()).run();
+      SELECT ?, ?, ?, '新对话', ?, 0, 1, 0, 0, NULL
+      WHERE NOT EXISTS (
+        SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${delInPh})
+      )
+      ON CONFLICT(user_name, generation, conv_id) DO UPDATE SET deleted = 1
+      WHERE NOT EXISTS (
+        SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation IN (${delInPh})
+      )`);
+    const delRes = await delStmt.bind.apply(delStmt, [
+      who.username, who.generation, id, Date.now(), who.username
+    ].concat(delAliases).concat([who.username]).concat(delAliases)).run();
+    if (!(delRes && delRes.meta && delRes.meta.changes === 1)) {
+      if (await isGenerationRetired(env.DB, who.username, who.generation)) {
+        return json({ ok: false, error: '未登录' }, 401);
+      }
+    }
   } catch (e) {
     return json({ ok: false, error: '删除失败，请重试' }, 503);
   }
@@ -1690,6 +1878,9 @@ async function handleAdminUserConvs(request, env){
   if (!gen.ok) return json({ ok: true, convs: [] });
   try {
     await ensureConvDb(env.DB);
+    if (await isGenerationRetired(env.DB, uname, gen.generation)) {
+      return json({ ok: false, error: '该账号代际已退役' }, 409);
+    }
     await migrateUserConversations(env, uname, gen.generation);
     const convs = await listIndexedConvs(env.DB, uname, gen.generation);
     return json({ ok: true, convs });
@@ -1708,6 +1899,9 @@ async function handleAdminConvView(request, env){
     const gen = await resolveConvGeneration(env.FEEDBACK_KV, uname);
     if (!gen.ok) return json({ ok: false, error: gen.missing ? '用户不存在' : '对话索引暂时不可用，请重试' }, gen.missing ? 404 : 503);
     await ensureConvDb(env.DB);
+    if (await isGenerationRetired(env.DB, uname, gen.generation)) {
+      return json({ ok: false, error: '该账号代际已退役' }, 409);
+    }
     const row = await readIndexRow(env.DB, uname, gen.generation, id);
     if (row && row.deleted) return json({ ok: false, deleted: true, error: '这个对话已被删除' }, 409);
     if (row && row.quarantined) return json({ ok: false, error: '这个对话暂时无法确认，请稍后重试' }, 503);
@@ -1726,30 +1920,60 @@ async function handleAdminConvView(request, env){
 async function retireConvGeneration(db, uname, generation){
   if (!db) throw new Error('对话索引暂时不可用');
   await ensureConvDb(db);
-  const gen = generation || 'legacy';
-  await db.prepare(`INSERT OR IGNORE INTO conv_retired_generation (user_name, generation, retired_at) VALUES (?, ?, ?)`).bind(uname, gen, Date.now()).run();
-  await db.prepare(`UPDATE conv_index SET deleted = 1 WHERE user_name = ? AND generation = ?`).bind(uname, gen).run();
-  await db.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES (?, '__retired__')
-    ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).bind(uname).run();
-  const bodies = await db.prepare(`SELECT body_key FROM conv_index WHERE user_name = ? AND generation = ? AND body_key IS NOT NULL`).bind(uname, gen).run();
+  const aliases = generationAliases(generation || 'legacy');
+  const now = Date.now();
+  const inPh = aliases.map(function () { return '?'; }).join(',');
+  // 退役标记、索引失效、旧数据认领放进同一个 D1 batch，避免中途失败只留下退役标记。
+  const retireStatements = [];
+  for (const gen of aliases) {
+    retireStatements.push(db.prepare(`INSERT OR IGNORE INTO conv_retired_generation (user_name, generation, retired_at) VALUES (?, ?, ?)`).bind(uname, gen, now));
+    retireStatements.push(db.prepare(`UPDATE conv_index SET deleted = 1 WHERE user_name = ? AND generation = ?`).bind(uname, gen));
+  }
+  // 只有当前认领仍属于这次退役的代际（含 g0/legacy 别名）时，才把认领改成 __retired__。
+  // 同名新账号已经认领时，迟到的旧账号退役不能抢走认领。
+  const claimStmt = db.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES (?, '__retired__')
+    ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'
+    WHERE conv_legacy_claim.generation IN (${inPh})`);
+  retireStatements.push(claimStmt.bind.apply(claimStmt, [uname].concat(aliases)));
+  await db.batch(retireStatements);
+  const bodyStmt = db.prepare(`SELECT body_key FROM conv_index WHERE user_name = ? AND generation IN (${inPh}) AND body_key IS NOT NULL`);
+  const bodies = await bodyStmt.bind.apply(bodyStmt, [uname].concat(aliases)).run();
   for (const r of ((bodies && bodies.results) || [])) {
     if (!r.body_key) continue;
-    await db.prepare(`INSERT OR IGNORE INTO conv_body_gc (body_key, created_at, reason) VALUES (?, ?, ?)`).bind(r.body_key, Date.now(), 'account-retired').run();
+    await db.prepare(`INSERT OR IGNORE INTO conv_body_gc (body_key, created_at, reason) VALUES (?, ?, ?)`).bind(r.body_key, now, 'account-retired').run();
   }
 }
 async function deleteUserData(kv, uname, db, generation){
   await retireConvGeneration(db, uname, generation);
+  const retiring = generationAliases(generation || 'legacy');
+  let liveRaw = null;
+  try { liveRaw = await kv.get('user_' + uname); } catch (e) {
+    // 读不到当前账号时，不碰 KV 用户数据和 session，避免误删同名新账号。
+    return;
+  }
+  let liveGen = null;
+  if (liveRaw) {
+    try {
+      const liveUser = JSON.parse(liveRaw);
+      liveGen = (liveUser && typeof liveUser.g === 'string' && liveUser.g) ? liveUser.g : null;
+    } catch (e) { liveGen = null; }
+  }
+  // 当前 KV 账号已经是另一个明确代际：只做了 D1 退役，不再清 KV。
+  if (liveGen && retiring.indexOf(liveGen) < 0) return;
+  // 当前是无代号旧账号，但这次退役的不是 legacy/g0：也不清 KV。
+  if (liveRaw && !liveGen && retiring.indexOf('legacy') < 0 && retiring.indexOf('g0') < 0) return;
+
   try { await kv.delete('tokens_' + uname); } catch(e){}
   try { await kv.delete('umodel_' + uname); } catch(e){}
   const key = 'user_' + uname;
   try {
-    await kv.delete(key);
+    if (liveRaw) await kv.delete(key);
     if (db) {
       await registrationDb(db);
-      await db.batch([
-        db.prepare('DELETE FROM registration_hold WHERE user_key = ? AND generation = ?').bind(key, generation),
-        db.prepare(INVALIDATE_REGISTRATION_COUNT),
-      ]);
+      for (const gen of retiring) {
+        await db.prepare('DELETE FROM registration_hold WHERE user_key = ? AND generation = ?').bind(key, gen).run();
+      }
+      await db.prepare(INVALIDATE_REGISTRATION_COUNT).run();
     }
   } catch(e){}
   try { await kv.delete('convs_' + uname); } catch(e){}
@@ -1763,12 +1987,23 @@ async function deleteUserData(kv, uname, db, generation){
         cursor = res.list_complete ? undefined : res.cursor;
       } while (cursor);
     }
-    // 删除该用户的所有 session
+    // 只删属于这次退役代际的 session，不动同名新账号的 session。
     let cursor2 = undefined;
     do {
       const res = await kv.list({ prefix: 'sess_', cursor: cursor2 });
       for (const k of res.keys) {
-        try { const v = await kv.get(k.name); const sess = parseSessionRecord(v); if (sess && sess.username === uname) await kv.delete(k.name); } catch(e){}
+        try {
+          const v = await kv.get(k.name);
+          const sess = parseSessionRecord(v);
+          if (!sess || sess.username !== uname) continue;
+          if (sess.generation && retiring.indexOf(sess.generation) < 0 &&
+              !(isLegacyGenerationAlias(sess.generation) && (retiring.indexOf('legacy') >= 0 || retiring.indexOf('g0') >= 0))) {
+            continue;
+          }
+          // 无代际的旧 session：仅在退役 legacy/g0 时删除。
+          if (!sess.generation && retiring.indexOf('legacy') < 0 && retiring.indexOf('g0') < 0) continue;
+          await kv.delete(k.name);
+        } catch(e){}
       }
       cursor2 = res.list_complete ? undefined : res.cursor;
     } while (cursor2);
@@ -1813,20 +2048,26 @@ async function handleAdminDeleteUser(request, env){
     catch(e){ await unmark(); return json({ ok: false, error: '删除标记写入失败，没有删除，请稍后重试' }, 500); }
   }
   // 2) 汇总这批用户的消耗（含预记账），一次写入合计；写失败就整批不删
-  let sum = 0, n = 0;
   const pendNames = [];
   for (const x of info) {
-    try { const tr = await kv.get('tokens_' + x.u); if (tr) { sum += Math.round(calcCost(JSON.parse(tr), pricing).cost * 1e6); n++; } } catch(e){}
-    for (const q of x.pl) { if (!q.done) sum += q.c6; pendNames.push(q.name); }
-  }
-  try { if (sum || n) await addDeletedCost(kv, sum, n); }
-  catch(e){
-    await unmark();
-    return json({ ok: false, error: '消耗合计写入失败，没有删除，请稍后重试' }, 500);
+    let userSum = 0, userN = 0;
+    try { const tr = await kv.get('tokens_' + x.u); if (tr) { userSum += Math.round(calcCost(JSON.parse(tr), pricing).cost * 1e6); userN++; } } catch(e){}
+    for (const q of x.pl) { if (!q.done) { userSum += q.c6; pendNames.push(q.name); } else { pendNames.push(q.name); } }
+    // 按用户+代际幂等入账，避免删号重试把已删合计加两次。
+    try {
+      if (userSum || userN) await addDeletedCost(kv, userSum, userN, { stKey: 'adel_' + x.u + '_' + x.g });
+    } catch(e){
+      await unmark();
+      return json({ ok: false, error: '消耗合计写入失败，没有删除，请稍后重试' }, 500);
+    }
   }
   for (const k of pendNames) { try { await kv.delete(k); } catch(e){} }
   for (const x of info) {
-    try { await deleteUserData(kv, x.u, env.DB, x.g); }
+    try {
+      // 对话索引用 convGenerationOf 语义退役：无代号账号同时覆盖 g0/legacy。
+      const retireGen = (x.g === 'g0') ? 'legacy' : x.g;
+      await deleteUserData(kv, x.u, env.DB, retireGen);
+    }
     catch (e) { return json({ ok: false, error: '账号对话索引退役失败，没有确认删除，请稍后重试' }, 503); }
   }
   return json({ ok: true, deleted: unames.length });
@@ -1931,8 +2172,9 @@ async function recordPressureSample(binding, now, activeTasks, statsMs) {
 async function handlePressureHistory(request, env) {
   let response;
   try {
-    if (!await getUserByToken(request, env)) {
-      response = json({ ok: false, error: '请先登录' }, 401);
+    const pressureWho = await resolveAuthIdentity(request, env);
+    if (pressureWho.error) {
+      response = pressureWho.error;
     } else {
       const db = await chatLoadDb(env.DB, true);
       const now = Date.now();
@@ -1958,10 +2200,11 @@ async function handlePressureHistory(request, env) {
 async function handleChatLoad(request, env, ctx) {
   let response;
   try {
-    const username = await getUserByToken(request, env);
-    if (!username) {
-      response = json({ ok: false, error: '请先登录' }, 401);
+    const loadWho = await resolveAuthIdentity(request, env);
+    if (loadWho.error) {
+      response = loadWho.error;
     } else if (env.DB) {
+      const username = loadWho.username;
       const db = await chatLoadDb(env.DB);
       await registrationDb(db);
       const now = Date.now();
@@ -2015,8 +2258,9 @@ async function handleChat(request, env, ctx) {
  try {
   const bl = await isBlacklisted(request, env);
   if (bl) return json({ ok: false, error: blackMsg(bl) }, 403);
-  const username = await getUserByToken(request, env);
-  if (!username) return json({ ok: false, error: '请先登录' }, 401);
+  const chatWho = await resolveAuthIdentity(request, env);
+  if (chatWho.error) return chatWho.error;
+  const username = chatWho.username;
   {
     const ban = await checkBan(username, env);
     if (ban) return json({ ok: false, error: banMsg(ban) }, 403);
