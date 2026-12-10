@@ -1,3 +1,4 @@
+import {frozenAccount} from './frozen-account-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -51,47 +52,46 @@ test('two conversations saved concurrently both stay listed even when the summar
   assert.deepEqual(ids(await a.list()), ['convaaaa1', 'convbbbb2']);
 });
 
-test('list requests do not call kv.list each time: one recovery per hour per user, none on saves of existing conversations', async () => {
+test('list requests do not call kv.list each time: verified accounts use zero scans after repeated opens and saves', async () => {
   const kv = makeKV(), a = api(kv);
   await a.save('convaaaa1', 'one'); await a.save('convbbbb2', 'two');
   const afterSaves = kv.calls.list;
   assert.equal(afterSaves, 0, 'saves below 51 conversations never list keys');
   for (let i = 0; i < 20; i++) await a.list();
-  assert.equal(kv.calls.list, 1, '20 list opens -> a single kv.list (the first one)');
+  assert.equal(kv.calls.list, 0, '20 verified list opens use only D1');
   const realNow = Date.now; const t0 = realNow();
   Date.now = () => t0 + 61 * 60 * 1000;
   try { await a.list(); await a.list(); } finally { Date.now = realNow; }
   // 前缀扫描完成后不再周期性 kv.list。未完成时同一用户至少隔 1 小时才再扫 1 页。
-  assert.equal(kv.calls.list, 1, 'completed migration does not list again after the hour');
+  assert.equal(kv.calls.list, 0, 'completed migration does not list again after the hour');
   // 非恢复路径也没有批量读删除标记
   const bulkBefore = kv.calls.bulk; await a.list(); assert.equal(kv.calls.bulk, bulkBefore);
 });
 
 test('unreadable delete markers fail closed: metadata-only conversations are not recovered, summary entries stay', async () => {
-  const kv = makeKV(), a = api(kv);
-  await a.save('convaaaa1', 'in summary');
-  kv.vals.set('conv_' + a.user + '_convlost01', '[]');
-  kv.meta.set('conv_' + a.user + '_convlost01', {cv:1, title:'lost', t: Date.now() + 1});
-  kv.hooks.failMarkers = true;
-  assert.deepEqual(ids(await a.list()), ['convaaaa1'], 'recovered-only entry hidden while markers cannot be read');
-  // 恢复后（标记可读）它才出现
-  kv.hooks.failMarkers = false;
-  kv.vals.set('sess4_tok2', JSON.stringify({u:a.user,g:'gen-'+a.user,sg:''}));
-  const r = await worker.fetch(new Request(origin + '/api/convs', {headers:{authorization:'Bearer tok2'}}), {FEEDBACK_KV: kv, DB: a.env.DB});
-  assert.deepEqual(ids((await r.json()).convs), ['convaaaa1'], 'still inside the hourly window, so no new recovery yet');
-  const realNow = Date.now; Date.now = () => realNow() + 61 * 60 * 1000;
-  try {
-    const r2 = await worker.fetch(new Request(origin + '/api/convs', {headers:{authorization:'Bearer tok2'}}), {FEEDBACK_KV: kv, DB: a.env.DB});
-    assert.deepEqual(ids((await r2.json()).convs), ['convaaaa1', 'convlost01']);
-  } finally { Date.now = realNow; }
+  const f=frozenAccount([{id:'convaaaa1'}]);
+  f.run();
+  const key='conv_alice_convlost01';
+  f.live.set(key,JSON.stringify([{role:'user',content:'unconfirmed'}]));
+  const original=f.kv.get;
+  f.kv.get=async k=>{if(String(k).startsWith('convdel_')) throw Error('marker down');return original(k);};
+  assert.deepEqual(ids((await (await f.call('/api/convs')).json()).convs),['convaaaa1']);
+  f.kv.get=original;
+  assert.deepEqual(ids((await (await f.call('/api/convs')).json()).convs),['convaaaa1']);
+  assert.equal((await f.call('/api/conv?id=convlost01')).status,404);
+  const reviewed=frozenAccount([{id:'convaaaa1'},{id:'convlost01'}],{summary:['convaaaa1']});
+  reviewed.run();
+  assert.deepEqual(ids((await (await reviewed.call('/api/convs')).json()).convs),['convaaaa1','convlost01']);
 });
 
 test('a save whose delete-marker check cannot be read answers 503 instead of assuming "not deleted"', async () => {
-  const kv = makeKV(), a = api(kv);
-  kv.hooks.failMarkers = true;
-  const res = await a.save('convaaaa1', 'x');
-  assert.equal(res.status, 503);
-  assert.equal(kv.vals.has('conv_' + a.user + '_convaaaa1'), false);
+  const f=frozenAccount([{id:'convaaaa1',deleted:true}]);
+  delete f.values.convdel_alice_convaaaa1;
+  f.live.delete('convdel_alice_convaaaa1');
+  assert.throws(f.run,/Snapshot/);
+  const res=await f.call('/api/conv','POST',{id:'convaaaa1',messages:[{role:'user',content:'x'}]});
+  assert.equal(res.status,503);
+  assert.equal([...f.live.keys()].some(k=>k.startsWith('convb_')),false);
 });
 
 test('a save arriving after delete is refused and does not resurrect the conversation', async () => {
@@ -128,13 +128,14 @@ test('a deleted conversation re-added by a stale writer is dropped by the next s
 });
 
 test('delete keeps the other conversations and a legacy conversation without metadata still lists', async () => {
-  const kv = makeKV(), a = api(kv);
-  kv.vals.set('conv_' + a.user + '_oldconv1', '[]');
-  kv.vals.set('convs_' + a.user, JSON.stringify([{id:'oldconv1', title:'旧', t:5}]));
-  await a.save('convaaaa1', 'new');
-  await a.save('convbbbb2', 'new2');
-  await a.del('convbbbb2');
-  assert.deepEqual(ids(await a.list()), ['convaaaa1', 'oldconv1']);
+  const f=frozenAccount([{id:'oldconv1'}]);
+  f.run();
+  for(const id of ['convaaaa1','convbbbb2']) {
+    const res=await f.call('/api/conv','POST',{id,messages:[{role:'user',content:'new'}]});
+    assert.equal(res.status,200);
+  }
+  assert.equal((await f.call('/api/conv?id=convbbbb2','DELETE')).status,200);
+  assert.deepEqual(ids((await (await f.call('/api/convs')).json()).convs),['convaaaa1','oldconv1']);
 });
 
 test('pruning uses the union: a conversation missing from the summary is kept, the oldest are removed', async () => {
@@ -155,17 +156,14 @@ test('pruning uses the union: a conversation missing from the summary is kept, t
   assert.ok(bodies.length >= 52, 'overflow bodies stay in KV');
 });
 
-test('union count beyond 50 with a summary under 51 is pruned by the periodic recovery', async () => {
-  const kv = makeKV(), a = api(kv);
-  const realNow = Date.now; let clock = realNow(); Date.now = () => ++clock;
-  try {
-    for (let i = 0; i < 53; i++) { const id = 'conv' + String(i).padStart(5, '0'); kv.vals.set('conv_' + a.user + '_' + id, '[]'); kv.meta.set('conv_' + a.user + '_' + id, {cv:1, title:'t' + i, t: 100 + i}); }
-    kv.vals.set('convs_' + a.user, JSON.stringify([{id:'conv00052', title:'t52', t:152}]));
-    const listed = await a.list();
-    assert.equal(listed.length, 50);
-    assert.equal(kv.vals.has('conv_' + a.user + '_conv00000'), true, 'legacy body is not physically deleted');
-    assert.equal(kv.vals.has('conv_' + a.user + '_conv00003'), true);
-  } finally { Date.now = realNow; }
+test('a short summary and 53 approved bodies produce the latest 50 without discarding any body', async () => {
+  const records=Array.from({length:53},(_,i)=>({id:'conv'+String(i).padStart(5,'0'),t:100+i}));
+  const f=frozenAccount(records,{summary:['conv00052']});
+  f.run();
+  const listed=(await (await f.call('/api/convs')).json()).convs;
+  assert.deepEqual(listed.map(c=>c.id),records.slice(-50).reverse().map(r=>r.id));
+  for(const r of records) assert.ok(f.live.has('conv_alice_'+r.id));
+  assert.equal(f.lists(),0);
 });
 
 test('marker read failure never lets pruning delete metadata-only conversations (list recovery and save)', async () => {

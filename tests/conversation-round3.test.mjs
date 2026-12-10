@@ -1,3 +1,9 @@
+import {DatabaseSync} from 'node:sqlite';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {reserveConversationScan} from '../_worker.js';
+import {tableDigest} from '../scripts/frozen-history.mjs';
+import {frozenAccount} from './frozen-account-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -7,6 +13,8 @@ const workerText = await fs.readFile(new URL('../_worker.js', import.meta.url), 
 const workerUrl = 'data:text/javascript;base64,' + Buffer.from(workerText).toString('base64');
 const worker = (await import(workerUrl)).default;
 const origin = 'https://cola.example';
+const reportDir = new URL('../../round3-report/', import.meta.url);
+await fs.mkdir(reportDir, {recursive:true});
 
 function makeKV() {
   const vals = new Map();
@@ -170,74 +178,51 @@ test('r3-5 same-name new account still works after old generation retired', asyn
   assert.equal((await a.get('convnew001')).status, 200);
 });
 
-test('r3-6 migration pauses on body read then account retires before import commit', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  await a.list();
-  const bodyKey = 'conv_alice_convold001';
-  kv.vals.set('convs_alice', JSON.stringify([{ id: 'convold001', title: 'old', t: 1 }]));
-  kv.vals.set(bodyKey, JSON.stringify(msg(1)));
-  db.sql.prepare(`UPDATE conv_migration SET status = 'pending', next_list_at = 0`).run();
-  let retired = false;
-  kv.hooks.beforeGet = async (k) => {
-    if (k === bodyKey && !retired) {
-      retired = true;
-      kv.hooks.beforeGet = null;
-      db.sql.prepare(`INSERT OR IGNORE INTO conv_retired_generation (user_name, generation, retired_at) VALUES ('alice', 'gen-alice', ?)`).run(Date.now());
-      db.sql.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES ('alice', '__retired__')
-        ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).run();
-    }
-  };
-  await a.list();
-  const row = db.sql.prepare(`SELECT * FROM conv_index WHERE conv_id = 'convold001' AND deleted = 0`).get();
-  assert.equal(row, undefined);
+test('r3-6 retirement after freeze review blocks import of the old body', async () => {
+  const f=frozenAccount([{id:'convold001'}]);
+  // A retirement committed after the review changes the approved D1 digest.
+  f.db.sql.exec("INSERT INTO conv_retired_generation VALUES('alice','legacy',1)");
+  assert.throws(f.run,/snapshot mismatch: conv_retired_generation/);
+  assert.equal(f.db.sql.prepare('SELECT count(*) n FROM conv_index').get().n,0);
+  assert.equal((await f.call('/api/convs')).status,401);
 });
 
-test('r3-7 migration claim ok, pause before INSERT SQL, then retire', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  await a.list();
-  const bodyKey = 'conv_alice_convold002';
-  kv.vals.set('convs_alice', JSON.stringify([{ id: 'convold002', title: 'old', t: 2 }]));
-  kv.vals.set(bodyKey, JSON.stringify(msg(2)));
-  db.sql.prepare(`UPDATE conv_migration SET status = 'pending', next_list_at = 0`).run();
-  let hit = false;
-  db.hooks.beforeRun = async (query) => {
-    if (!hit && String(query).includes('INSERT INTO conv_index') && String(query).includes('conv_legacy_claim')) {
-      hit = true;
-      db.hooks.beforeRun = null;
-      db.sql.prepare(`INSERT OR IGNORE INTO conv_retired_generation (user_name, generation, retired_at) VALUES ('alice', 'gen-alice', ?)`).run(Date.now());
-      db.sql.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES ('alice', '__retired__')
-        ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).run();
-    }
-  };
-  await a.list();
-  const row = db.sql.prepare(`SELECT * FROM conv_index WHERE conv_id = 'convold002' AND deleted = 0`).get();
-  assert.equal(row, undefined, 'import must not commit after retire');
-});
-
-test('r3-8 migration pagination stops after retirement', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  await a.list();
-  // seed many legacy keys so list scan runs
-  for (let i = 0; i < 3; i++) {
-    const id = 'convpg' + String(i).padStart(3, '0');
-    kv.vals.set('conv_alice_' + id, JSON.stringify(msg(i)));
-    kv.meta.set('conv_alice_' + id, { cv: 1, t: i + 1, title: id });
+test('r3-7 a second SQLite writer cannot retire the owner inside the index import transaction', async () => {
+  const dir=await fs.mkdtemp(join(tmpdir(),'cutover-race-'));
+  const path=join(dir,'d1.sqlite'), db=makeD1(path);
+  const other=new DatabaseSync(path);
+  try {
+    other.exec('PRAGMA busy_timeout=0');
+    const f=frozenAccount([{id:'convold002'}],{db});
+    let attempts=0;
+    db.sql.function('try_retire',()=>{
+      attempts++;
+      assert.throws(()=>other.exec("INSERT INTO conv_retired_generation VALUES('alice','legacy',1)"),/locked/);
+      return 0;
+    });
+    db.sql.exec('CREATE TEMP TRIGGER race BEFORE INSERT ON conv_index BEGIN SELECT try_retire(); END');
+    f.run();
+    assert.equal(attempts,1);
+    assert.equal((await f.call('/api/conv?id=convold002')).status,200);
+    other.exec("BEGIN IMMEDIATE; INSERT INTO conv_retired_generation VALUES('alice','legacy',1); UPDATE conv_index SET deleted=1 WHERE user_name='alice' AND generation='legacy'; COMMIT");
+    assert.equal((await f.call('/api/conv?id=convold002')).status,401);
+    assert.equal(db.sql.prepare('SELECT count(*) n FROM conv_index WHERE deleted=0').get().n,0);
+  } finally {
+    other.close();
+    db.sql.close();
+    await fs.rm(dir,{recursive:true,force:true});
   }
-  db.sql.prepare(`UPDATE conv_migration SET status = 'partial', cursor = NULL, next_list_at = 0`).run();
-  let lists = 0;
-  const origList = kv.list.bind(kv);
-  kv.list = async (opts) => {
-    lists++;
-    if (lists === 1) {
-      db.sql.prepare(`INSERT OR IGNORE INTO conv_retired_generation (user_name, generation, retired_at) VALUES ('alice', 'gen-alice', ?)`).run(Date.now());
-      db.sql.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES ('alice', '__retired__')
-        ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).run();
-    }
-    return origList(opts);
-  };
-  await a.list();
-  const live = db.sql.prepare(`SELECT COUNT(*) AS n FROM conv_index WHERE user_name='alice' AND generation='gen-alice' AND deleted=0 AND body_key LIKE 'conv_alice_convpg%'`).get();
-  assert.equal(live.n, 0);
+});
+
+test('r3-8 pending online requests never resume a retired migration cursor', async () => {
+  const f=frozenAccount(['convpg000','convpg001','convpg002'].map(id=>({id})));
+  f.db.sql.exec("UPDATE conv_migration SET status='partial',cursor='page2'");
+  assert.equal((await f.call('/api/convs')).status,503);
+  f.db.sql.exec("INSERT INTO conv_retired_generation VALUES('alice','legacy',1)");
+  assert.equal((await f.call('/api/convs')).status,401);
+  assert.equal(f.lists(),0);
+  assert.equal(f.db.sql.prepare('SELECT cursor FROM conv_migration').get().cursor,'page2');
+  assert.equal(f.db.sql.prepare('SELECT count(*) n FROM conv_index').get().n,0);
 });
 
 test('r3-9 save authorized then retire before commit SQL', async () => {
@@ -360,7 +345,6 @@ test('r3-14 D1 read/write costs for 50/100/500 index rows on list', async () => 
       (user_name, generation, conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key)
       VALUES ('alice', 'gen-alice', ?, 't', ?, 1, 0, 0, 0, NULL)`);
     for (let i = 0; i < n; i++) insert.run('convid' + String(i).padStart(4, '0'), now - i);
-    db.sql.prepare(`UPDATE conv_migration SET status='done'`).run();
     db.resetStats();
     kv.calls.list = 0; kv.calls.get = 0; kv.calls.put = 0; kv.calls.delete = 0;
     const res = await a.list();
@@ -371,7 +355,7 @@ test('r3-14 D1 read/write costs for 50/100/500 index rows on list', async () => 
     assert.equal(kv.calls.list, 0, 'migrated account list must not kv.list');
   }
   // stash for report
-  await fs.writeFile(new URL('../../round3-report/d1-list-costs.json', import.meta.url), JSON.stringify(results, null, 2));
+  await fs.writeFile(new URL('d1-list-costs.json', reportDir), JSON.stringify(results, null, 2));
 });
 
 test('r3-15 daily 600 migration budget exhausts and resets next UTC day', async () => {
@@ -383,19 +367,20 @@ test('r3-15 daily 600 migration budget exhausts and resets next UTC day', async 
   db.sql.prepare(`UPDATE conv_migration SET status='partial', next_list_at=0, cursor=NULL`).run();
   kv.vals.set('conv_alice_convbud001', JSON.stringify(msg(1)));
   kv.meta.set('conv_alice_convbud001', { cv: 1, t: 1, title: 'b' });
+  assert.equal(await reserveConversationScan(db,Date.now()),false);
   const listsBefore = kv.calls.list;
   await a.list();
   assert.equal(kv.calls.list, listsBefore, 'no list when budget exhausted');
   db.sql.prepare(`UPDATE conv_kv_budget SET day = '1999-01-01' WHERE scope='conv'`).run();
   db.sql.prepare(`UPDATE conv_migration SET next_list_at=0`).run();
+  assert.equal(await reserveConversationScan(db,Date.now()),true);
   await a.list();
-  assert.ok(kv.calls.list > listsBefore, 'new UTC day allows scan');
+  assert.equal(kv.calls.list,listsBefore,'opening a history list never consumes the renewed scan budget');
 });
 
 test('r3-16 migrated account ordinary get/save uses 0 kv.list', async () => {
   const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
   assert.equal((await a.save({ id: 'convaaaa1', baseVersion: 0, messages: msg(1) })).status, 200);
-  db.sql.prepare(`UPDATE conv_migration SET status='done'`).run();
   kv.calls.list = 0;
   assert.equal((await a.get('convaaaa1')).status, 200);
   assert.equal((await a.save({ id: 'convaaaa1', baseVersion: 1, messages: msg(2) })).status, 200);
@@ -411,39 +396,27 @@ test('r3-17 explain query plan for top-50 list uses index-friendly order', async
     SELECT conv_id FROM conv_index
     WHERE user_name = 'alice' AND generation = 'gen' AND deleted = 0 AND quarantined = 0
     ORDER BY updated_at DESC, version DESC, conv_id DESC LIMIT 50`).all();
-  await fs.writeFile(new URL('../../round3-report/list-query-plan.txt', import.meta.url), plan.map(r => Object.values(r).join(' | ')).join('\n'));
+  await fs.writeFile(new URL('list-query-plan.txt', reportDir), plan.map(r => Object.values(r).join(' | ')).join('\n'));
   assert.ok(plan.length > 0);
 });
 
 test('r3-18 auth retirement check adds limited D1 reads', async () => {
   const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
   await a.list();
-  db.sql.prepare(`UPDATE conv_migration SET status='done'`).run();
   db.resetStats();
   kv.calls.get = 0;
   await a.list();
   const stats = db.stats();
-  await fs.writeFile(new URL('../../round3-report/auth-d1-reads.json', import.meta.url), JSON.stringify({ list: stats, kvGets: kv.calls.get }, null, 2));
+  await fs.writeFile(new URL('auth-d1-reads.json', reportDir), JSON.stringify({ list: stats, kvGets: kv.calls.get }, null, 2));
   assert.ok(stats.reads >= 1, 'at least retirement/migration reads');
 });
 
 test('r3-19 g0 claim still imports history for a no-generation legacy account', async () => {
-  const kv = makeKV(), db = makeD1();
-  kv.vals.set('user_alice', JSON.stringify({ ph: 'x', sg: 'e0' }));
-  fixtureAccount(db,kv,'alice');
-  kv.vals.set('sess4_old', JSON.stringify({ u: 'alice', g:'legacy', sg: 'e0' }));
-  kv.vals.set('convs_alice', JSON.stringify([{ id: 'convoldaa1', title: 'old', t: 1 }]));
-  kv.vals.set('conv_alice_convoldaa1', JSON.stringify(msg(1)));
-  const env = { FEEDBACK_KV: kv, DB: db };
-  await worker.fetch(new Request(origin + '/api/convs', { headers: { authorization: 'Bearer old' } }), env);
-  db.sql.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES ('alice', 'g0')
-    ON CONFLICT(user_name) DO UPDATE SET generation = 'g0'`).run();
-  db.sql.prepare(`UPDATE conv_migration SET status = 'pending'`).run();
-  db.sql.prepare(`DELETE FROM conv_index`).run();
-  const res = await worker.fetch(new Request(origin + '/api/convs', { headers: { authorization: 'Bearer old' } }), env);
-  const body = await res.json();
-  assert.equal(res.status, 200);
-  assert.deepEqual((body.convs || []).map(c => c.id), ['convoldaa1']);
+  const f=frozenAccount([{id:'convoldaa1'}],{claim:'g0'});
+  f.run();
+  const res=await f.call('/api/convs');
+  assert.equal(res.status,200);
+  assert.deepEqual((await res.json()).convs.map(c=>c.id),['convoldaa1']);
 });
 
 test('r3-20 idempotent save after auth is rejected if generation retires before the reply', async () => {
@@ -463,19 +436,10 @@ test('r3-20 idempotent save after auth is rejected if generation retires before 
 });
 
 test('r3-21 migration does not claim legacy ownership after retirement marker exists', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  await a.list();
-  db.sql.prepare(`DELETE FROM conv_legacy_claim`).run();
-  db.sql.prepare(`UPDATE conv_migration SET status = 'pending'`).run();
-  let hit = false;
-  db.hooks.beforeRun = async (query) => {
-    if (!hit && String(query).includes('INSERT INTO conv_legacy_claim') && String(query).includes('DO NOTHING')) {
-      hit = true;
-      db.sql.prepare(`INSERT OR IGNORE INTO conv_retired_generation (user_name, generation, retired_at) VALUES ('alice', 'gen-alice', 1)`).run();
-    }
-  };
-  await a.list();
-  assert.equal(hit, true);
-  const claim = db.sql.prepare(`SELECT generation FROM conv_legacy_claim WHERE user_name = 'alice'`).get();
-  assert.equal(claim, undefined);
+  const f=frozenAccount([{id:'convold001'}]);
+  f.db.sql.exec("INSERT INTO conv_retired_generation VALUES('alice','g0',1)");
+  f.review.tables.conv_retired_generation=tableDigest(f.db.sql,'conv_retired_generation');
+  assert.throws(f.run,/retirement/);
+  assert.equal(f.db.sql.prepare("SELECT generation FROM conv_legacy_claim WHERE user_name='alice'").get(),undefined);
+  assert.equal((await f.call('/api/convs')).status,401);
 });

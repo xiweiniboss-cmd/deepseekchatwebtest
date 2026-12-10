@@ -1,3 +1,5 @@
+import {reserveConversationScan} from '../_worker.js';
+import {frozenAccount} from './frozen-account-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -95,6 +97,8 @@ test('4 new account cannot read old legacy body by old conversation id', async (
   db.sql.prepare(`DELETE FROM conv_index`).run();
   db.sql.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES ('alice', '__retired__') ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).run();
   db.sql.prepare(`UPDATE conv_migration SET status = 'pending'`).run();
+  db.sql.prepare("UPDATE account_generation SET legacy_key=0 WHERE user_name='alice' AND generation='gen-new'").run();
+  kv.vals.set('credential:alice:gen-new',kv.vals.get('user_alice'));
   const res = await a.get('convold001');
   assert.equal(res.status, 404);
   const json = await res.json();
@@ -136,21 +140,20 @@ test('7 account retirement blocks a save that has not committed', async () => {
 });
 
 test('8 legacy body missing during migration is quarantined and restored later', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  kv.vals.set('convs_alice', JSON.stringify([{ id: 'convold001', title: 'old', t: 1 }]));
-  await a.list();
-  const row = db.sql.prepare(`SELECT deleted, quarantined FROM conv_index WHERE conv_id = 'convold001'`).get();
-  assert.equal(row.deleted, 0);
-  assert.equal(row.quarantined, 1);
-  kv.vals.set('conv_alice_convold001', JSON.stringify([{ role: 'user', content: 'back', t: 1 }]));
-  db.sql.prepare(`UPDATE conv_migration SET status = 'partial', next_list_at = 0`).run();
-  await a.list();
-  const again = db.sql.prepare(`SELECT deleted, quarantined FROM conv_index WHERE conv_id = 'convold001'`).get();
-  assert.equal(again.deleted, 0);
-  assert.equal(again.quarantined, 0);
-  const got = await a.get('convold001');
-  assert.equal(got.status, 200);
-  assert.equal((await got.json()).messages[0].content, 'back');
+  const f=frozenAccount([{id:'convold001',content:'back'}]);
+  const key='conv_alice_convold001', original=f.values[key];
+  delete f.values[key];
+  assert.throws(f.run,/Snapshot/);
+  assert.equal((await f.call('/api/conv?id=convold001')).status,503);
+  assert.equal(f.db.sql.prepare('SELECT count(*) n FROM conv_index WHERE deleted=1').get().n,0);
+  f.values[key]=original;
+  f.run();
+  const row=f.db.sql.prepare("SELECT deleted,quarantined FROM conv_index WHERE conv_id='convold001'").get();
+  assert.equal(row.deleted,0);
+  assert.equal(row.quarantined,0);
+  const got=await f.call('/api/conv?id=convold001');
+  assert.equal(got.status,200);
+  assert.equal((await got.json()).messages[0].content,'back');
 });
 
 test('10 new conversation rejects nonzero baseVersion', async () => {
@@ -305,13 +308,15 @@ test('19 exhausted daily migration scan budget skips KV list and resets next day
   db.sql.prepare(`INSERT INTO conv_kv_budget (day, scope, used) VALUES (?, 'conv', 600)
     ON CONFLICT(day, scope) DO UPDATE SET used = 600`).run(day);
   db.sql.prepare(`UPDATE conv_migration SET status = 'partial', next_list_at = 0`).run();
+  assert.equal(await reserveConversationScan(db,Date.now()),false);
   const before = kv.calls.list;
   await a.list();
   assert.equal(kv.calls.list, before);
   db.sql.prepare(`UPDATE conv_kv_budget SET day = '1999-01-01' WHERE scope = 'conv'`).run();
   db.sql.prepare(`UPDATE conv_migration SET next_list_at = 0, status = 'partial'`).run();
+  assert.equal(await reserveConversationScan(db,Date.now()),true);
   await a.list();
-  assert.ok(kv.calls.list > before);
+  assert.equal(kv.calls.list,before,'opening a history list never consumes the renewed scan budget');
 });
 
 test('20 user and admin reads agree when body is missing or present', async () => {
@@ -385,24 +390,20 @@ test('old session cannot use chat after same-name re-registration', async () => 
   assert.equal(res.status, 401);
 });
 
-test('list scan does not clear quarantine when delete-marker reads fail', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  kv.vals.set('convs_alice', JSON.stringify([{ id: 'convold001', title: 'old', t: 1 }]));
-  kv.vals.set('conv_alice_convold001', JSON.stringify([{ role: 'user', content: 'deleted-old', t: 1 }]));
-  kv.hooks.beforeGet = async (k) => {
-    const keys = Array.isArray(k) ? k : [k];
-    if (keys.some(x => String(x).startsWith('convdel_'))) throw new Error('marker down');
-  };
-  assert.equal((await a.get('convold001')).status, 503);
-  db.sql.prepare(`UPDATE conv_migration SET next_list_at = 0`).run();
-  const listed = await (await a.list()).json();
-  assert.deepEqual(listed.convs, []);
-  const row = db.sql.prepare(`SELECT deleted, quarantined FROM conv_index WHERE conv_id = 'convold001'`).get();
-  assert.equal(row.quarantined, 1);
-  assert.equal(row.deleted, 0);
-  const got = await a.get('convold001');
-  assert.equal(got.status, 503);
-  assert.equal(JSON.stringify(await got.json()).includes('deleted-old'), false);
+test('missing frozen deletion evidence blocks recovery until the marker reconciles', async () => {
+  const f=frozenAccount([{id:'convold001',content:'deleted-old',deleted:true}]);
+  delete f.values.convdel_alice_convold001;
+  assert.throws(f.run,/Snapshot/);
+  assert.equal((await f.call('/api/convs')).status,503);
+  const got=await f.call('/api/conv?id=convold001');
+  assert.equal(got.status,503);
+  assert.equal(JSON.stringify(await got.json()).includes('deleted-old'),false);
+  assert.equal(f.db.sql.prepare('SELECT count(*) n FROM conv_index').get().n,0);
+  f.values.convdel_alice_convold001='1';
+  f.run();
+  f.live.delete('convdel_alice_convold001');
+  assert.deepEqual((await (await f.call('/api/convs')).json()).convs,[]);
+  assert.equal((await f.call('/api/conv?id=convold001')).status,409);
 });
 
 test('deleted account session cannot use chat or chat-load', async () => {

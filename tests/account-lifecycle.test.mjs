@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import worker from '../_worker.js';
+import {reviewFor} from './frozen-account-fixture.mjs';
+import worker, {CONVERSATION_TABLES} from '../_worker.js';
 import { siteAssets } from './site-assets.mjs';
 import { makeD1 } from './d1-shim.mjs';
 import { importInventory } from '../scripts/import-account-inventory.mjs';
@@ -42,8 +43,8 @@ function memoryKV() {
   };
 }
 const hash = (name,password) => createHash('sha256').update('ds:'+name+':'+password).digest('hex');
-function retirementSnapshot(db) {
-  db.exec('CREATE TABLE IF NOT EXISTS conv_retired_generation(user_name TEXT,generation TEXT,retired_at INTEGER,PRIMARY KEY(user_name,generation))');
+function conversationSnapshot(db) {
+  for (const query of CONVERSATION_TABLES) db.exec(query);
 }
 async function fixture() {
   const DB = makeD1(), kv = memoryKV(), env = {DB,FEEDBACK_KV:kv,ASSETS:siteAssets,FEEDBACK_ADMIN_KEY:'fixture'};
@@ -125,10 +126,13 @@ test('late device SQL is scoped to the originally verified generation',async()=>
 test('legacy inventory cleanup resumes after partial commit across replacement and stale user reads',async()=>{
   const f=await fixture(), b=barrier(), ph=hash('alice','123');
   const values={user_alice:JSON.stringify({ph}),tokens_alice:JSON.stringify({p:100,c:10}),
-    hist_alice:'[]',convs_alice:'[]',conv_alice_abcde:'[]',pend_alice_1:JSON.stringify({c6:7,t:1,g:'g0'})};
+    hist_alice:'[]',convs_alice:'[]',conv_alice_abcde:JSON.stringify([{role:'user',content:'fixture'}]),pend_alice_1:JSON.stringify({c6:7,t:1,g:'g0'})};
   f.DB.sql.exec('DELETE FROM account_inventory');
-  retirementSnapshot(f.DB.sql);
-  importInventory(f.DB.sql,{accounts:[{name:'alice',generation:'legacy',epoch:'',passHash:ph}],values});
+  conversationSnapshot(f.DB.sql);
+  const account={name:'alice',generation:'legacy',epoch:'',passHash:ph};
+  const history=[{name:'alice',generation:'legacy',id:'abcde',bodyKey:'conv_alice_abcde',t:1,
+    deleted:false,quarantined:false,version:0,sha256:createHash('sha256').update(values.conv_alice_abcde).digest('hex')}];
+  importInventory(f.DB.sql,{accounts:[account],values},reviewFor(f.DB.sql,account,values,history,{pendingCount:1,pendingMicros:7}));
   for(const [k,v] of Object.entries(values)) f.kv.data.set(k,v);
   const old=await (await f.auth('login','123')).json();
   assert.equal((await f.list(old.token)).status,200);
@@ -227,7 +231,7 @@ test('stream and precharge settle on the retired account after replacement',asyn
 test('unsealed inventory, D1 outages and ambiguous account writes fail closed',async()=>{
   const f=await fixture();
   f.DB.sql.exec('DELETE FROM account_inventory');
-  retirementSnapshot(f.DB.sql);
+  conversationSnapshot(f.DB.sql);
   assert.equal((await f.auth('register','123')).status,503);
   f.DB.sql.exec('INSERT INTO account_inventory(id) VALUES (1)');
   f.kv.hooks.afterPut=k=>{if(k.startsWith('credential:')) throw Error('write committed, reply lost');};
@@ -246,9 +250,10 @@ test('inventory reconciles the roster before sealing and rolls back uncertain bi
   const values={user_alice:JSON.stringify({ph:a.passHash,g:'g0'})};
   assert.throws(()=>importInventory(db,{accounts:[],values}),/Roster/);
   assert.throws(()=>importInventory(db,{accounts:[a],values}),/snapshot/);
-  retirementSnapshot(db);
-  assert.throws(()=>importInventory(db,{accounts:[a],values:{...values,pend_alice_1:'{}'}}),/reconciliation/);
-  importInventory(db,{accounts:[a],values});
+  conversationSnapshot(db);
+  const invalid={...values,pend_alice_1:'{}'};
+  assert.throws(()=>importInventory(db,{accounts:[a],values:invalid},reviewFor(db,a,invalid,[])),/reconciliation/);
+  importInventory(db,{accounts:[a],values},reviewFor(db,a,values,[]));
   assert.equal(db.prepare('SELECT count(*) n FROM account_inventory').get().n,1);
   db.close();
 });
@@ -265,17 +270,20 @@ test('registration retired before session storage never returns a usable token',
   assert.equal((await f.list(issued)).status,401);
 });
 
-test('in-flight legacy migration and body GC cannot touch a replacement using the same conversation id',async()=>{
+test('in-flight legacy index read and body GC cannot touch a replacement using the same conversation id',async()=>{
   const f=await fixture(), migrate=barrier(), gc=barrier(), ph=hash('alice','123');
   f.DB.sql.exec('DELETE FROM account_inventory');
-  retirementSnapshot(f.DB.sql);
+  conversationSnapshot(f.DB.sql);
   const id='abcde',values={user_alice:JSON.stringify({ph}),convs_alice:JSON.stringify([{id,title:'old',t:1}]),
     conv_alice_abcde:JSON.stringify([{role:'user',content:'legacy',t:1}])};
-  importInventory(f.DB.sql,{accounts:[{name:'alice',generation:'legacy',epoch:'',passHash:ph}],values});
+  const account={name:'alice',generation:'legacy',epoch:'',passHash:ph};
+  const history=[{name:'alice',generation:'legacy',id:'abcde',bodyKey:'conv_alice_abcde',t:1,
+    deleted:false,quarantined:false,version:0,sha256:createHash('sha256').update(values.conv_alice_abcde).digest('hex')}];
+  importInventory(f.DB.sql,{accounts:[account],values},reviewFor(f.DB.sql,account,values,history));
   for(const [k,v] of Object.entries(values)) f.kv.data.set(k,v);
   const old=await (await f.auth('login','123')).json();
   let paused=false;
-  f.kv.hooks.get=async k=>{if(!paused && k==='convs_alice'){ paused=true; await migrate.pause(); }};
+  f.DB.hooks.beforeRun=async query=>{if(!paused && query.includes('conv_id AS id')){ paused=true; await migrate.pause(); }};
   const oldList=f.list(old.token);
   await migrate.reached;
   await f.del('legacy');

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { siteAssets } from './site-assets.mjs';
-import { ACCOUNT_SCHEMA } from '../_worker.js';
+import { ACCOUNT_SCHEMA, CONVERSATION_TABLES } from '../_worker.js';
 const { Miniflare } = createRequire(import.meta.url)(process.env.MINIFLARE_MODULE || 'miniflare');
 const revision='5f8a59d24b0e7e9a580b7045fa97a7f2e6a7a117';
 const baseline=execFileSync('git',['show',revision+':_worker.js'],{encoding:'utf8'});
@@ -15,7 +15,7 @@ for (const [label,source] of [['before',baseline],['after',current]]) {
   try {
     const db=await mf.getD1Database('DB');
     if(label==='after') {
-      await db.batch(ACCOUNT_SCHEMA.map(s=>db.prepare(s)));
+      await db.batch([...ACCOUNT_SCHEMA,...CONVERSATION_TABLES].map(s=>db.prepare(s)));
       await db.prepare('INSERT INTO account_inventory(id) VALUES (1)').run();
     }
     const values=new Map();
@@ -31,7 +31,7 @@ for (const [label,source] of [['before',baseline],['after',current]]) {
     }
     const env={DB:{prepare:q=>wrap(db.prepare(q)),batch:async ss=>(await db.batch(ss.map(s=>s.stmt))).map(tally)},
       FEEDBACK_KV:{
-        async get(k){counts.get++;return Array.isArray(k)?new Map(k.map(n=>[n,values.get(n)??null])):values.get(k)??null;},
+        async get(k){counts.get+=Array.isArray(k)?k.length:1;return Array.isArray(k)?new Map(k.map(n=>[n,values.get(n)??null])):values.get(k)??null;},
         async put(k,v){counts.put++;values.set(k,v);},
         async delete(k){counts.delete++;values.delete(k);},
         async list({prefix}){counts.list++;return {keys:[...values.keys()].filter(k=>k.startsWith(prefix)).map(name=>({name})),list_complete:true};}
@@ -42,7 +42,12 @@ for (const [label,source] of [['before',baseline],['after',current]]) {
       const name=['alice','betty','carol','doris'][i],g='g-fixture',u={ph:'fixture',g,sg:'epoch'};
       values.set((label==='before'?'sess_':'sess4_')+'token',JSON.stringify({u:name,g,sg:u.sg}));
       values.set('user_'+name,JSON.stringify(u));
-      if (label==='after') await db.prepare("INSERT INTO account_generation(user_name,generation,epoch,pass_hash,state,legacy_key) VALUES(?,?,?,?,'active',1)").bind(name,g,u.sg,u.ph).run();
+      if (label==='after') {
+        await db.batch([
+          db.prepare("INSERT INTO account_generation(user_name,generation,epoch,pass_hash,state,legacy_key) VALUES(?,?,?,?,'active',1)").bind(name,g,u.sg,u.ph),
+          db.prepare("INSERT INTO conv_migration(user_name,generation,status,updated_at) VALUES(?,?,'verified',0)").bind(name,g)
+        ]);
+      }
       const call=(path,body)=>worker.fetch(new Request('https://local.test'+path,{method:body?'POST':'GET',
         headers:{authorization:'Bearer token','content-type':'application/json'},body:body&&JSON.stringify(body)}),env);
       reset(); await call('/api/convs');

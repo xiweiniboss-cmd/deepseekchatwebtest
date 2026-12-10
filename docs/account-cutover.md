@@ -8,11 +8,26 @@ D1 的 account_inventory 中 id=1 是切换标记。清单缺失时，注册、�
 
 1. 在获得生产操作批准后，为同一个冻结点保留 D1 快照和 KV 备份。冻结所有旧写入者，包括注册、设备更新、流式聊天及其 waitUntil、后台删除和对账、迁移及 GC。确认所有实例和请求已排空。旧 Worker 和新 Worker 不能同时向同一套绑定提供账号服务。
 2. 独立核对活跃用户名、凭据摘要、代际、epoch 和费用。KV 的单次 list 或一次读空无法证明备份完整。核对注册/删除记录、预留、退役表、计费和有效历史数量。先处理未决的旧注册预留、来源不明的预记账、同名冲突，以及已删费用和活跃账本重复入账的记录。无法判定归属的账号保持冻结。
-3. 在冻结快照的本地 SQLite **副本**上运行导入器。已有账号要求快照包含 conv_retired_generation。导入器还检查 g0 与 legacy 两个别名。空白新站点可用空名单初始化。输入 JSON 的 accounts 是独立核实的名册，每项含小写 name、generation、epoch、passHash。无 g 的旧记录使用 legacy，无 sg 时使用空字符串。values 是完整的相关旧 KV 键到原始字符串值的映射，包括 user_、tokens_、umodel_、convs_、hist_、conv_、convdel_、pend_、udel_ 和 cost_deleted。无需导入旧 session 值。
-4. 用 Node 24 在仓库根目录运行以下本地命令。快照、JSON 和导入后数据库含密码摘要和用户数据，应置于受限目录。导入器使用单个 SQLite 事务，在所有检查和初始化成功后写入切换标记。
+3. 保留只读原件。在含完整对话表的本地 D1 副本上导入。首次切换要求账号注册表、清理表、账单表和 staging 为空。对于上轮账号导入已封存的副本，导入器另用内存 SQLite 从核准清单重建预期注册表，逐表比对账号、账单、清理清单、staging 和已删费用摘要。完全一致时只升级对话索引和核验记录；出现新增账号、账单或其他差异时，事务回滚，须单独核对增量。inventory.json 包含 accounts 和 values。每项账号有 name、generation、epoch、passHash，values 保留冻结键值的原始文本，包括版本正文和删除标记。
+4. 从同一冻结点的独立名册、历史索引、删除日志及财务记录核准 approved-review.json。审核人另存审批文件摘要和冻结点，交接时核验摘要。不要使用待导入文件的单次枚举生成权威清单。审核文件各项如下。
+
+| 字段 | 核对内容 |
+| --- | --- |
+| accountsSha256 | 名册数组按 JSON.stringify 编码后的 SHA-256，保留数组和属性顺序 |
+| keys | 所有归档键及原始 UTF-8 值的 SHA-256，键集合与数量必须一致 |
+| owners | 每个将进入清理表的旧键对应的已核准代际。无 metadata 时从冻结登记、旧 D1 认领和独立记录确认 |
+| tables | conv_index、conv_migration、conv_legacy_claim、conv_retired_generation、conv_body_gc 的 count 和 sha256。tableDigest 按列顺序将每行 JSON 编码，排序后对整个字符串数组的 JSON 取摘要 |
+| history | 每个活跃代际的预期对话，含 name、generation、id、version、bodyKey、deleted、quarantined、t 和有效正文 sha256，以及可选 title、think、web。每条删除记录均需列入，已有 D1 指针、版本和时间需一致 |
+| retainedRetired | 已确认属于同名退役代际的旧历史键到退役代际的映射。同时核对 owners 和 D1 退役证据。这些键原样保留，不进入新账号清理表 |
+| superseded | 已确认无索引且未列入 GC 的旧版本键到现有权威版本键的映射。保留这些键 |
+| resolvedQuarantine | 人工完成核验后可将具体的 name/id 映射为 true。该行仍需通过指针、归属、删除和正文核验 |
+| billing | 每个活跃账号的 settled 编号数、v2 的 baseMicros、待导入 pendingCount 和 pendingMicros。更早的按 token 计量基数须逐账号核对原始计数和估价口径 |
+| deletedMicros、deletedCount | 独立核实的历史已删账号费用和数量 |
+
+在受限目录运行。成功输出清单摘要和统计。失败时保留错误报告和原始输入。
 
 ```sh
-node scripts/import-account-inventory.mjs inventory.json local-d1-copy.sqlite
+node scripts/import-account-inventory.mjs inventory.json local-d1-copy.sqlite approved-review.json > import-result.json 2> import-errors.log
 ```
 
 5. 对照冻结名册核对活跃用户数、每代 base_usage、未结预记账编号和金额、历史已删金额和人数。已由旧 st 或 pp 计入余额的同编号预记账跳过。新系统保留原始旧账作为基数。在退役时按当前价格一次性将旧基数冻结为整数微元。后续同代实际账单可替换估算。脚本遇到现存账号的退役证据或无主 tokens_/pend_ 时中止，需从独立财务记录消解歧义。脚本验证清单内容，快照来源和独立名册仍须由操作者核实。
@@ -20,6 +35,12 @@ node scripts/import-account-inventory.mjs inventory.json local-d1-copy.sqlite
 ## 灰度
 
 先使用隔离的绑定和复制数据演练，验证登录、同名重新注册、旧 token 拒绝、费用汇总、历史列表、失败清理恢复和 UI。生产切换须保持账号流量冻结，使用已经核对的 D1 导出，保留所有原业务表。仅迁移新增表时，空表先装载 account_generation、account_charge、account_cleanup_key，再装载其余新表；装载包含预计算汇总的行时，计费触发器应在数据装载后建立，防止重复累计。切换标记作为最后一步导入。核对 SQL、行数和金额后向少量用户开放新 Worker，再逐步扩大。同一绑定的其余用户保持维护状态，全部公开鉴权均经过新版。
+
+## 待核验历史与恢复
+
+旧版 conv_migration.done 可能来自一次陈旧读取。新版只接受离线事务写入的 verified。旧账号缺少此状态时，对话 API 返回 503 和 migration=pending。此时保持冻结，从原件重新检查错误报告中的键、代际、D1 指针和账目。无法确认的输入留在受限隔离目录。先补齐独立证据并复核清单，再用未启用的副本重跑。重复提交相同输入可验证封存摘要。副本接收新写入后，原导入流程会拒绝重复覆盖。
+
+生产切换需要单独批准。本地 SQLite 提交只涵盖副本。启用前保持旧写入者和 GC 冻结，按批准清单在受控环境复核 KV 正文与 D1 恢复结果，包括逐键摘要、删除状态、代际、已结算和待结算金额。最后开放切换标记及流量。
 
 ## 删除与恢复
 
@@ -35,6 +56,6 @@ node scripts/import-account-inventory.mjs inventory.json local-d1-copy.sqlite
 
 ## 额度与运行限制
 
-新服务复用原有 KV 与 D1。新账号没有旧历史迁移任务，旧账号继续使用全站每日 600 次迁移扫描预算。列表在读取时按顺序取 50 条，overflow 保留原列和默认值以兼容旧表结构，保存与迁移完成时不再重算该列。后台历史列表与用户列表复用同一查询。
+新服务复用原有 KV 与 D1。新账号没有旧历史迁移任务。离线核验完成的旧账号从 D1 读取索引。在线访问取消旧历史发现扫描，原全站每日 600 次预算及 UTC 跨日计数器保留。列表在读取时按顺序取 50 条，overflow 保留原列和默认值以兼容旧表结构，保存与迁移完成时不再重算该列。后台历史列表与用户列表复用同一查询。
 
 每笔聊天保留一条 D1 收据，包含估算或实际金额、模型、时段、缓存命中和 token 计数。收据、代际和墓碑会持续占用 D1 存储；当前没有按日期物理裁剪账目。后台读取的是按代际累计的金额。若上游未返回可计量用量，或流式最终结算写入失败，已登记的估算保留供对账。额度数字应按实际业务量结合本地基准推算。

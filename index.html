@@ -2034,7 +2034,9 @@ async function refreshConvList(){
   try{
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
-    if(token === authToken && seq === listRequest && j.ok) useConversationList(j.convs || []);
+    if(token !== authToken || seq !== listRequest) return;
+    if(j.migration === 'pending') $('histList').textContent = j.error;
+    else if(j.ok) useConversationList(j.convs || []);
   }catch(e){}
 }
 function openHist(){ refreshConvList(); var w=$('histWrap'); if(w) w.classList.add('show'); }
@@ -2123,7 +2125,7 @@ async function loadHistory(){
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
     if (token !== authToken || seq !== navigation || listSeq !== listRequest) return;
-    if(!j.ok){ if(r.status===401) showLogin(); return; }
+    if(!j.ok){ if(r.status===401) showLogin(); else if(j.migration==='pending') $('histList').textContent=j.error; return; }
     useConversationList(j.convs || []);
     if(convListCache.length) openConv(convListCache[0].id);
     else renderMessages();

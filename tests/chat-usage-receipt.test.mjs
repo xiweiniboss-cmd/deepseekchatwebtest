@@ -24,7 +24,7 @@ function session() {
     },
     DB: makeD1(),
   };
-  seedAccount(env.DB.sql,'demo',{g:'test-generation'});
+  seedAccount(env.DB.sql,'demo',{g:'test-generation'},{verified:true});
   const pending = [];
   const ctx = { waitUntil: promise => pending.push(promise) };
   function request(path, method, body) {

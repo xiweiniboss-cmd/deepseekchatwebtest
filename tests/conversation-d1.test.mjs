@@ -1,3 +1,4 @@
+import {frozenAccount} from './frozen-account-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -131,10 +132,13 @@ test('superseded body is reclaimed only after 24h and only if unreferenced', asy
 });
 
 test('re-registered same username does not inherit retired legacy conversations', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  kv.vals.set('convs_alice', JSON.stringify([{ id: 'convold001', title: 'old', t: 1 }]));
-  kv.vals.set('conv_alice_convold001', JSON.stringify([{ role: 'user', content: 'old', t: 1 }]));
-  assert.deepEqual((await (await a.list()).json()).convs.map(c => c.id), ['convold001']);
+  const f=frozenAccount([{id:'convold001'}]), db=f.db, kv=makeKV();
+  f.run();
+  for(const [k,v] of f.live) kv.vals.set(k,v);
+  kv.vals.set('sess4_tok',kv.vals.get('sess4_test'));
+  const a={list:()=>worker.fetch(new Request(origin+'/api/convs',{headers:{authorization:'Bearer tok'}}),
+    {DB:db,FEEDBACK_KV:kv})};
+  assert.deepEqual((await (await a.list()).json()).convs.map(c=>c.id),['convold001']);
   db.sql.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES ('alice', '__retired__')
     ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).run();
   kv.vals.set('user_alice', JSON.stringify({ g: 'gen-new' }));
@@ -162,90 +166,82 @@ test('conversation prefix scans share one daily KV list budget of 600', async ()
 });
 
 test('summary entry with no legacy body and expired delete marker is not revived', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  kv.vals.set('convs_alice', JSON.stringify([{ id: 'convdead01', title: 'dead', t: 1 }]));
-  const listed = await (await a.list()).json();
-  assert.deepEqual(listed.convs.map(c => c.id), []);
-  const save = await a.save({ id: 'convdead01', baseVersion: 0, saveId: 'n1', messages: [{ role: 'user', content: 'revived', t: 3 }] });
-  // 一次读到 null 不能写成永久墓碑，先隔离并让客户端重试。
-  assert.equal(save.status, 503);
-  assert.equal((await save.json()).deleted, undefined);
+  const f=frozenAccount([{id:'convdead01'}]);
+  delete f.values.conv_alice_convdead01;
+  f.live.delete('conv_alice_convdead01');
+  assert.throws(f.run,/Snapshot/);
+  const listed=await f.call('/api/convs');
+  assert.equal(listed.status,503);
+  assert.equal((await listed.json()).migration,'pending');
+  const save=await f.call('/api/conv','POST',{id:'convdead01',baseVersion:0,messages:[{role:'user',content:'revived'}]});
+  assert.equal(save.status,503);
+  assert.equal((await save.json()).deleted,undefined);
+  assert.equal(f.db.sql.prepare('SELECT count(*) n FROM conv_index').get().n,0);
 });
 
 test('a failed legacy-body read does not import or revive a summary entry', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  kv.vals.set('convs_alice', JSON.stringify([{ id: 'convdead01', title: 'dead', t: 1 }]));
-  const originalGet = kv.get.bind(kv);
-  kv.get = async (k) => {
-    if (k === 'conv_alice_convdead01') throw new Error('body read down');
-    return originalGet(k);
-  };
-  const listed = await (await a.list()).json();
-  assert.deepEqual(listed.convs.map(c => c.id), []);
-  const rows = db.sql.prepare('SELECT conv_id FROM conv_index').all();
-  assert.equal(rows.length, 0);
-  const save = await a.save({ id: 'convdead01', baseVersion: 0, saveId: 'n1', messages: [{ role: 'user', content: 'revived', t: 3 }] });
-  assert.equal(save.status, 503);
+  const f=frozenAccount([{id:'convdead01'}]);
+  delete f.values.conv_alice_convdead01;
+  f.live.delete('conv_alice_convdead01');
+  assert.throws(f.run,/Snapshot/);
+  const listed=await f.call('/api/convs');
+  assert.equal(listed.status,503);
+  assert.equal((await listed.json()).migration,'pending');
+  const save=await f.call('/api/conv','POST',{id:'convdead01',baseVersion:0,messages:[{role:'user',content:'revived'}]});
+  assert.equal(save.status,503);
+  assert.equal((await save.json()).deleted,undefined);
+  assert.equal(f.db.sql.prepare('SELECT count(*) n FROM conv_index').get().n,0);
+  f.kv.get=async k=>{if(k==='conv_alice_convdead01') throw Error('body down'); return f.live.get(k)??null;};
+  assert.equal((await f.call('/api/conv?id=convdead01')).status,503);
 });
 
 test('a failed summary-body read leaves migration retryable so the conversation can be imported later', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  kv.vals.set('convs_alice', JSON.stringify([{ id: 'convlive01', title: 'live', t: 1 }]));
-  const originalGet = kv.get.bind(kv);
-  let failBody = true;
-  kv.get = async (k) => {
-    if (k === 'conv_alice_convlive01') {
-      if (failBody) throw new Error('body read down');
-      return '[]';
-    }
-    return originalGet(k);
-  };
-  const first = await (await a.list()).json();
-  assert.deepEqual(first.convs.map(c => c.id), []);
-  const mig = db.sql.prepare("SELECT status FROM conv_migration WHERE user_name = 'alice'").all();
-  assert.equal(mig[0].status, 'partial');
-  failBody = false;
-  const second = await (await a.list()).json();
-  assert.deepEqual(second.convs.map(c => c.id), ['convlive01']);
+  const f=frozenAccount([{id:'convlive01'}]);
+  const key='conv_alice_convlive01', original=f.values[key];
+  delete f.values[key];
+  f.live.delete(key);
+  assert.throws(f.run,/Snapshot/);
+  const first=await f.call('/api/convs');
+  assert.equal(first.status,503);
+  assert.equal((await first.json()).migration,'pending');
+  f.values[key]=original;
+  f.live.set(key,original);
+  f.run();
+  const second=await (await f.call('/api/convs')).json();
+  assert.deepEqual(second.convs.map(c=>c.id),['convlive01']);
+  assert.equal((await f.call('/api/conv?id=convlive01')).status,200);
 });
 
 test('a failed summary-list read leaves migration retryable for summary-only conversations', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  const originalGet = kv.get.bind(kv);
-  let failSummary = true;
-  kv.get = async (k) => {
-    if (k === 'convs_alice') {
-      if (failSummary) throw new Error('summary read down');
-      return JSON.stringify([{ id: 'convsumonly', title: 'only summary', t: 1 }]);
-    }
-    if (k === 'conv_alice_convsumonly') return '[]';
-    return originalGet(k);
-  };
-  const first = await (await a.list()).json();
-  assert.deepEqual(first.convs.map(c => c.id), []);
-  const mig = db.sql.prepare("SELECT status FROM conv_migration WHERE user_name = 'alice'").all();
-  assert.equal(mig[0].status, 'partial');
-  failSummary = false;
-  const second = await (await a.list()).json();
-  assert.deepEqual(second.convs.map(c => c.id), ['convsumonly']);
+  const f=frozenAccount([{id:'convsumonly'}]);
+  const key='convs_alice', original=f.values[key];
+  delete f.values[key];
+  f.live.delete(key);
+  assert.throws(f.run,/Snapshot/);
+  const first=await f.call('/api/convs');
+  assert.equal(first.status,503);
+  assert.equal((await first.json()).migration,'pending');
+  f.values[key]=original;
+  f.live.set(key,original);
+  f.run();
+  const second=await (await f.call('/api/convs')).json();
+  assert.deepEqual(second.convs.map(c=>c.id),['convsumonly']);
+  assert.equal((await f.call('/api/conv?id=convsumonly')).status,200);
 });
 
 test('a failed legacy hist read leaves migration retryable', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  const originalGet = kv.get.bind(kv);
-  let failHist = true;
-  kv.get = async (k) => {
-    if (k === 'hist_alice') {
-      if (failHist) throw new Error('hist read down');
-      return JSON.stringify([{ role: 'user', content: 'old', t: 1 }]);
-    }
-    return originalGet(k);
-  };
-  const first = await (await a.list()).json();
-  assert.deepEqual(first.convs.map(c => c.id), []);
-  const mig = db.sql.prepare("SELECT status FROM conv_migration WHERE user_name = 'alice'").all();
-  assert.equal(mig[0].status, 'partial');
-  failHist = false;
-  const second = await (await a.list()).json();
-  assert.deepEqual(second.convs.map(c => c.id), ['legacyhist']);
+  const f=frozenAccount([{id:'legacyhist'}]);
+  const key='hist_alice', original=f.values[key];
+  delete f.values[key];
+  f.live.delete(key);
+  assert.throws(f.run,/Snapshot/);
+  const first=await f.call('/api/convs');
+  assert.equal(first.status,503);
+  assert.equal((await first.json()).migration,'pending');
+  f.values[key]=original;
+  f.live.set(key,original);
+  f.run();
+  const second=await (await f.call('/api/convs')).json();
+  assert.deepEqual(second.convs.map(c=>c.id),['legacyhist']);
+  assert.equal((await f.call('/api/conv?id=legacyhist')).status,200);
 });
