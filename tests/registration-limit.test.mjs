@@ -57,7 +57,7 @@ function registrationFixture(t, initialCount = 99) {
     return post('/api/auth', { action, username, password: '123' });
   }
   async function panelCount() {
-    values.set('sess_panel', 'reader');
+    values.set('sess_panel', 'old0');
     const response = await post('/api/chat-load', {}, { Authorization: 'Bearer panel' });
     assert.equal(response.status, 200);
     return (await response.json()).registered;

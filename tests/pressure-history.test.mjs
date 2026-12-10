@@ -32,7 +32,7 @@ function fixture(t, start = '2026-12-08T15:59:00Z') {
       },
     },
     FEEDBACK_KV: {
-      get: async key => key === 'sess_example' ? 'demo' : null,
+      get: async key => key === 'sess_example' ? 'demo' : key === 'user_demo' ? JSON.stringify({ g: 'gen-demo' }) : null,
       list: async () => ({ keys: [], list_complete: true }),
     },
   };

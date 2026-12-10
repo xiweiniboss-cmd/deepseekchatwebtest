@@ -276,8 +276,37 @@ async function getUserByToken(request, env) {
   const m = auth.match(/^Bearer\s+(\S+)$/);
   const token = m ? m[1] : new URL(request.url).searchParams.get('token');
   if (!token || !env.FEEDBACK_KV) return null;
-  const username = await env.FEEDBACK_KV.get('sess_' + token);
-  return username || null;
+  const raw = await env.FEEDBACK_KV.get('sess_' + token);
+  const sess = parseSessionRecord(raw);
+  if (!sess) return null;
+  // 账号记录不在，说明账号已删。残留 session 不能再当这个用户用。
+  try {
+    const userRaw = await env.FEEDBACK_KV.get('user_' + sess.username);
+    if (!userRaw) return null;
+    let user = null;
+    try { user = JSON.parse(userRaw); } catch (e) { user = null; }
+    const generation = user && typeof user.g === 'string' && user.g ? user.g : 'legacy';
+    const epoch = user && typeof user.sg === 'string' ? user.sg : '';
+    if (sess.generation && sess.generation !== generation) return null;
+    if (epoch && sess.epoch !== epoch) return null;
+  } catch (e) {
+    return null;
+  }
+  return sess.username;
+}
+
+function parseSessionRecord(raw) {
+  if (!raw) return null;
+  if (raw.charAt(0) === '{') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.u === 'string' && parsed.u) {
+        return { username: parsed.u, generation: typeof parsed.g === 'string' ? parsed.g : null, epoch: typeof parsed.sg === 'string' ? parsed.sg : '' };
+      }
+    } catch (e) { return null; }
+    return null;
+  }
+  return { username: raw, generation: null, epoch: '' };
 }
 const REGISTER_LIMIT = 100;
 const REGISTRATION_HOLD_MS = 10 * 60000;
@@ -388,7 +417,23 @@ async function handleAuth(request, env) {
     if (denied) return denied;
     const regIp = request.headers.get('cf-connecting-ip') || '';
     try {
-      await kv.put(ukey, JSON.stringify({ ph: passHash, t: Date.now(), ip: regIp, g: generation }));
+      const sessionEpoch = newGen();
+      if (env.DB) {
+        try {
+          await ensureConvDb(env.DB);
+          const retired = await env.DB.prepare(`SELECT 1 AS ok FROM conv_retired_generation WHERE user_name = ? LIMIT 1`).bind(username.toLowerCase()).run();
+          const claimRes = await env.DB.prepare(`SELECT generation FROM conv_legacy_claim WHERE user_name = ?`).bind(username.toLowerCase()).run();
+          const claim = ((claimRes && claimRes.results) || [])[0];
+          const hadRetired = ((retired && retired.results) || []).length > 0;
+          if (hadRetired || (claim && claim.generation !== generation)) {
+            await env.DB.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES (?, '__retired__')
+              ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).bind(username.toLowerCase()).run();
+          }
+        } catch (e) {
+          return json({ ok: false, error: '旧对话隔离没有确认，没有创建账号，请稍后重试' }, 503);
+        }
+      }
+      await kv.put(ukey, JSON.stringify({ ph: passHash, t: Date.now(), ip: regIp, g: generation, sg: sessionEpoch }));
     } catch {
       // KV 的失败回执不能证明写入未提交；允许原凭据重试，避免换密码覆盖账号。
       try {
@@ -407,7 +452,17 @@ async function handleAuth(request, env) {
     } catch { return json({ ok: false, error: '账户异常' }, 500); }
   }
   const token = randToken();
-  await kv.put('sess_' + token, username.toLowerCase(), { expirationTtl: 30*24*3600 });
+  let sessionGeneration = 'legacy';
+  let sessionEpoch = '';
+  try {
+    const uraw = await kv.get('user_' + username.toLowerCase());
+    if (uraw) {
+      const u = JSON.parse(uraw);
+      if (u && typeof u.g === 'string' && u.g) sessionGeneration = u.g;
+      if (u && typeof u.sg === 'string' && u.sg) sessionEpoch = u.sg;
+    }
+  } catch (e) {}
+  await kv.put('sess_' + token, JSON.stringify({ u: username.toLowerCase(), g: sessionGeneration, sg: sessionEpoch }), { expirationTtl: 30*24*3600 });
   const devId = getDeviceId(request);
   if (devId) {
     try {
@@ -569,14 +624,26 @@ const convDbPending = new WeakMap();
 async function ensureConvDb(db) {
   if (convDbReady.has(db)) return;
   if (convDbPending.has(db)) return convDbPending.get(db);
-  const pending = ensureConvDbNow(db).finally(() => convDbPending.delete(db));
+  const pending = (async () => {
+    let last;
+    for (let i = 0; i < 4; i++) {
+      try {
+        await ensureConvDbNow(db);
+        return;
+      } catch (e) {
+        last = e;
+        if (!/transaction/i.test(String(e && e.message || e))) throw e;
+      }
+    }
+    throw last;
+  })().finally(() => convDbPending.delete(db));
   convDbPending.set(db, pending);
   return pending;
 }
 
 async function ensureConvDbNow(db) {
   if (convDbReady.has(db)) return;
-  await db.batch([
+  const schemaStatements = [
     db.prepare(`CREATE TABLE IF NOT EXISTS conv_index (
       user_name TEXT NOT NULL,
       generation TEXT NOT NULL,
@@ -591,6 +658,7 @@ async function ensureConvDbNow(db) {
       think TEXT NOT NULL DEFAULT '',
       web INTEGER NOT NULL DEFAULT 0,
       last_save_id TEXT,
+      last_save_hash TEXT,
       PRIMARY KEY (user_name, generation, conv_id)
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS conv_migration (
@@ -618,8 +686,22 @@ async function ensureConvDbNow(db) {
       created_at INTEGER NOT NULL,
       reason TEXT NOT NULL
     )`),
-  ]);
+    db.prepare(`CREATE TABLE IF NOT EXISTS conv_retired_generation (
+      user_name TEXT NOT NULL,
+      generation TEXT NOT NULL,
+      retired_at INTEGER NOT NULL,
+      PRIMARY KEY (user_name, generation)
+    )`),
+  ];
+  for (const statement of schemaStatements) await statement.run();
   try { await db.prepare(`ALTER TABLE conv_migration ADD COLUMN next_list_at INTEGER NOT NULL DEFAULT 0`).run(); } catch (e) {}
+  try { await db.prepare(`ALTER TABLE conv_index ADD COLUMN last_save_hash TEXT`).run(); } catch (e) {}
+  const indexStatements = [
+    db.prepare(`CREATE INDEX IF NOT EXISTS conv_index_list ON conv_index (user_name, generation, deleted, quarantined, overflow, updated_at DESC)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS conv_index_body ON conv_index (body_key)`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS conv_body_gc_age ON conv_body_gc (created_at)`),
+  ];
+  for (const statement of indexStatements) await statement.run();
   convDbReady.add(db);
 }
 
@@ -663,20 +745,29 @@ async function sweepConvBodyGc(env) {
   if (!env.DB || !env.FEEDBACK_KV) return 0;
   let rows = [];
   try {
-    const res = await env.DB.prepare(`SELECT body_key FROM conv_body_gc WHERE created_at <= ? AND body_key LIKE 'convb_%' ORDER BY created_at ASC LIMIT 1`)
+    const res = await env.DB.prepare(`SELECT body_key FROM conv_body_gc WHERE created_at <= ? AND reason NOT IN ('purged') AND (body_key GLOB 'convb_*' OR body_key GLOB 'conv_*' OR body_key GLOB 'hist_*') AND body_key NOT GLOB 'convdel_*' ORDER BY created_at ASC LIMIT 1`)
       .bind(Date.now() - CONV_GC_GRACE_MS).all();
     rows = (res && res.results) || [];
   } catch (e) { return 0; }
   if (!rows.length) return 0;
   const key = rows[0].body_key;
   try {
-    const ref = await env.DB.prepare(`SELECT 1 AS ok FROM conv_index WHERE body_key = ? LIMIT 1`).bind(key).all();
-    if (((ref && ref.results) || []).length) {
+    const live = async function () {
+      const ref = await env.DB.prepare(`SELECT 1 AS ok FROM conv_index WHERE body_key = ? AND deleted = 0 LIMIT 1`).bind(key).all();
+      return ((ref && ref.results) || []).length > 0;
+    };
+    if (await live()) {
+      await env.DB.prepare(`DELETE FROM conv_body_gc WHERE body_key = ?`).bind(key).run();
+      return 0;
+    }
+    // 先把回收行标成 purging，迁移就不能再把这条正文挂回索引。删掉 KV 后留下 purged，避免之后再挂回去。
+    await env.DB.prepare(`UPDATE conv_body_gc SET reason = 'purging' WHERE body_key = ?`).bind(key).run();
+    if (await live()) {
       await env.DB.prepare(`DELETE FROM conv_body_gc WHERE body_key = ?`).bind(key).run();
       return 0;
     }
     await env.FEEDBACK_KV.delete(key);
-    await env.DB.prepare(`DELETE FROM conv_body_gc WHERE body_key = ?`).bind(key).run();
+    await env.DB.prepare(`UPDATE conv_body_gc SET reason = 'purged' WHERE body_key = ?`).bind(key).run();
     return 1;
   } catch (e) {
     return 0;
@@ -684,20 +775,26 @@ async function sweepConvBodyGc(env) {
 }
 
 async function readIndexRow(db, username, generation, id) {
-  const res = await db.prepare(`SELECT conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key, think, web, last_save_id
+  const res = await db.prepare(`SELECT conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key, think, web, last_save_id, last_save_hash
     FROM conv_index WHERE user_name = ? AND generation = ? AND conv_id = ?`).bind(username, generation, id).all();
   const rows = (res && res.results) || [];
   return rows[0] || null;
 }
 
 async function applyConvRetention(db, username, generation) {
-  await db.prepare(`UPDATE conv_index SET overflow = CASE WHEN conv_id IN (
-      SELECT conv_id FROM conv_index
+  // 最新 50 条是列表展示限制，不是存储删除。这里只改 overflow 标记，且只更新状态真的变了的行。
+  const keep = `SELECT conv_id FROM conv_index
       WHERE user_name = ? AND generation = ? AND deleted = 0 AND quarantined = 0
       ORDER BY updated_at DESC, version DESC, conv_id DESC
-      LIMIT ${CONV_KEEP}
-    ) THEN 0 ELSE 1 END
-    WHERE user_name = ? AND generation = ? AND deleted = 0`).bind(username, generation, username, generation).run();
+      LIMIT ${CONV_KEEP}`;
+  await db.batch([
+    db.prepare(`UPDATE conv_index SET overflow = 0
+      WHERE user_name = ? AND generation = ? AND deleted = 0 AND overflow = 1
+        AND conv_id IN (${keep})`).bind(username, generation, username, generation),
+    db.prepare(`UPDATE conv_index SET overflow = 1
+      WHERE user_name = ? AND generation = ? AND deleted = 0 AND overflow = 0
+        AND conv_id NOT IN (${keep})`).bind(username, generation, username, generation),
+  ]);
 }
 
 async function listIndexedConvs(db, username, generation) {
@@ -716,7 +813,10 @@ async function importLegacyConversation(db, username, generation, entry, bodyKey
   const quarantined = flags && flags.quarantined ? 1 : 0;
   await db.prepare(`INSERT INTO conv_index
     (user_name, generation, conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key, think, web)
-    VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?)
+    SELECT ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?
+    WHERE NOT EXISTS (
+      SELECT 1 FROM conv_body_gc WHERE body_key = ? AND reason IN ('purging', 'purged')
+    )
     ON CONFLICT(user_name, generation, conv_id) DO UPDATE SET
       deleted = CASE WHEN conv_index.deleted = 1 OR excluded.deleted = 1 THEN 1 ELSE 0 END,
       quarantined = CASE
@@ -725,7 +825,7 @@ async function importLegacyConversation(db, username, generation, entry, bodyKey
         ELSE conv_index.quarantined
       END
     WHERE conv_index.version = 0`)
-    .bind(username, generation, entry.id, entry.title || '新对话', entry.t || 0, deleted, quarantined, bodyKey, entry.think || '', entry.web ? 1 : 0)
+    .bind(username, generation, entry.id, entry.title || '新对话', entry.t || 0, deleted, quarantined, bodyKey, entry.think || '', entry.web ? 1 : 0, bodyKey)
     .run();
 }
 
@@ -753,6 +853,14 @@ async function migrateUserConversations(env, username, generation, options) {
     return { status: 'done', skippedLegacy: true };
   }
   await db.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES (?, ?) ON CONFLICT(user_name) DO NOTHING`).bind(username, generation).run();
+  const claimAgain = await db.prepare(`SELECT generation FROM conv_legacy_claim WHERE user_name = ?`).bind(username).run();
+  const owner = ((claimAgain && claimAgain.results) || [])[0];
+  if (!owner || owner.generation !== generation) {
+    await db.prepare(`INSERT INTO conv_migration (user_name, generation, status, cursor, updated_at) VALUES (?, ?, 'done', NULL, ?)
+      ON CONFLICT(user_name, generation) DO UPDATE SET status = 'done', updated_at = excluded.updated_at`)
+      .bind(username, generation, Date.now()).run();
+    return { status: 'done', skippedLegacy: true };
+  }
   let summaryMarkers = null;
   try { summaryMarkers = await readKeysStrict(kv, summary.map(function (c) { return convDelKey(username, c.id); })); } catch (e) { summaryMarkers = null; }
   for (const c of summary) {
@@ -778,7 +886,13 @@ async function migrateUserConversations(env, username, generation, options) {
       legacyUnread = true;
       continue;
     }
-    await importLegacyConversation(db, username, generation, c, 'conv_' + username + '_' + c.id, rawBody == null ? { deleted: true } : {});
+    if (rawBody == null) {
+      // 一次 KV get 返回 null 可能只是暂时不可见，不能写成永久墓碑。先隔离，并且这次不把迁移标成 done。
+      legacyUnread = true;
+      await importLegacyConversation(db, username, generation, c, 'conv_' + username + '_' + c.id, { quarantined: true });
+      continue;
+    }
+    await importLegacyConversation(db, username, generation, c, 'conv_' + username + '_' + c.id, {});
   }
   try {
     const old = await kv.get('hist_' + username);
@@ -833,7 +947,7 @@ async function migrateUserConversations(env, username, generation, options) {
       const hasMeta = !!(md && md.cv === 1);
       let flags = {};
       if (marked === true) flags = { deleted: true };
-      else if (marked === null) flags = { quarantined: !inSummary };
+      else if (marked === null) flags = { quarantined: true };
       else if (!inSummary && !hasMeta) flags = { quarantined: true };
       await importLegacyConversation(db, username, generation, meta, k.name, flags);
     }
@@ -855,11 +969,30 @@ async function migrateUserConversations(env, username, generation, options) {
 }
 
 async function convIdentity(request, env) {
-  const username = await getUserByToken(request, env);
-  if (!username) return { error: json({ ok: false, error: '未登录' }, 401) };
+  const auth = request.headers.get('Authorization') || '';
+  const m = auth.match(/^Bearer\s+(\S+)$/);
+  const token = m ? m[1] : new URL(request.url).searchParams.get('token');
+  if (!token || !env.FEEDBACK_KV) return { error: json({ ok: false, error: '未登录' }, 401) };
+  let sessRaw;
+  try { sessRaw = await env.FEEDBACK_KV.get('sess_' + token); } catch (e) {
+    return { error: json({ ok: false, error: '对话索引暂时不可用，请重试' }, 503) };
+  }
+  const sess = parseSessionRecord(sessRaw);
+  if (!sess) return { error: json({ ok: false, error: '未登录' }, 401) };
+  const username = sess.username;
   if (!env.DB) return { error: json({ ok: false, error: '对话索引暂时不可用，请重试' }, 503) };
-  const gen = await resolveConvGeneration(env.FEEDBACK_KV, username);
-  if (!gen.ok) return { error: json({ ok: false, error: gen.missing ? '未登录' : '对话索引暂时不可用，请重试' }, gen.missing ? 401 : 503) };
+  let userRaw;
+  try { userRaw = await env.FEEDBACK_KV.get('user_' + username); } catch (e) {
+    return { error: json({ ok: false, error: '对话索引暂时不可用，请重试' }, 503) };
+  }
+  if (!userRaw) return { error: json({ ok: false, error: '未登录' }, 401) };
+  let user = null;
+  try { user = JSON.parse(userRaw); } catch (e) { user = null; }
+  const generation = user && typeof user.g === 'string' && user.g ? user.g : 'legacy';
+  const epoch = user && typeof user.sg === 'string' ? user.sg : '';
+  if (sess.generation && sess.generation !== generation) return { error: json({ ok: false, error: '未登录' }, 401) };
+  if (epoch && sess.epoch !== epoch) return { error: json({ ok: false, error: '未登录' }, 401) };
+  const gen = { ok: true, generation };
   try { await ensureConvDb(env.DB); } catch (e) {
     return { error: json({ ok: false, error: '对话索引暂时不可用，请重试' }, 503) };
   }
@@ -888,15 +1021,22 @@ async function handleConvGet(request, env){
     return json({ ok: false, error: '读取历史失败，请重试' }, 503);
   }
   if (row && row.deleted) return json({ ok: false, deleted: true, error: '这个对话已被删除' }, 409);
-  const bodyKey = row && row.body_key ? row.body_key : ('conv_' + who.username + '_' + id);
-  let messages = [];
+  if (row && row.quarantined) return json({ ok: false, error: '这个对话暂时无法确认，请稍后重试' }, 503);
+  // 没有本代际的 D1 索引时，不回退读取旧 KV 正文，避免同名新账号读到旧账号内容。
+  if (!row || !row.body_key) return json({ ok: false, error: '对话不存在' }, 404);
+  let raw;
   try {
-    const raw = await env.FEEDBACK_KV.get(bodyKey);
-    if (raw) messages = JSON.parse(raw);
+    raw = await env.FEEDBACK_KV.get(row.body_key);
   } catch (e) {
     return json({ ok: false, error: '读取历史失败，请重试' }, 503);
   }
-  return json({ ok: true, messages: Array.isArray(messages) ? messages : [], version: row ? row.version : 0 });
+  if (raw == null) return json({ ok: false, error: '对话正文暂时读不到，请重试' }, 503);
+  let messages;
+  try { messages = JSON.parse(raw); } catch (e) {
+    return json({ ok: false, error: '对话正文暂时读不到，请重试' }, 503);
+  }
+  if (!Array.isArray(messages)) return json({ ok: false, error: '对话正文暂时读不到，请重试' }, 503);
+  return json({ ok: true, messages, version: Number(row.version) || 0 });
 }
 async function handleConvSave(request, env){
   const who = await convIdentity(request, env);
@@ -927,10 +1067,23 @@ async function handleConvSave(request, env){
   let row;
   try { row = await readIndexRow(env.DB, who.username, who.generation, id); } catch (e) { return unavailable(); }
   const saveId = typeof body.saveId === 'string' ? body.saveId.slice(0, 80) : '';
+  const saveHash = await sha256(saved);
   if (row && saveId && row.last_save_id === saveId && !row.deleted) {
-    return json({ ok: true, id, title: row.title, version: row.version });
+    if (row.last_save_hash && row.last_save_hash === saveHash) {
+      return json({ ok: true, id, title: row.title, version: row.version });
+    }
+    if (!row.last_save_hash && row.body_key) {
+      try {
+        const prev = await kv.get(row.body_key);
+        if (prev != null && await sha256(prev) === saveHash) {
+          return json({ ok: true, id, title: row.title, version: row.version });
+        }
+      } catch (e) { return unavailable(); }
+    }
+    return json({ ok: false, stale: true, version: row.version, error: '这次保存和上次不是同一份内容' }, 409);
   }
   if (row && row.deleted) return gone();
+  if (row && row.quarantined) return unavailable();
   if (!row || Number(row.version) === 0) {
     let legacyDeleted = false;
     try {
@@ -972,22 +1125,28 @@ async function handleConvSave(request, env){
         return unavailable();
       }
       if (legacyBody == null) {
-        try {
-          await env.DB.prepare(`INSERT INTO conv_index
-            (user_name, generation, conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key)
-            VALUES (?, ?, ?, '新对话', ?, 0, 1, 0, 0, NULL)
-            ON CONFLICT(user_name, generation, conv_id) DO UPDATE SET deleted = 1`)
-            .bind(who.username, who.generation, id, Date.now()).run();
-        } catch (e) { return unavailable(); }
-        return gone();
+        // 正文暂时读不到时不写永久墓碑，让客户端重试。
+        return unavailable();
       }
     }
   }
 
   const currentVersion = row ? Number(row.version) || 0 : 0;
   const hasBase = body.baseVersion !== undefined && body.baseVersion !== null && body.baseVersion !== '';
-  const baseVersion = hasBase ? Number(body.baseVersion) : currentVersion;
-  if (!Number.isFinite(baseVersion) || baseVersion < 0) return json({ ok: false, error: '参数错误' }, 400);
+  let baseVersion;
+  if (!hasBase) {
+    // 旧客户端不带版本时，不能拿服务器当前版本去覆盖。只有还没有版本的新对话允许按 0 创建。
+    if (currentVersion > 0) {
+      return json({ ok: false, stale: true, version: currentVersion, error: '这个对话已有更新的保存' }, 409);
+    }
+    baseVersion = 0;
+  } else {
+    baseVersion = Number(body.baseVersion);
+  }
+  if (!Number.isSafeInteger(baseVersion) || baseVersion < 0) return json({ ok: false, error: '参数错误' }, 400);
+  if (currentVersion === 0 && baseVersion !== 0) {
+    return json({ ok: false, stale: true, version: 0, error: '新对话只能从版本 0 开始保存' }, 409);
+  }
   if (row && baseVersion !== currentVersion) {
     return json({ ok: false, stale: true, version: currentVersion, error: '这个对话已有更新的保存' }, 409);
   }
@@ -996,6 +1155,12 @@ async function handleConvSave(request, env){
   const webFlag = !!(body.web || (row && row.web));
   const nextVersion = currentVersion + 1;
   const bodyKey = convBodyKey(who.username, who.generation, id);
+  // 先登记回收，避免 KV 写成功后 D1 登记失败留下永久孤儿。
+  try {
+    await env.DB.prepare(`INSERT OR IGNORE INTO conv_body_gc (body_key, created_at, reason) VALUES (?, ?, ?)`).bind(bodyKey, Date.now(), 'pending-save').run();
+  } catch (e) {
+    return unavailable();
+  }
   try {
     await kv.put(bodyKey, saved);
   } catch (e) {
@@ -1006,8 +1171,11 @@ async function handleConvSave(request, env){
   let committed = false;
   try {
     const res = await env.DB.prepare(`INSERT INTO conv_index
-      (user_name, generation, conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key, think, web, last_save_id)
-      VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?)
+      (user_name, generation, conv_id, title, updated_at, version, deleted, overflow, quarantined, body_key, think, web, last_save_id, last_save_hash)
+      SELECT ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, ?, ?
+      WHERE NOT EXISTS (
+        SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation = ?
+      )
       ON CONFLICT(user_name, generation, conv_id) DO UPDATE SET
         title = excluded.title,
         updated_at = excluded.updated_at,
@@ -1016,9 +1184,13 @@ async function handleConvSave(request, env){
         think = excluded.think,
         web = excluded.web,
         last_save_id = excluded.last_save_id,
+        last_save_hash = excluded.last_save_hash,
         quarantined = 0
-      WHERE conv_index.deleted = 0 AND conv_index.version = ?`)
-      .bind(who.username, who.generation, id, title, now, nextVersion, bodyKey, thinkLabel, webFlag ? 1 : 0, saveId || null, baseVersion)
+      WHERE conv_index.deleted = 0 AND conv_index.quarantined = 0 AND conv_index.version = ?
+        AND NOT EXISTS (
+          SELECT 1 FROM conv_retired_generation WHERE user_name = ? AND generation = ?
+        )`)
+      .bind(who.username, who.generation, id, title, now, nextVersion, bodyKey, thinkLabel, webFlag ? 1 : 0, saveId || null, saveHash, who.username, who.generation, baseVersion, who.username, who.generation)
       .run();
     committed = !!(res && res.meta && res.meta.changes === 1);
   } catch (e) {
@@ -1030,11 +1202,41 @@ async function handleConvSave(request, env){
     let again = null;
     try { again = await readIndexRow(env.DB, who.username, who.generation, id); } catch (e) { return uncertain(); }
     if (again && again.deleted) return gone();
-    if (again && saveId && again.last_save_id === saveId) return json({ ok: true, id, title: again.title, version: again.version });
+    if (again && saveId && again.last_save_id === saveId && again.last_save_hash && again.last_save_hash === saveHash) {
+      return json({ ok: true, id, title: again.title, version: again.version });
+    }
     return json({ ok: false, stale: true, version: again ? again.version : 0, error: '这个对话已有更新的保存' }, 409);
   }
-  if (row && row.body_key && row.body_key !== bodyKey && String(row.body_key).startsWith('convb_')) {
+  // 提交之后如果删除已经把这条标成已删除，不能把回收登记撤掉，也不能对客户端说保存成功。
+  let live = null;
+  try { live = await readIndexRow(env.DB, who.username, who.generation, id); } catch (e) {
+    await noteOrphanBody(env.DB, bodyKey, 'index-uncertain');
+    return uncertain();
+  }
+  const stillLive = !!(live && !live.deleted && live.body_key === bodyKey);
+  if (stillLive) {
+    try {
+      await env.DB.prepare(`DELETE FROM conv_body_gc WHERE body_key = ?
+        AND EXISTS (
+          SELECT 1 FROM conv_index
+          WHERE body_key = ? AND deleted = 0
+        )`).bind(bodyKey, bodyKey).run();
+    } catch (e) {}
+  } else {
+    await noteOrphanBody(env.DB, bodyKey, 'deleted-after-save');
+  }
+  if (row && row.body_key && row.body_key !== bodyKey && /^(convb_|conv_|hist_)/.test(String(row.body_key))) {
     await noteOrphanBody(env.DB, row.body_key, 'superseded');
+  }
+  if (!stillLive) {
+    if (live && live.deleted) return gone();
+    return uncertain();
+  }
+  try { live = await readIndexRow(env.DB, who.username, who.generation, id); } catch (e) { return uncertain(); }
+  if (!live || live.deleted || live.body_key !== bodyKey) {
+    await noteOrphanBody(env.DB, bodyKey, 'deleted-after-save');
+    if (live && live.deleted) return gone();
+    return uncertain();
   }
   try { await applyConvRetention(env.DB, who.username, who.generation); } catch (e) {}
   try { await sweepConvBodyGc(env); } catch (e) {}
@@ -1056,6 +1258,17 @@ async function handleConvDelete(request, env){
   }
   // 旧删除标记不设过期，回滚到旧代码时也不会因为标记过期而复活。写失败不影响已经提交的 D1 墓碑。
   try { await env.FEEDBACK_KV.put(convDelKey(who.username, id), '1'); } catch (e) {}
+  try {
+    const row = await readIndexRow(env.DB, who.username, who.generation, id);
+    const keys = new Set();
+    if (row && row.body_key) keys.add(row.body_key);
+    keys.add('conv_' + who.username + '_' + id);
+    for (const key of keys) {
+      await env.DB.prepare(`INSERT OR IGNORE INTO conv_body_gc (body_key, created_at, reason) VALUES (?, ?, ?)`).bind(key, Date.now(), 'deleted').run();
+    }
+  } catch (e) {
+    return json({ ok: false, error: '对话已标记删除，但正文回收没有登记，请重试' }, 503);
+  }
   return json({ ok: true });
 }
 
@@ -1491,20 +1704,19 @@ async function handleAdminConvView(request, env){
   const id = url.searchParams.get('id') || '';
   if (!/^[a-z]{1,8}$/.test(uname) || !/^[a-z0-9]{5,20}$/.test(id)) return json({ ok: false, error: '参数错误' }, 400);
   try {
-    let bodyKey = 'conv_' + uname + '_' + id;
-    if (env.DB) {
-      const gen = await resolveConvGeneration(env.FEEDBACK_KV, uname);
-      if (gen.ok) {
-        await ensureConvDb(env.DB);
-        const row = await readIndexRow(env.DB, uname, gen.generation, id);
-        if (row && row.deleted) return json({ ok: false, deleted: true, error: '这个对话已被删除' }, 409);
-        if (row && row.body_key) bodyKey = row.body_key;
-      }
-    }
-    const raw = await env.FEEDBACK_KV.get(bodyKey);
-    const messages = raw === null ? [] : JSON.parse(raw);
-    if (!Array.isArray(messages)) throw new Error('Invalid saved conversation');
-    const result = json({ ok: true, messages });
+    if (!env.DB) return json({ ok: false, error: '对话索引暂时不可用，请重试' }, 503);
+    const gen = await resolveConvGeneration(env.FEEDBACK_KV, uname);
+    if (!gen.ok) return json({ ok: false, error: gen.missing ? '用户不存在' : '对话索引暂时不可用，请重试' }, gen.missing ? 404 : 503);
+    await ensureConvDb(env.DB);
+    const row = await readIndexRow(env.DB, uname, gen.generation, id);
+    if (row && row.deleted) return json({ ok: false, deleted: true, error: '这个对话已被删除' }, 409);
+    if (row && row.quarantined) return json({ ok: false, error: '这个对话暂时无法确认，请稍后重试' }, 503);
+    if (!row || !row.body_key) return json({ ok: false, error: '对话不存在' }, 404);
+    const raw = await env.FEEDBACK_KV.get(row.body_key);
+    if (raw == null) return json({ ok: false, error: '对话正文暂时读不到，请重试' }, 503);
+    const messages = JSON.parse(raw);
+    if (!Array.isArray(messages)) return json({ ok: false, error: '对话正文暂时读不到，请重试' }, 503);
+    const result = json({ ok: true, messages, version: Number(row.version) || 0 });
     result.headers.set('Cache-Control', 'no-store');
     return result;
   } catch (e) {
@@ -1512,14 +1724,18 @@ async function handleAdminConvView(request, env){
   }
 }
 async function retireConvGeneration(db, uname, generation){
-  if (!db) return;
-  try {
-    await ensureConvDb(db);
-    const gen = generation || 'legacy';
-    await db.prepare(`UPDATE conv_index SET deleted = 1 WHERE user_name = ? AND generation = ?`).bind(uname, gen).run();
-    await db.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES (?, '__retired__')
-      ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).bind(uname).run();
-  } catch (e) {}
+  if (!db) throw new Error('对话索引暂时不可用');
+  await ensureConvDb(db);
+  const gen = generation || 'legacy';
+  await db.prepare(`INSERT OR IGNORE INTO conv_retired_generation (user_name, generation, retired_at) VALUES (?, ?, ?)`).bind(uname, gen, Date.now()).run();
+  await db.prepare(`UPDATE conv_index SET deleted = 1 WHERE user_name = ? AND generation = ?`).bind(uname, gen).run();
+  await db.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES (?, '__retired__')
+    ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).bind(uname).run();
+  const bodies = await db.prepare(`SELECT body_key FROM conv_index WHERE user_name = ? AND generation = ? AND body_key IS NOT NULL`).bind(uname, gen).run();
+  for (const r of ((bodies && bodies.results) || [])) {
+    if (!r.body_key) continue;
+    await db.prepare(`INSERT OR IGNORE INTO conv_body_gc (body_key, created_at, reason) VALUES (?, ?, ?)`).bind(r.body_key, Date.now(), 'account-retired').run();
+  }
 }
 async function deleteUserData(kv, uname, db, generation){
   await retireConvGeneration(db, uname, generation);
@@ -1552,7 +1768,7 @@ async function deleteUserData(kv, uname, db, generation){
     do {
       const res = await kv.list({ prefix: 'sess_', cursor: cursor2 });
       for (const k of res.keys) {
-        try { const v = await kv.get(k.name); if (v === uname) await kv.delete(k.name); } catch(e){}
+        try { const v = await kv.get(k.name); const sess = parseSessionRecord(v); if (sess && sess.username === uname) await kv.delete(k.name); } catch(e){}
       }
       cursor2 = res.list_complete ? undefined : res.cursor;
     } while (cursor2);
@@ -1609,7 +1825,10 @@ async function handleAdminDeleteUser(request, env){
     return json({ ok: false, error: '消耗合计写入失败，没有删除，请稍后重试' }, 500);
   }
   for (const k of pendNames) { try { await kv.delete(k); } catch(e){} }
-  for (const x of info) await deleteUserData(kv, x.u, env.DB, x.g);
+  for (const x of info) {
+    try { await deleteUserData(kv, x.u, env.DB, x.g); }
+    catch (e) { return json({ ok: false, error: '账号对话索引退役失败，没有确认删除，请稍后重试' }, 503); }
+  }
   return json({ ok: true, deleted: unames.length });
 }
 

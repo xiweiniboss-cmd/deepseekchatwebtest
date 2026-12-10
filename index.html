@@ -2055,9 +2055,9 @@ async function openConv(id){
     var r = await fetch('/api/conv?id='+encodeURIComponent(id),{headers:authHeaders(),signal:req.signal});
     var j = await r.json();
     if (seq !== navigation || token !== authToken) return;
-    if (!r.ok || !j.ok) { fbToast(j.error || '读取历史失败，请重试'); return; }
+    if (!r.ok || !j.ok || !Array.isArray(j.messages)) { fbToast(j.error || '读取历史失败，请重试'); return; }
     var data = convListCache.find(function(x){return x.id===id;});
-    var next = makeConversation(id, Array.isArray(j.messages) ? j.messages : [], data);
+    var next = makeConversation(id, j.messages, data);
     next.cloudVersion = typeof j.version === 'number' ? j.version : ((data && typeof data.version === 'number') ? data.version : 0);
     convRecords.set(id,next);
     activateConversation(next);

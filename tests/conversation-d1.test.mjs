@@ -62,8 +62,8 @@ test('same saveId with a newer base does not pretend an unsaved edit succeeded',
   assert.equal(stale.status, 409);
   assert.equal((await stale.json()).stale, true);
   const retrySame = await a.save({ id: 'convaaaa1', baseVersion: 1, saveId: 'same', messages: [{ role: 'user', content: 'v1 again', t: 3 }] });
-  // 相同 saveId 只表示同一次已成功保存的重试。
-  assert.equal(retrySame.status, 200);
+  // 相同 saveId 但正文不同，不能当成上一次成功保存的重试。
+  assert.equal(retrySame.status, 409);
   const body = await (await a.get('convaaaa1')).json();
   assert.equal(body.messages[0].content, 'v1');
 });
@@ -94,8 +94,10 @@ test('users cannot read each other conversations', async () => {
   await alice.save({ id: 'convaaaa1', messages: [{ role: 'user', content: 'alice', t: 1 }] });
   const listed = await (await bob.list()).json();
   assert.deepEqual(listed.convs, []);
-  const got = await (await bob.get('convaaaa1')).json();
-  assert.deepEqual(got.messages, []);
+  const gotRes = await bob.get('convaaaa1');
+  assert.equal(gotRes.status, 404);
+  const got = await gotRes.json();
+  assert.equal(got.messages, undefined);
 });
 
 test('retention hides overflow without deleting bodies', async () => {
@@ -161,8 +163,9 @@ test('summary entry with no legacy body and expired delete marker is not revived
   const listed = await (await a.list()).json();
   assert.deepEqual(listed.convs.map(c => c.id), []);
   const save = await a.save({ id: 'convdead01', baseVersion: 0, saveId: 'n1', messages: [{ role: 'user', content: 'revived', t: 3 }] });
-  assert.equal(save.status, 409);
-  assert.equal((await save.json()).deleted, true);
+  // 一次读到 null 不能写成永久墓碑，先隔离并让客户端重试。
+  assert.equal(save.status, 503);
+  assert.equal((await save.json()).deleted, undefined);
 });
 
 test('a failed legacy-body read does not import or revive a summary entry', async () => {

@@ -109,7 +109,7 @@ test('a delete landing between a save\'s checks and its write is honoured', asyn
   await a.save('convdead01', 'v1');
   let fired = false;
   kv.hooks.beforePut = async key => { if (key.startsWith('convb_' + a.user + '_') && key.includes('_convdead01_') && !fired) { fired = true; kv.hooks.beforePut = null; await a.del('convdead01'); } };
-  const res = await a.save('convdead01', 'v2 racing the delete');
+  const res = await a.save('convdead01', 'v2 racing the delete', { baseVersion: 1 });
   assert.equal(res.status, 409);
   assert.equal(kv.vals.has('conv_' + a.user + '_convdead01'), false);
   assert.deepEqual(await a.list(), []);

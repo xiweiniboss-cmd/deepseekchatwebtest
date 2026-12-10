@@ -106,3 +106,17 @@ test('a save queued behind an in-flight save of the same conversation sends the 
   assert.equal(requests[1].payload.baseVersion, 1);
   assert.deepEqual(requests[1].payload.messages.map(m => m.content), ['one', 'two']);
 });
+
+test('a 503 body read does not replace the local conversation history', async () => {
+  const { state: s, requests } = fixture();
+  const local = s.makeConversation('convaaaa1', [{ role: 'user', content: 'local-history', t: 1 }]);
+  s.convRecords.set('convaaaa1', local);
+  const opening = s.openConv('convaaaa1');
+  await later();
+  const get = requests.find(r => r.method === 'GET');
+  assert.ok(get);
+  get.complete({ ok: false, error: '对话正文暂时读不到，请重试' }, 503);
+  await opening;
+  const kept = s.convRecords.get('convaaaa1');
+  assert.equal(kept.messages[0].content, 'local-history');
+});
