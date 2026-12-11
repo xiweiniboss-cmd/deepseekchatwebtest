@@ -432,3 +432,99 @@ test('migration does not reattach a legacy body that GC is purging', async () =>
   const row = db.sql.prepare(`SELECT conv_id FROM conv_index WHERE body_key = ? AND deleted = 0`).get(key);
   assert.equal(row, undefined);
 });
+
+test('saves advance GC past a failing key and retry it after a minute', async t => {
+  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
+  t.after(() => db.sql.close());
+  await a.list();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const first = 'convb_alice_g0_abcde_a', next = 'convb_alice_g0_abcde_b';
+  const enqueue = db.sql.prepare("INSERT INTO conv_body_gc VALUES(?,?,'orphan')");
+  enqueue.run(first, 1);
+  enqueue.run(next, 2);
+  const attempts = [];
+  let failing = true;
+  kv.delete = async key => {
+    attempts.push(key);
+    if (key === first && failing) throw Error('simulated KV delete failure');
+    kv.vals.delete(key);
+  };
+  const state = key => db.sql.prepare('SELECT reason FROM conv_body_gc WHERE body_key=?').get(key).reason;
+  const save = async id => assert.equal((await a.save({id,baseVersion:0,messages:[{role:'user',content:'test'}]})).status,200);
+  await save('entry1');
+  assert.equal(state(first),'purging');
+  await save('entry2');
+  assert.equal(state(next),'purged');
+  failing = false;
+  now += 59999;
+  await save('entry3');
+  assert.deepEqual(attempts,[first,next]);
+  now += 1;
+  await save('entry4');
+  assert.deepEqual(attempts,[first,next,first]);
+  assert.equal(state(first),'purged');
+});
+
+test('two concurrent saves do not delete the same queued body twice', async t => {
+  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
+  t.after(() => db.sql.close());
+  await a.list();
+  const key = 'convb_alice_g0_abcde_old';
+  db.sql.prepare("INSERT INTO conv_body_gc VALUES(?,0,'orphan')").run(key);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let deletes = 0;
+  kv.delete = async k => {
+    assert.equal(k,key);
+    if (++deletes === 1) {
+      entered.resolve();
+      await release.promise;
+    }
+  };
+  const save = id => a.save({id,baseVersion:0,messages:[{role:'user',content:'fixture'}]});
+  const first = save('entry1');
+  try {
+    await entered.promise;
+    assert.equal((await save('entry2')).status,200);
+  } finally {
+    release.resolve();
+    assert.equal((await first).status,200);
+  }
+  assert.equal(deletes,1);
+  assert.equal(db.sql.prepare('SELECT reason FROM conv_body_gc WHERE body_key=?').get(key).reason,'purged');
+});
+
+test('a late GC failure leaves the recovered claim purged', async t => {
+  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
+  t.after(() => db.sql.close());
+  await a.list();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const key = 'convb_alice_g0_abcde_old';
+  db.sql.prepare("INSERT INTO conv_body_gc VALUES(?,0,'orphan')").run(key);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let attempts = 0;
+  kv.delete = async () => {
+    if (++attempts === 1) {
+      entered.resolve();
+      await release.promise;
+      throw Error('late KV failure');
+    }
+  };
+  const save = id => a.save({id,baseVersion:0,messages:[{role:'user',content:'fixture'}]});
+  const first = save('entry1');
+  const row = () => db.sql.prepare('SELECT created_at,reason FROM conv_body_gc WHERE body_key=?').get(key);
+  let recovered;
+  try {
+    await entered.promise;
+    now += 60000;
+    assert.equal((await save('entry2')).status,200);
+    recovered = row();
+    assert.equal(recovered.reason,'purged');
+  } finally {
+    release.resolve();
+    assert.equal((await first).status,200);
+  }
+  assert.equal(attempts,2);
+  assert.deepEqual(row(),recovered);
+});

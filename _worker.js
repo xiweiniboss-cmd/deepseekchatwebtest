@@ -690,38 +690,43 @@ async function noteOrphanBody(db, bodyKey, reason) {
   } catch (e) {}
 }
 
-// 只回收 convb_ 版本正文，且必须满 24 小时、D1 索引里已经没有任何行指向它。
-// 旧的 conv_ / hist_ 不回收。每次最多删 1 个，失败就留在表里下次再试。
+// 每次处理一个已过宽限期的正文。删除前复查有效索引，失败行延后重试。
 const CONV_GC_GRACE_MS = 24 * 60 * 60 * 1000;
+const CONV_GC_RETRY_MS = 60_000;
 async function sweepConvBodyGc(env) {
   if (!env.DB || !env.FEEDBACK_KV) return 0;
   let rows = [];
   try {
-    const res = await env.DB.prepare(`SELECT body_key FROM conv_body_gc WHERE created_at <= ? AND reason NOT IN ('purged') AND (body_key GLOB 'convb_*' OR body_key GLOB 'conv_*' OR body_key GLOB 'hist_*') AND body_key NOT GLOB 'convdel_*' ORDER BY created_at ASC LIMIT 1`)
+    const res = await env.DB.prepare(`SELECT body_key, created_at FROM conv_body_gc WHERE created_at <= ? AND reason NOT IN ('purged') AND (body_key GLOB 'convb_*' OR body_key GLOB 'conv_*' OR body_key GLOB 'hist_*') AND body_key NOT GLOB 'convdel_*' ORDER BY created_at ASC LIMIT 1`)
       .bind(Date.now() - CONV_GC_GRACE_MS).all();
     rows = (res && res.results) || [];
   } catch (e) { return 0; }
   if (!rows.length) return 0;
   const key = rows[0].body_key;
+  let scheduledAt = rows[0].created_at;
   try {
-    const live = async function () {
-      const ref = await env.DB.prepare(`SELECT 1 AS ok FROM conv_index WHERE body_key = ? AND deleted = 0 LIMIT 1`).bind(key).all();
-      return ((ref && ref.results) || []).length > 0;
-    };
-    if (await live()) {
-      await env.DB.prepare(`DELETE FROM conv_body_gc WHERE body_key = ?`).bind(key).run();
-      return 0;
-    }
-    // 先把回收行标成 purging，迁移就不能再把这条正文挂回索引。删掉 KV 后留下 purged，避免之后再挂回去。
-    await env.DB.prepare(`UPDATE conv_body_gc SET reason = 'purging' WHERE body_key = ?`).bind(key).run();
-    if (await live()) {
-      await env.DB.prepare(`DELETE FROM conv_body_gc WHERE body_key = ?`).bind(key).run();
+    // Reserve this attempt before touching KV. An interrupted claim becomes eligible again.
+    const lease = Date.now() - CONV_GC_GRACE_MS + CONV_GC_RETRY_MS;
+    const claim = await env.DB.prepare(`UPDATE conv_body_gc SET reason = 'purging', created_at = ?
+      WHERE body_key = ? AND created_at = ? AND reason <> 'purged'`).bind(lease, key, scheduledAt).run();
+    if (claim.meta.changes !== 1) return 0;
+    scheduledAt = lease;
+    const ref = await env.DB.prepare(`SELECT 1 AS ok FROM conv_index WHERE body_key = ? AND deleted = 0 LIMIT 1`).bind(key).all();
+    if (ref.results.length) {
+      await env.DB.prepare(`DELETE FROM conv_body_gc WHERE body_key = ? AND created_at = ?
+        AND EXISTS (SELECT 1 FROM conv_index WHERE body_key = ? AND deleted = 0)`).bind(key, lease, key).run();
       return 0;
     }
     await env.FEEDBACK_KV.delete(key);
-    await env.DB.prepare(`UPDATE conv_body_gc SET reason = 'purged' WHERE body_key = ?`).bind(key).run();
+    await env.DB.prepare(`UPDATE conv_body_gc SET reason = 'purged'
+      WHERE body_key = ? AND created_at = ? AND reason = 'purging'`).bind(key, lease).run();
     return 1;
   } catch (e) {
+    try {
+      await env.DB.prepare(`UPDATE conv_body_gc SET created_at = ?
+        WHERE body_key = ? AND created_at = ? AND reason <> 'purged'`)
+        .bind(Date.now() - CONV_GC_GRACE_MS + CONV_GC_RETRY_MS, key, scheduledAt).run();
+    } catch {}
     return 0;
   }
 }

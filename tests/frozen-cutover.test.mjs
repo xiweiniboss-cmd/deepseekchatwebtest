@@ -271,3 +271,99 @@ test('a matching previous account cutover upgrades history exactly once; conflic
   assert.equal(sql.prepare('SELECT count(*) n FROM conv_index WHERE deleted=0').get().n,50);
   sql.close();
 });
+
+for (const [label, marker, error] of [
+  ['retired pending receipt', {p:['pend_uaa_a']}, /Pending charge needs reconciliation/],
+  ['retired settled receipt without a pending key', {s:['pend_uaa_s1']}, /Active and deleted ledger collision/],
+  ['malformed retired receipt list', {s:'pend_uaa_s1'}, /Invalid retired receipts/],
+]) {
+  test('cutover rolls back on '+label, async t=>{
+    const f=await fixture(), sql=f.db.sql;
+    t.after(()=>sql.close());
+    f.put('udel_uaa_previous',JSON.stringify(marker),'previous');
+    assert.throws(f.run,error);
+    for (const table of ['account_inventory','account_charge','conv_index'])
+      assert.equal(sql.prepare('SELECT count(*) n FROM '+table).get().n,0);
+    assert.equal(sql.prepare("SELECT name FROM sqlite_schema WHERE name='account_cutover_review'").get(),undefined);
+  });
+}
+
+test('pending legacy receipts distinguish missing, empty and null generation',async t=>{
+  const f=await fixture(), sql=f.db.sql;
+  t.after(()=>sql.close());
+  const key='pend_uaa_a';
+  for (const g of ['',null]) {
+    f.put(key,JSON.stringify({c6:2,t:1,g}));
+    assert.throws(f.run,/Pending charge needs reconciliation/);
+  }
+  f.put(key,JSON.stringify({c6:2,t:1}));
+  f.put('udel_uaa_previous',JSON.stringify({p:['pend_uaa_retired'],s:[]}), 'previous');
+  f.run();
+  f.run();
+  assert.deepEqual({...sql.prepare('SELECT generation,micros FROM account_charge WHERE receipt=?').get(key)},
+    {generation:'legacy',micros:2});
+});
+
+test('matching hashes from an older seal do not bypass retired receipt checks',async t=>{
+  const f=await fixture(), sql=f.db.sql;
+  t.after(()=>sql.close());
+  f.run();
+  // The old importer ignored this marker. Its output tables were identical.
+  f.put('udel_uaa_previous',JSON.stringify({p:['pend_uaa_a']}),'previous');
+  const oldInputHash=digest(JSON.stringify([f.accounts,f.values,f.review]));
+  sql.prepare('UPDATE account_cutover_review SET input_hash=?').run(oldInputHash);
+  const changes=()=>sql.prepare('SELECT total_changes() AS n').get().n;
+  const before=changes();
+  assert.throws(f.run,/Pending charge needs reconciliation/);
+  assert.equal(changes(),before);
+});
+
+test('cutover blocks legacy base tokens that the price calculator cannot price', async t => {
+  const f = await fixture();
+  t.after(() => f.db.sql.close());
+  const usage = JSON.parse(f.values.tokens_uaa);
+  usage.v2.base = { flahs: { p: 1000000, c: 10 } };
+  f.put('tokens_uaa', JSON.stringify(usage));
+  assert.throws(f.run, /Unknown billing tier/);
+  assert.equal(f.db.sql.prepare('SELECT count(*) n FROM account_inventory').get().n, 0);
+  usage.v2.base = { flash: usage.v2.base.flahs };
+  f.put('tokens_uaa', JSON.stringify(usage));
+  f.run();
+  assert.deepEqual(JSON.parse(f.db.sql.prepare('SELECT base_usage FROM account_generation').get().base_usage), usage);
+});
+
+test('the same retired receipt cannot belong to two retired generations', async t => {
+  const f = await fixture();
+  t.after(() => f.db.sql.close());
+  f.put('udel_uaa_previous', JSON.stringify({p:['pend_uaa_old']}), 'previous');
+  f.put('udel_uaa_earlier', JSON.stringify({s:['pend_uaa_old']}), 'earlier');
+  assert.throws(f.run, /Retired receipt owner conflict/);
+  assert.equal(f.db.sql.prepare('SELECT count(*) n FROM account_inventory').get().n, 0);
+});
+
+test('retired receipt names must match their marker and g0 aliases legacy', async t => {
+  const f = await fixture();
+  t.after(() => f.db.sql.close());
+  f.put('udel_old_g0', JSON.stringify({p:['pend_uaa_old']}), 'g0');
+  assert.throws(f.run, /Retired receipt owner conflict/);
+  f.put('udel_old_g0', JSON.stringify({p:['pend_old_x']}), 'g0');
+  f.put('udel_old_legacy', JSON.stringify({s:['pend_old_x']}), 'legacy');
+  f.run();
+  f.run();
+  assert.equal(f.db.sql.prepare("SELECT count(*) n FROM account_charge WHERE receipt='pend_old_x'").get().n,0);
+});
+
+test('frozen credentials distinguish absent legacy fields from explicit null before sealing', async t => {
+  const f = await fixture(), sql = f.db.sql;
+  t.after(() => sql.close());
+  for (const field of ['g','sg']) {
+    f.put('user_uaa',JSON.stringify({ph,[field]:null}));
+    assert.throws(f.run,/Credential mismatch/);
+    assert.equal(sql.prepare('SELECT count(*) n FROM account_inventory').get().n,0);
+    assert.equal(sql.prepare('SELECT count(*) n FROM account_generation').get().n,0);
+  }
+  f.put('user_uaa',JSON.stringify({ph}));
+  f.run();
+  assert.deepEqual({...sql.prepare('SELECT generation,epoch FROM account_generation').get()},
+    {generation:'legacy',epoch:''});
+});

@@ -26,7 +26,10 @@ function validateUsage(usage,name) {
   if (!amount(v.c6)) throw Error('Invalid legacy total: '+name);
   if ('base' in v) {
     if (!record(v.base)) throw Error('Invalid legacy base: '+name);
-    for (const base of Object.values(v.base)) counters(base,['p','c']);
+    for (const [tier,base] of Object.entries(v.base)) {
+      if (tier !== 'flash' && tier !== 'pro') throw Error('Unknown billing tier: '+name+'/'+tier);
+      counters(base,['p','c']);
+    }
   }
   const seen = new Set();
   for (const field of ['st','pp']) {
@@ -60,11 +63,10 @@ export function importInventory(sql, { accounts, values }, review) {
     const sealed = sql.prepare('SELECT * FROM account_cutover_review WHERE id=1').get();
     if (sealed) {
       if (sealed.input_hash!==fingerprint || sealed.output_hash!==outputDigest(sql)) throw Error('Sealed copy differs');
-      sql.exec('COMMIT');
-      return;
+    } else {
+      checkSnapshot(sql,accounts,values,review);
+      for (const query of ACCOUNT_SCHEMA) sql.exec(query);
     }
-    checkSnapshot(sql,accounts,values,review);
-    for (const query of ACCOUNT_SCHEMA) sql.exec(query);
     const upgrading = !!sql.prepare('SELECT 1 FROM account_inventory WHERE id=1').get();
     if (upgrading) {
       comparison = new DatabaseSync(':memory:');
@@ -72,7 +74,7 @@ export function importInventory(sql, { accounts, values }, review) {
     } else if (sql.prepare('SELECT 1 FROM account_generation UNION ALL SELECT 1 FROM account_charge UNION ALL SELECT 1 FROM account_cleanup_key UNION ALL SELECT 1 FROM account_staging').get()) {
       throw Error('Unsealed registry contains account data');
     }
-    // Reconstruct the approved pre-cutover registry separately before accepting an existing seal.
+    // Recheck billing in memory even for copies sealed by an older importer.
     const registry = comparison || sql;
     const legacyDeleted = JSON.parse(values.cost_deleted ?? '{}');
     if (!record(legacyDeleted) || ['c6','n'].some(k=>k in legacyDeleted && !amount(legacyDeleted[k]))) throw Error('Invalid deleted billing ledger');
@@ -81,6 +83,30 @@ export function importInventory(sql, { accounts, values }, review) {
     for (const [key,value] of Object.entries(legacyDeleted.st || {})) {
       if (!(amount(value) || record(value) && amount(value.c) && amount(value.t)))
         throw Error('Invalid deleted receipt: '+key);
+    }
+    // Old deletion markers also record receipt IDs folded into retired balances.
+    // A contradictory active owner requires reconciliation even if its review totals match.
+    const retiredOwners = new Map();
+    for (const [key,raw] of Object.entries(values)) {
+      if (!key.startsWith('udel_')) continue;
+      const marker=JSON.parse(raw);
+      const parts = /^udel_([a-z]{1,8})_([a-zA-Z0-9-]{1,100})$/.exec(key);
+      if (!parts || !record(marker)) throw Error('Invalid retired billing marker: '+key);
+      const [,name,generation] = parts;
+      const owner = generation === 'g0' ? 'legacy' : generation;
+      const prefix = 'pend_'+name+'_';
+      for (const field of ['p','s']) {
+        if (!(field in marker)) continue;
+        if (!Array.isArray(marker[field]) || marker[field].some(id=>typeof id!=='string'))
+          throw Error('Invalid retired receipts: '+key);
+        for (const id of marker[field]) {
+          if (!id.startsWith(prefix) || id.length === prefix.length ||
+              (retiredOwners.has(id) && retiredOwners.get(id) !== owner))
+            throw Error('Retired receipt owner conflict: '+key+'/'+id);
+          retiredOwners.set(id, owner);
+          deletedReceipts.add(id);
+        }
+      }
     }
     const charge = registry.prepare(`INSERT INTO account_charge(user_name,generation,receipt,started,model,micros,searched,status)
       VALUES (?,?,?,?,?,?,0,'estimated')`);
@@ -92,7 +118,7 @@ export function importInventory(sql, { accounts, values }, review) {
     if (names.length && !hasTombstones) throw Error('Restore the frozen conversation D1 snapshot before importing accounts');
     for (const a of accounts) {
       const name = a.name, u = JSON.parse(values['user_'+name]);
-      const g = u.g ?? 'legacy', epoch = u.sg ?? '';
+      const {g = 'legacy', sg: epoch = ''} = u;
       if (!/^[a-z]{1,8}$/.test(name) || typeof g !== 'string' || !/^[a-zA-Z0-9-]{1,100}$/.test(g) ||
           typeof epoch !== 'string' || !/^[a-f0-9]{64}$/.test(u.ph) ||
           g !== a.generation || epoch !== a.epoch || u.ph !== a.passHash) throw Error('Credential mismatch: '+name);
@@ -133,7 +159,8 @@ export function importInventory(sql, { accounts, values }, review) {
       if (!owner.aliases.includes(review.owners[key])) throw Error('Unverified cleanup owner: '+key);
       if (prefix==='pend') {
         const md = JSON.parse(value);
-        if (deletedReceipts.has(key) || !record(md) || !owner.aliases.includes(md.g ?? 'g0') || !Number.isSafeInteger(md.c6) || md.c6<0 || !amount(md.t))
+        if (deletedReceipts.has(key) || !record(md) || !amount(md.c6) || !amount(md.t) ||
+            !owner.aliases.includes(Object.hasOwn(md,'g') ? md.g : 'g0'))
           throw Error('Pending charge needs reconciliation: '+key);
         const receipt = owner.usage?.v2?.pp?.[key] ?? owner.usage?.v2?.st?.[key];
         if (receipt == null) {
@@ -176,7 +203,7 @@ export function importInventory(sql, { accounts, values }, review) {
     const micros = legacyDeleted.c6 ?? 0, count = legacyDeleted.n ?? 0;
     if (![micros,count].every(n => Number.isSafeInteger(n) && n>=0)) throw Error('Invalid historical total');
     if (micros!==review.deletedMicros || count!==review.deletedCount) throw Error('Historical totals mismatch');
-    importHistory(sql,accounts,values,review);
+    if (!sealed) importHistory(sql,accounts,values,review);
     registry.prepare('INSERT INTO account_inventory VALUES (1,?,?)').run(micros,count);
     if (upgrading) {
       for (const table of registryTables) {
@@ -184,7 +211,7 @@ export function importInventory(sql, { accounts, values }, review) {
           throw Error('Existing registry differs from approved frozen accounts: '+table);
       }
     }
-    sql.prepare('INSERT INTO account_cutover_review VALUES(1,?,?)').run(fingerprint,outputDigest(sql));
+    if (!sealed) sql.prepare('INSERT INTO account_cutover_review VALUES(1,?,?)').run(fingerprint,outputDigest(sql));
     sql.exec('COMMIT');
   } catch (e) { sql.exec('ROLLBACK'); throw e; } finally { comparison?.close(); }
 }
