@@ -257,6 +257,87 @@ try {
  assert(await pg.evaluate(()=>['header','#inputBar','#thinkBox','#siteLoadPanel'].every(sel=>getComputedStyle(document.querySelector(sel)).backdropFilter==='none')));
  console.log('PASS real Chromium mobile-sized page: IME, SSE incremental/identity/parity, interrupted history save, navigation order, no main blur.');
  await ctx.close();
+ // Self-service deletion is a separate, deliberate action from logout.
+ const removal=await page();
+ const del=removal.pg;
+ const phrase='DELETE MY ACCOUNT';
+ const input=del.locator('#deleteInput'), confirmButton=del.locator('#confirmDeletion');
+ const calls=[];
+ const waiting=Promise.withResolvers();
+ await del.route('**/api/user/balance',route=>route.fulfill({json:{ok:true,limitMicros:1000000,
+   spentMicros:250000,balanceMicros:750000,estimated:false,serverTime:monday,resetsAt:monday+7*86400000}}));
+ await del.route('**/api/user/delete',async route=>{
+   calls.push(route.request());
+   if (calls.length===1) return route.fulfill({status:503,json:{ok:false,error:'模拟服务异常'}});
+   await waiting.promise;
+   await route.fulfill({json:{ok:true}});
+ });
+ await del.locator('#userBadge').click();
+ await del.waitForFunction(()=>document.getElementById('balanceAmount').textContent==='¥0.75');
+ await del.getByRole('button',{name:'注销账户',exact:true}).click();
+ assert.equal(await del.locator('#deleteName').textContent(),'tester');
+ assert(await confirmButton.isDisabled());
+ assert.equal(await del.locator('#deletePhrase').textContent(),phrase);
+ assert.equal(await del.locator('#deletePhrase').evaluate(el=>getComputedStyle(el).userSelect),'none');
+ for (const width of [320,390,1280]) {
+   await del.setViewportSize({width,height:width===320?568:780});
+   assert(await del.locator('#userModal .card').evaluate(el=>el.scrollWidth<=el.clientWidth && el.scrollHeight<=el.clientHeight));
+ }
+ await del.setViewportSize({width:390,height:844});
+ for(const type of ['copy','cut','paste','dragstart','drop']){
+   assert(await input.evaluate((el,t)=>!el.dispatchEvent(new Event(t,{bubbles:true,cancelable:true})),type));
+ }
+ await del.keyboard.insertText(phrase);
+ assert.equal(await input.inputValue(),'');
+ await input.pressSequentially(phrase.toLowerCase());
+ assert(await confirmButton.isDisabled());
+ await del.locator('#cancelDeletion').click();
+ assert.equal(await input.inputValue(),'');
+ await del.locator('#deleteAccount').click();
+ await input.pressSequentially(phrase);
+ await del.evaluate(()=>localStorage.setItem('ds_token','switched-account'));
+ await confirmButton.click();
+ assert.match(await del.locator('#deleteMessage').textContent(),/切换账号/);
+ assert.equal(calls.length,0);
+ await del.evaluate(()=>localStorage.setItem('ds_token','fixture-token'));
+ await del.locator('#cancelDeletion').click();
+ await del.locator('#deleteAccount').click();
+ await input.pressSequentially(phrase);
+ assert(await confirmButton.isEnabled());
+ await del.keyboard.press('Escape');
+ assert(await del.locator('#accountSummary').isVisible());
+ assert.equal(calls.length,0);
+ await del.locator('#deleteAccount').click();
+ assert(await confirmButton.isDisabled());
+ await input.pressSequentially(phrase+' ');
+ assert(await confirmButton.isDisabled());
+ await input.press('Backspace');
+ assert(await confirmButton.isEnabled());
+ assert.equal(calls.length,0);
+ await confirmButton.click();
+ await del.waitForFunction(()=>document.getElementById('deleteMessage').textContent.includes('模拟服务异常'));
+ assert.equal(await input.inputValue(),'');
+ assert(await confirmButton.isDisabled());
+ assert.equal(await del.evaluate(()=>localStorage.ds_token),'fixture-token');
+ await input.pressSequentially(phrase);
+ await confirmButton.evaluate(el=>{el.click();el.click();});
+ await until(()=>calls.length===2);
+ assert(await confirmButton.isDisabled());
+ assert(await del.locator('#cancelDeletion').isDisabled());
+ await del.keyboard.press('Escape');
+ assert(await del.locator('#deleteConfirmation').isVisible());
+ waiting.resolve();
+ await del.locator('#loginWrap').waitFor({state:'visible'});
+ assert.equal(calls.length,2);
+ assert.equal(calls[1].method(),'POST');
+ assert.equal(calls[1].headers().authorization,'Bearer fixture-token');
+ assert.deepEqual(calls[1].postDataJSON(),{confirmation:phrase,expectedUsername:'tester'});
+ assert(await del.locator('#userModal').isHidden());
+ assert.equal(await del.locator('#loginErr').textContent(),'账户已注销。');
+ assert.deepEqual(await del.evaluate(()=>[localStorage.getItem('ds_token'),localStorage.getItem('ds_user'),authToken,authUser]),[null,null,null,null]);
+ assert.deepEqual(removal.errors,[]);
+ await removal.ctx.close();
+ console.log('PASS account deletion: manual confirmation, cancellation, retry, double click, logout, screen sizes.');
  // Browser-level pet integration. Desktop Chromium video decode varies by build;
  // force the production Apple/WebP branch independently of the page viewport.
  const petPage=await page({sprite:true,saveData:true});

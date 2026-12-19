@@ -1435,6 +1435,34 @@ async function deleteUserData(kv, uname, db, generation, pricing){
     .bind(uname,generation).run();
   return completed.meta.changes ? 'retired' : 'already_retired';
 }
+// Only the bearer session selects the account. The displayed name is a safety check.
+async function handleDeleteOwnAccount(request, env){
+  if (request.method !== 'POST') return json({ok:false,error:'方法不支持'},405);
+  if (!adminSameOrigin(request)) return json({ok:false,error:'仅限本站操作'},403);
+  const bearer = /^Bearer\s+(\S+)$/.exec(request.headers.get('Authorization') || '');
+  if (!bearer) return json({ok:false,error:'请先登录'},401);
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') || ''))
+    return json({ok:false,error:'仅支持 JSON'},415);
+  let body;
+  try { body = await request.json(); } catch { return json({ok:false,error:'请求格式错误'},400); }
+  if (!body || body.confirmation !== 'DELETE MY ACCOUNT' || typeof body.expectedUsername !== 'string' ||
+      !validUsername(body.expectedUsername) || Object.keys(body).length !== 2)
+    return json({ok:false,error:'请完整输入确认短语'},400);
+  if (!env.DB || !env.FEEDBACK_KV) return json({ok:false,error:'账号服务暂时不可用'},503);
+  try {
+    const who = await resolveAuthIdentity(request, env);
+    if (who.error) return who.error;
+    if (who.username !== body.expectedUsername.toLowerCase())
+      return json({ok:false,error:'当前登录账号已变化，请重新登录'},409);
+    await deleteUserData(env.FEEDBACK_KV,who.username,env.DB,who.generation,await getPricing(env));
+    // Retirement already invalidates all sessions, including stale KV replicas.
+    try { await env.FEEDBACK_KV.delete('sess4_' + bearer[1]); } catch {}
+    return json({ok:true});
+  } catch {
+    return json({ok:false,error:'暂时无法确认注销结果，请稍后重新登录核对'},503);
+  }
+}
+
 async function handleAdminDeleteUser(request, env){
   if (!(await adminAuth(request, env))) return json({ok:false,error:'无权'},403);
   let body;
@@ -4019,6 +4047,11 @@ async function routeRequest(request, env, ctx) {
     if (url.pathname === '/api/chat-load/sample') return handlePressureSample(request, env);
     if (url.pathname === '/api/chat-load/history' && request.method === 'GET') return handlePressureHistory(request, env);
     if (url.pathname === '/api/user/balance' && request.method === 'GET') return handleWeeklyBalance(request, env);
+    if (url.pathname === '/api/user/delete') {
+      const response = await handleDeleteOwnAccount(request, env);
+      response.headers.set('Cache-Control','private, no-store');
+      return response;
+    }
     if (url.pathname === '/api/auth' && request.method === 'POST') return handleAuth(request, env);
     if (url.pathname === '/api/convs' && request.method === 'GET') return handleConvsList(request, env);
     if (url.pathname === '/api/conv' && request.method === 'GET') return handleConvGet(request, env);
