@@ -33,7 +33,7 @@ function session() {
       body: body === undefined ? undefined : JSON.stringify(body),
     }), env, ctx);
   }
-  return { request, data, pending };
+  return { request, data, pending, sql:env.DB.sql };
 }
 
 test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实际记账一致', async (t) => {
@@ -73,6 +73,10 @@ test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实�
   assert.equal(ledger.v2.search, 1);
   assert.deepEqual(ledger.v2.pro.pk, { hit:400, miss:600, out:50, n:1 });
   assert.equal([...data.keys()].some(key => key.startsWith('pend_')), false);
+  const balance = await (await request('/api/user/balance','GET')).json();
+  assert.equal(balance.spentMicros,receipt.costMicros);
+  assert.equal(balance.balanceMicros,1000000 - receipt.costMicros);
+  assert.equal(balance.estimated,false);
 
   const saved = await request('/api/conv','POST', { messages:[
     { role:'user', content:'weather', receipt },
@@ -104,4 +108,99 @@ test('上游缺少用量时不发送精确账单，继续保留预记账', async
   await Promise.all(pending);
   assert.equal(data.has('tokens_demo'), false);
   assert.equal([...data.keys()].filter(key => key.startsWith('pend_')).length, 1);
+});
+
+test('周额度按北京时间周一零点重置，隔离同名旧账号和其他用户，超额不出现负数', async t => {
+  const { request, sql, data } = session();
+  const monday = Date.parse('2027-01-04T00:00:00+08:00');
+  let now = monday - 1;
+  t.mock.method(Date, 'now', () => now);
+  const balance = async () => {
+    const r = await request('/api/user/balance?username=someone', 'GET');
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get('Cache-Control'), /no-store/);
+    return r.json();
+  };
+  assert.deepEqual(await balance(), {ok:true, serverTime:now, resetsAt:monday, limitMicros:1000000,
+    spentMicros:0, balanceMicros:1000000, estimated:false});
+  const add = sql.prepare(`INSERT INTO chat_weekly_receipt (user_name,generation,started,receipt,micros,status)
+    VALUES (?,?,?,?,?,?)`);
+  add.run('someone','test-generation',now,'a',750000,'actual');
+  add.run('demo','previous',now,'b',400000,'actual');
+  add.run('demo','test-generation',now,'c',12345,'pending');
+  add.run('demo','test-generation',now,'d',1,'actual');
+  const pending = await balance();
+  assert.equal(pending.balanceMicros,987654);
+  assert.equal(pending.estimated,true);
+  sql.exec("UPDATE chat_weekly_receipt SET micros=1070000, status='actual' WHERE receipt='c'");
+  const over = await balance();
+  assert.equal(over.balanceMicros,0);
+  assert.equal(over.spentMicros,1070001);
+  assert.equal(over.estimated,false);
+  now = monday;
+  const fresh = await balance();
+  assert.equal(fresh.balanceMicros,1000000);
+  assert.equal(fresh.spentMicros,0);
+  assert.equal(fresh.resetsAt,Date.parse('2027-01-11T00:00:00+08:00'));
+  add.run('demo','test-generation',now,'e',775,'actual');
+  assert.equal((await balance()).balanceMicros,999225);
+  now += 1;
+  assert.equal((await balance()).balanceMicros,999225);
+  data.delete('sess_testtoken');
+  assert.equal((await request('/api/user/balance','GET')).status,401);
+});
+
+test('周余额读取失败时不返回虚假满额', async () => {
+  const { request, sql } = session();
+  assert.equal((await request('/api/user/balance','GET')).status,200);
+  sql.exec('DROP TABLE chat_weekly_receipt');
+  const r = await request('/api/user/balance','GET');
+  assert.equal(r.status,503);
+  assert.equal((await r.json()).balanceMicros,undefined);
+});
+
+test('并发请求分别结算，周日的迟到用量不会计入下周', async t => {
+  const { request, pending } = session();
+  let now = Date.parse('2027-01-03T23:59:59.900+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const controllers = [];
+  t.mock.method(globalThis,'fetch',async () => new Response(new ReadableStream({
+    start(controller){ controllers.push(controller); },
+  })));
+  const send = () => request('/api/chat','POST',{model:'deepseek-v4-pro',messages:[{role:'user',content:'hey'}]});
+  const read = async () => (await request('/api/user/balance','GET')).json();
+  const streams = [await send(), await send()];
+  for (const r of streams) assert.equal(r.status,200,r.ok ? "" : await r.text());
+  const inFlight = await read();
+  assert.equal(inFlight.estimated,true);
+  assert.ok(inFlight.spentMicros > 0);
+  now += 100;
+  const today = await send();
+  for (const c of controllers) {
+    c.enqueue(new TextEncoder().encode('data: {"usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}\n\ndata: [DONE]\n\n'));
+    c.close();
+  }
+  await Promise.all([...streams,today].map(r => r.text()));
+  await Promise.all(pending);
+  const current = await read();
+  assert.equal(current.spentMicros,450);
+  assert.equal(current.estimated,false);
+  now -= 100;
+  assert.equal((await read()).spentMicros,900);
+});
+
+test('上游明确失败时释放预估费用，已完成的联网搜索只收一次', async t => {
+  const { request, pending } = session();
+  t.mock.method(globalThis, 'fetch', async url => url.endsWith('/tools/search')
+    ? Response.json({results:[]}) : Response.json({error:{message:'unavailable'}}, {status:503}));
+  for (const websearch of [false, true]) {
+    const r = await request('/api/chat','POST',{
+      model:'deepseek-v4-pro',websearch,messages:[{role:'user',content:'weather'}],
+    });
+    assert.equal(r.status,503);
+    await Promise.all(pending);
+    const balance = await (await request('/api/user/balance','GET')).json();
+    assert.equal(balance.spentMicros, websearch ? 7000 : 0);
+    assert.equal(balance.estimated,false);
+  }
 });

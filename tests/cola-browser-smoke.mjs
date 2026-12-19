@@ -68,6 +68,38 @@ const until=async fn=>{for(let i=0;i<100;i++){if(fn())return;await new Promise(r
 const fence=String.fromCharCode(96).repeat(3);
 try {
  const {pg,ctx,errors}=await page();
+ // The user center reads the authenticated server balance only while open.
+ assert(!seen.some(([,url])=>url==='/api/user/balance'));
+ let reads = 0;
+ const monday = Date.parse('2027-01-04T00:00:00+08:00');
+ await pg.route('**/api/user/balance', async route=>{
+   assert.equal(route.request().headers().authorization,'Bearer fixture-token');
+   const first = ++reads===1;
+   if (reads === 3) return route.fulfill({status:503,json:{ok:false}});
+   await route.fulfill({json:{ok:true,limitMicros:1000000,spentMicros:first?13200:0,
+     balanceMicros:first?986800:1000000,estimated:false,serverTime:first?monday-1500:monday,
+     resetsAt:first?monday:monday+7*86400000}});
+ });
+ await pg.locator('#userBadge').click();
+ await pg.waitForFunction(()=>document.getElementById('balanceAmount').textContent==='¥0.9868');
+ assert.equal(await pg.locator('#balanceSpent').textContent(),'¥0.0132');
+ await pg.waitForFunction(()=>document.getElementById('balanceAmount').textContent==='¥1.00');
+ assert.equal(await pg.locator('#balanceSpent').textContent(),'¥0.00');
+ assert.equal(await pg.locator('#balanceNext').textContent(),'1月11日 00:00');
+ for (const width of [320,390,1280]) {
+   await pg.setViewportSize({width,height:720});
+   assert(await pg.locator('#userModal .card').evaluate(el=>el.scrollWidth<=el.clientWidth && el.getBoundingClientRect().left>=0));
+ }
+ await pg.setViewportSize({width:390,height:844});
+ await pg.keyboard.press('Escape');
+ await pg.locator('#userModal').waitFor({state:'hidden'});
+ await pg.locator('#userBadge').click();
+ await pg.waitForFunction(()=>document.getElementById('balanceStatus').textContent.includes('暂时无法读取'));
+ assert.equal(await pg.locator('#balanceAmount').textContent(),'—');
+ assert(await pg.locator('#balanceDetails').isHidden());
+ await pg.locator('#userModal .btn-close').click();
+ assert.equal(reads,3);
+ console.log('PASS user center: authenticated balance, Monday reset, failure, responsive layout.');
  const send=async text=>{await pg.locator('#input').fill(text);await pg.locator('#sendBtn').click();};
  await pg.waitForFunction(()=>window.chatTsReady);
  await pg.locator('#input').fill('候选文字');

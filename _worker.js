@@ -721,6 +721,12 @@ async function ensureConvDb(db) {
 async function ensureConvDbNow(db) {
   if (convDbReady.has(db)) return;
   const schemaStatements = [
+    db.prepare(`CREATE TABLE IF NOT EXISTS chat_weekly_receipt (
+      user_name TEXT NOT NULL, generation TEXT NOT NULL, started INTEGER NOT NULL,
+      receipt TEXT NOT NULL, micros INTEGER NOT NULL, status TEXT NOT NULL,
+      PRIMARY KEY (user_name, generation, started, receipt)
+    )`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS weekly_receipt_age ON chat_weekly_receipt(started)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS conv_index (
       user_name TEXT NOT NULL,
       generation TEXT NOT NULL,
@@ -1754,6 +1760,44 @@ async function settlePending(kv, x, pricing){
   if (ok) { try { await kv.delete(x.name); } catch(e){} }
   return ok;
 }
+// Each request belongs to its start week, even if the final usage arrives on Monday.
+// Amounts are integer millionths of a yuan, exactly as in the chat receipts.
+const WEEKLY_CREDIT = 1000000;
+const WEEK_MS = 7 * 86400000;
+function balanceWeek(now) {
+  const monday = Date.UTC(1970, 0, 5, -8); // 00:00 Asia/Shanghai
+  return monday + Math.floor((now - monday) / WEEK_MS) * WEEK_MS;
+}
+
+async function handleWeeklyBalance(request, env) {
+  let response;
+  try {
+    // Don't accept session tokens in URLs for personal billing data.
+    const who = /^Bearer\s+\S+$/.test(request.headers.get('Authorization') || '')
+      ? await resolveAuthIdentity(request, env)
+      : { error: json({ ok:false, error:'未登录' }, 401) };
+    if (who.error) response = who.error;
+    else {
+      const now = Date.now();
+      const start = balanceWeek(now);
+      const resetsAt = start + WEEK_MS;
+      const { results } = await env.DB.prepare(`SELECT COALESCE(SUM(micros),0) AS spent,
+          COUNT(CASE WHEN status <> 'actual' THEN 1 END) AS estimates
+        FROM chat_weekly_receipt
+        WHERE user_name=?1 AND generation=?2 AND started>=?3 AND started<?4`)
+        .bind(who.username, who.generation, start, resetsAt).run();
+      const { spent, estimates } = results[0];
+      if (!Number.isSafeInteger(spent) || spent < 0) throw Error('Invalid receipt total');
+      response = json({ ok:true, serverTime:now, resetsAt, limitMicros:WEEKLY_CREDIT,
+        spentMicros:spent, balanceMicros:Math.max(0, WEEKLY_CREDIT - spent), estimated:estimates > 0 });
+    }
+  } catch {
+    response = json({ ok:false, error:'余额暂时无法读取，请稍后重试' }, 503);
+  }
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
+}
+
 async function handleAdminPricing(request, env){
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
   if (request.method === 'GET') return json({ ok: true, pricing: await getPricing(env) });
@@ -2403,6 +2447,15 @@ async function handleChat(request, env, ctx) {
     if (billed) return Promise.resolve();
     billed = true;
     const pr = (async function(){
+      if (env.DB && pendKey && (usage === 'fail' || (usage && typeof usage === 'object'))) {
+        const actual = chatUsageCharge(model, usage === 'fail' ? null : usage, searched, pricing0, t0);
+        // A failed projection update must not cancel KV settlement. Keep the estimate visible.
+        try {
+          await env.DB.prepare(`UPDATE chat_weekly_receipt SET micros=?,status='actual'
+            WHERE user_name=? AND generation=? AND started=? AND receipt=? AND status='pending'`)
+            .bind(actual.costMicros,username,chatWho.generation,t0,pendKey).run();
+        } catch { console.error('Weekly receipt settlement failed'); }
+      }
       let ok = true;
       if (usage && typeof usage === 'object') ok = await recordUsage(kv, username, model, usage, searched, pricing0, t0, { gen: gen0 || undefined, pendKey: pendKey, pendC6: pendC6 });
       else if (usage === 'fail') { if (searched) ok = await recordUsage(kv, username, model, null, true, pricing0, t0, { gen: gen0 || undefined, pendKey: pendKey, pendC6: pendKey ? pendC6 : 0 }); }
@@ -2489,6 +2542,16 @@ async function handleChat(request, env, ctx) {
     const c6 = (searched ? Math.round(num0(pricing0.search) / 1000 * 1e6) : 0) + usageCost6(modelTier(model), 0, chars, 0, isPeakTime(t0, pricing0.holidays), pricing0);
     pendKey = 'pend_' + username + '_' + t0.toString(36) + Math.random().toString(36).slice(2, 8);
     pendC6 = c6;
+    // Legacy KV has only lifetime totals. Keep a short-lived, per-request projection
+    // for the user center, isolated from the existing accounting and reconciliation.
+    if (env.DB) {
+      await env.DB.prepare(`INSERT INTO chat_weekly_receipt(user_name,generation,started,receipt,micros,status)
+        VALUES (?,?,?,?,?,'pending')`).bind(username,chatWho.generation,t0,pendKey,c6).run();
+      // Keep last week for late settlements. Bound garbage collection per request.
+      ctx?.waitUntil?.(env.DB.prepare(`DELETE FROM chat_weekly_receipt WHERE rowid IN (
+        SELECT rowid FROM chat_weekly_receipt WHERE started < ? ORDER BY started LIMIT 16)`)
+        .bind(balanceWeek(t0) - WEEK_MS).run().catch(() => console.error('Weekly receipt cleanup failed')));
+    }
     const md = { c6: c6, t: t0, m: model, g: gen0 || '' };
     pendP = kv.put(pendKey, JSON.stringify(md), { metadata: md, expirationTtl: PEND_TTL }).catch(function(){});
     if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(pendP);
@@ -4624,6 +4687,7 @@ async function routeRequest(request, env, ctx) {
     if (url.pathname === '/api/chat-load' && request.method === 'POST') return handleChatLoad(request, env, ctx);
     if (url.pathname === '/api/chat-load/sample') return handlePressureSample(request, env);
     if (url.pathname === '/api/chat-load/history' && request.method === 'GET') return handlePressureHistory(request, env);
+    if (url.pathname === '/api/user/balance' && request.method === 'GET') return handleWeeklyBalance(request, env);
     if (url.pathname === '/api/auth' && request.method === 'POST') return handleAuth(request, env);
     if (url.pathname === '/api/convs' && request.method === 'GET') return handleConvsList(request, env);
     if (url.pathname === '/api/conv' && request.method === 'GET') return handleConvGet(request, env);
