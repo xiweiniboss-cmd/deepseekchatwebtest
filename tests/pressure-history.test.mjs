@@ -1,4 +1,3 @@
-import { inventory, seedAccount } from './d1-shim.mjs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -7,15 +6,14 @@ import worker from '../_worker.js';
 // Exercise the Worker routes and their actual SQL against an isolated, empty database.
 function fixture(t, start = '2026-12-08T15:59:00Z') {
   const sql = new DatabaseSync(':memory:');
-  inventory(sql);
-  seedAccount(sql,'demo',{g:'gen-demo'});
   t.after(() => sql.close());
   let now = Date.parse(start);
   t.mock.method(Date, 'now', () => now);
   function statement(query, args = []) {
     return {
+      query,
       bind: (...values) => statement(query, values),
-      run: () => sql.prepare(query).columns().length ? {results:sql.prepare(query).all(...args)} : {meta:sql.prepare(query).run(...args)},
+      run: () => sql.prepare(query).run(...args),
       all: () => ({ results: sql.prepare(query).all(...args) }),
     };
   }
@@ -35,7 +33,7 @@ function fixture(t, start = '2026-12-08T15:59:00Z') {
       },
     },
     FEEDBACK_KV: {
-      get: async key => key === 'sess4_example' ? JSON.stringify({u:'demo',g:'gen-demo',sg:''}) : key === 'user_demo' ? JSON.stringify({ g: 'gen-demo', ph:'fixture' }) : null,
+      get: async key => key === 'sess_example' ? 'demo' : key === 'user_demo' ? JSON.stringify({ g: 'gen-demo' }) : null,
       list: async () => ({ keys: [], list_complete: true }),
     },
   };
@@ -99,7 +97,7 @@ test('history write failures leave live responses intact and failed live reads s
   assert.equal((await live.json()).activeTasks, 0);
   await Promise.all(f.pending.splice(0));
   assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM chat_pressure_daily').get().n, 0);
-  f.sql.exec('DROP TABLE account_inventory');
+  f.env.FEEDBACK_KV.list = () => { throw Error('offline'); };
   f.sql.exec('UPDATE registration_count_cache SET valid_until = 0');
   assert.equal((await f.request(false)).status, 503);
   assert.equal(f.pending.length, 0);
@@ -113,17 +111,27 @@ test('chat-load returns the server statistics timestamp in milliseconds', async 
   await Promise.all(f.pending);
 });
 
-test('scheduled samples use only signed workflow identity, live D1 measurements and the existing minute deduplication', async t => {
-  const f = fixture(t, '2026-12-19T15:59:00Z');
+async function freshWorker() {
+  return (await import('../_worker.js?instance=' + crypto.randomUUID())).default;
+}
+
+async function scheduler(t, f, keyDelay = 0) {
+  const instance = await freshWorker();
   const url = 'https://deepseekchatkele.pages.dev/api/chat-load/sample';
   const issuer = 'https://token.actions.githubusercontent.com';
   const alg = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
-  const pair = await crypto.subtle.generateKey({ ...alg, modulusLength: 2048,
-    publicExponent: new Uint8Array([1, 0, 1]) }, false, ['verify', 'sign']);
-  const jwk = { ...await crypto.subtle.exportKey('jwk', pair.publicKey), kid: 'fixture', use: 'sig' };
+  async function signingKey(kid) {
+    const pair = await crypto.subtle.generateKey({ ...alg, modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]) }, false, ['verify', 'sign']);
+    return { pair, jwk: { ...await crypto.subtle.exportKey('jwk', pair.publicKey), kid, use: 'sig' } };
+  }
+  let { pair, jwk } = await signingKey('fixture');
+  let redirect = false;
   t.mock.method(globalThis, 'fetch', async (u, options) => {
     assert.equal(options.redirect, 'manual');
     assert.equal(u, issuer + '/.well-known/jwks');
+    f.advance(keyDelay);
+    if (redirect) return Response.redirect('https://other.test/keys');
     return Response.json({ keys: [jwk] });
   });
   async function token(overrides = {}) {
@@ -131,6 +139,7 @@ test('scheduled samples use only signed workflow identity, live D1 measurements 
     const encode = o => Buffer.from(JSON.stringify(o)).toString('base64url');
     const data = encode({ alg: 'RS256', kid: jwk.kid }) + '.' + encode({
       iss: issuer, aud: url, iat: timestamp, exp: timestamp + 300, nbf: timestamp,
+      run_id: '12345678901234567890', run_attempt: '1',
       repository_id: '1408316394', ref: 'refs/heads/main', event_name: 'schedule',
       workflow_ref: 'xiweiniboss-cmd/deepseekchatwebtest/.github/workflows/pressure-sample.yml@refs/heads/main',
       ...overrides,
@@ -139,9 +148,19 @@ test('scheduled samples use only signed workflow identity, live D1 measurements 
     return data + '.' + Buffer.from(signature).toString('base64url');
   }
   // No KV, user session, or waitUntil in this request.
-  const sample = (bearer, method = 'POST') => worker.fetch(new Request(url, {
-    method, headers: bearer ? { Authorization: 'Bearer ' + bearer } : {},
-  }), { DB: f.env.DB });
+  const sample = (bearer, method = 'POST', target = instance, db = f.env.DB) => target.fetch(new Request(url, {
+    method, headers: bearer ? { Authorization: 'Bearer ' + bearer, 'X-Run-Id': crypto.randomUUID() } : {},
+  }), { DB: db });
+  return {
+    token, sample,
+    rotate: async () => { ({ pair, jwk } = await signingKey('next')); },
+    redirect: () => { redirect = true; },
+  };
+}
+
+test('scheduled samples use only signed workflow identity, live D1 measurements and the existing minute deduplication', async t => {
+  const f = fixture(t, '2026-12-19T15:59:00Z');
+  const { token, sample } = await scheduler(t, f);
   assert.equal((await sample(null, 'GET')).status, 405);
   assert.equal((await sample(null)).status, 401);
   for (const invalid of [{ aud: 'other' }, { iss: 'other' }, { exp: 0 }, { nbf: Date.now() },
@@ -151,7 +170,7 @@ test('scheduled samples use only signed workflow identity, live D1 measurements 
   const signed = await token();
   const badSig = signed.slice(0, signed.lastIndexOf('.') + 1) + Buffer.alloc(256).toString('base64url');
   assert.equal((await sample(badSig)).status, 401);
-  assert.equal(f.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE name='chat_pressure_daily'").get().n, 0);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE name LIKE 'chat_pressure_%'").get().n, 0);
 
   assert.equal((await sample(signed)).status, 204);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM chat_load').get().n, 0);
@@ -166,7 +185,7 @@ test('scheduled samples use only signed workflow identity, live D1 measurements 
   const insert = f.sql.prepare("INSERT INTO chat_load VALUES ('task', ?, 'demo', ?)");
   for (let i = 0; i < 10; i++) insert.run(i, Date.now() + 60000);
   insert.run(10, Date.now()); // expired
-  const current = await token();
+  const current = await token({ run_id: '2' });
   f.sql.exec("CREATE TRIGGER fail_sampling BEFORE INSERT ON chat_pressure_daily BEGIN SELECT RAISE(ABORT, 'test'); END");
   assert.equal((await sample(current)).status, 503);
   assert.equal(rows().length, 1);
@@ -174,4 +193,196 @@ test('scheduled samples use only signed workflow identity, live D1 measurements 
   assert.equal((await sample(current)).status, 204);
   assert.equal((await sample(current)).status, 204);
   assert.deepEqual(rows(), [['2026-12-19', 1, 0], ['2026-12-20', 1, 50]]);
+});
+
+function history(f) {
+  return f.sql.prepare('SELECT * FROM chat_pressure_daily ORDER BY day').all();
+}
+
+test('a lost 204 across a minute and a freshly signed retry leave the first sample intact', async t => {
+  const f = fixture(t, '2026-12-19T10:00:59Z');
+  const { token, sample } = await scheduler(t, f);
+  const signed = await token();
+  assert.equal((await sample(signed)).status, 204);
+  const first = history(f);
+  assert.equal(first[0].samples, 1);
+  f.advance(2000);
+  assert.equal((await sample(signed)).status, 204);
+  assert.equal((await sample(await token({ jti: 'new' }))).status, 204);
+  assert.deepEqual(history(f), first);
+});
+
+test('four committed requests, first three responses lost, cross Beijing midnight once', async t => {
+  const f = fixture(t, '2026-12-19T15:59:55Z');
+  const { token, sample } = await scheduler(t, f);
+  const signed = await token();
+  let requests = 0;
+  async function send() {
+    const response = await sample(signed);
+    assert.equal(response.status, 204);
+    if (++requests < 4) throw new Error('lost response');
+    return response;
+  }
+  for (const delay of [0, 10, 25, 45]) {
+    f.advance(delay * 1000);
+    if (requests < 3) await assert.rejects(send(), /lost response/);
+    else assert.equal((await send()).status, 204);
+  }
+  assert.deepEqual(history(f).map(r => [r.day, r.samples]), [['2026-12-19', 1]]);
+});
+
+test('distinct runs and explicit reruns count independently, still at most once per minute', async t => {
+  const f = fixture(t);
+  const { token, sample } = await scheduler(t, f);
+  const sameMinute = await token({ run_id: '2' });
+  for (const signed of [await token(), sameMinute, sameMinute]) {
+    assert.equal((await sample(signed)).status, 204);
+  }
+  assert.equal(history(f)[0].samples, 1);
+  f.advance(60000);
+  assert.equal((await sample(sameMinute)).status, 204);
+  assert.equal(history(f).length, 1);
+  assert.equal((await sample(await token({ run_attempt: '2' }))).status, 204);
+  f.advance(60000);
+  assert.equal((await sample(await token({ run_id: '12345678901234567891' }))).status, 204);
+  assert.deepEqual(history(f).map(r => r.samples), [1, 2]);
+});
+
+test('independent Workers race across minutes after both measured an unclaimed run', async t => {
+  const f = fixture(t, '2026-12-19T10:00:00Z');
+  const { token, sample } = await scheduler(t, f);
+  const signed = await token();
+  const measured = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const db = f.env.DB;
+  // Hold the first write batch until another isolate has read the same initial state.
+  const firstDb = { ...db, async batch(statements) {
+    if (statements.some(s => s.query.includes('INSERT INTO chat_pressure_daily'))) {
+      measured.resolve();
+      await release.promise;
+    }
+    return db.batch(statements);
+  }};
+  const first = sample(signed, 'POST', await freshWorker(), firstDb);
+  await Promise.race([measured.promise, first.then(() => assert.fail('missing write batch'))]);
+  f.advance(60000);
+  const second = sample(signed, 'POST', await freshWorker(), { ...db, async batch(statements) {
+    if (statements.some(s => s.query.includes('INSERT INTO chat_pressure_daily'))) {
+      release.resolve();
+      await first;
+    }
+    return db.batch(statements);
+  }});
+  assert.equal((await second).status, 204);
+  assert.equal((await first).status, 204);
+  assert.equal(history(f)[0].samples, 1);
+});
+
+test('a user poll consuming the same minute also completes the scheduled run', async t => {
+  const f = fixture(t);
+  const { token, sample } = await scheduler(t, f);
+  const signed = await token();
+  const [poll, scheduled] = await Promise.all([f.request(false), sample(signed)]);
+  assert.equal(poll.status, 200);
+  assert.equal(scheduled.status, 204);
+  await Promise.all(f.pending);
+  assert.equal(history(f)[0].samples, 1);
+  f.advance(60000);
+  assert.equal((await sample(signed)).status, 204);
+  assert.equal(history(f).length, 1);
+});
+
+test('missing or malformed signed run identity cannot be supplied by headers', async t => {
+  const f = fixture(t);
+  const { token, sample } = await scheduler(t, f);
+  const before = f.sql.prepare('SELECT total_changes() n').get().n;
+  for (const field of ['run_id', 'run_attempt']) {
+    for (const value of [undefined, null, 1, ['1'], '0', '01', '-1', '1:2', '1 ', '1'.repeat(21)]) {
+      assert.equal((await sample(await token({ [field]: value }))).status, 401);
+    }
+  }
+  assert.equal(f.sql.prepare('SELECT total_changes() n').get().n, before);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE name LIKE 'chat_pressure_%'").get().n, 0);
+});
+
+test('JWKS rotation after cache expiry works and redirects fail closed', async t => {
+  const f = fixture(t);
+  const { token, sample, rotate, redirect } = await scheduler(t, f);
+  const old = await token();
+  assert.equal((await sample(old)).status, 204);
+  await rotate();
+  f.advance(61000);
+  assert.equal((await sample(old)).status, 401);
+  assert.equal((await sample(await token({ run_id: '2' }))).status, 204);
+  const rows = history(f);
+  redirect();
+  f.advance(61000);
+  assert.equal((await sample(await token({ run_id: '3' }))).status, 503);
+  assert.deepEqual(history(f), rows);
+});
+
+test('a failed run insert rolls history back, a lost batch acknowledgement does not', async t => {
+  const f = fixture(t);
+  const { token, sample } = await scheduler(t, f);
+  assert.equal((await sample(await token())).status, 204);
+  f.advance(60000);
+  const signed = await token({ run_id: '2' });
+  const before = history(f);
+  const count = () => f.sql.prepare('SELECT COUNT(*) n FROM chat_pressure_runs').get().n;
+  f.sql.exec(`CREATE TRIGGER reject_marker BEFORE INSERT ON chat_pressure_runs
+    BEGIN SELECT RAISE(ABORT, 'fixture'); END`);
+  assert.equal((await sample(signed)).status, 503);
+  assert.deepEqual(history(f), before);
+  assert.equal(count(), 1);
+  f.sql.exec('DROP TRIGGER reject_marker');
+
+  const commit = f.env.DB.batch;
+  f.env.DB.batch = statements => {
+    commit(statements);
+    throw new Error('simulated failure after COMMIT');
+  };
+  assert.equal((await sample(signed)).status, 503);
+  assert.equal(count(), 2);
+  const saved = history(f);
+  assert.deepEqual(saved.map(r => r.samples), [1, 1]);
+  f.advance(60000);
+  assert.equal((await sample(signed)).status, 204); // duplicate requires no write batch
+  assert.deepEqual(history(f), saved);
+  assert.equal(count(), 2);
+});
+
+test('cleanup uses the time index, limits backlogs and preserves valid retries', async t => {
+  const f = fixture(t);
+  const { sample, token } = await scheduler(t, f);
+  const db = f.env.DB;
+  const batch = db.batch;
+  let cleanup;
+  db.batch = statements => {
+    cleanup = statements.find(s => s.query.includes('DELETE FROM chat_pressure_runs'))?.query;
+    return batch(statements);
+  };
+  const signed = await token();
+  assert.equal((await sample(signed)).status, 204);
+  const plan = f.sql.prepare('EXPLAIN QUERY PLAN ' + cleanup).all(Date.now()).map(r => r.detail).join('\n');
+  assert.match(plan, /SEARCH chat_pressure_runs USING COVERING INDEX chat_pressure_runs_time/);
+  assert.doesNotMatch(plan, /SCAN chat_pressure_runs|TEMP B-TREE/);
+  const insert = f.sql.prepare('INSERT INTO chat_pressure_runs VALUES (?, ?)');
+  for (let i = 0; i < 20; i++) insert.run('old-' + i, Date.now() - 3600000 - i);
+  const keys = () => f.sql.prepare('SELECT run_key FROM chat_pressure_runs ORDER BY run_key').all().map(r => r.run_key);
+  f.advance(299000);
+  assert.equal((await sample(await token({ run_id: '2' }))).status, 204);
+  assert.deepEqual(keys().filter(k => k.startsWith('old-')), ['old-0', 'old-1', 'old-2', 'old-3']);
+  const before = history(f);
+  assert.equal((await sample(signed)).status, 204);
+  assert.deepEqual(history(f), before);
+  f.advance(3600000 - 299000);
+  assert.equal((await sample(await token({ run_id: '3' }))).status, 204);
+  assert.deepEqual(keys(), ['2:1', '3:1']);
+});
+
+test('a token expiring during JWKS retrieval never reaches D1', async t => {
+  const f = fixture(t);
+  const { sample, token } = await scheduler(t, f, 300000);
+  assert.equal((await sample(await token())).status, 401);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE name LIKE 'chat_pressure_%'").get().n, 0);
 });
