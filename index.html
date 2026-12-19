@@ -90,15 +90,68 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 /* The native modal layer stays above the movable pet and its feedback invite. */
 #userModal{ padding:0; border:0; margin:auto; max-width:none; max-height:none; background:transparent; color:var(--text); }
 #userModal::backdrop{ background:rgba(6,7,15,.72); }
-#userModal .card{ position:relative; background:var(--card); border:1px solid #2c2c36; border-radius:18px; padding:20px; width:min(346px, calc(100vw - 28px)); max-height:90dvh; overflow:auto; text-align:center; }
+#userModal .card{ position:relative; background:var(--card); border:1px solid #2c2c36; border-radius:18px; padding:clamp(14px,4vw,20px); width:min(396px, calc(100vw - 28px)); max-height:92dvh; overflow:auto; text-align:center; }
 #userModal .card h3{ margin:0 0 12px; font-size:17px; }
 #userModal .card .uinfo{ display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:12px; color:var(--muted); margin:16px 0 10px; }
-#userModal .weekly-credit{ margin-bottom:8px; padding:15px; text-align:left; border-radius:8px; background:rgba(125,110,255,.08); border:1px solid var(--cl-px-line,#38384a); font-variant-numeric:tabular-nums; font-size:13px; line-height:1.6; }
-#userModal .weekly-credit strong{ display:block; font-size:27px; line-height:1.4; margin:3px 0 9px; color:var(--cl-cyan,#80eee3); }
-#userModal .weekly-credit .usage{ display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px; font-size:12px; }
-#userModal .weekly-credit .reset{ border-top:1px solid #ffffff20; padding-top:9px; margin-top:10px; font-size:12px; color:var(--muted); }
+#userModal .weekly-credit{
+  --charge:var(--cl-cyan,#35e0d0); --charge-light:#a6fff2; --charge-dark:#178d9b;
+  margin-bottom:8px; padding:clamp(12px,4vw,17px); text-align:left;
+  border:1px solid #64528e; border-radius:8px; corner-shape:bevel;
+  background:
+    linear-gradient(#9682ed0c 1px, transparent 1px) 0 0 / 12px 12px,
+    linear-gradient(90deg,#9682ed0c 1px, transparent 1px) 0 0 / 12px 12px,
+    radial-gradient(ellipse at 85% 12%,#56329552,transparent 52%), #161630;
+  box-shadow:inset 0 2px #aa8af523, 0 2px #080917;
+  font-variant-numeric:tabular-nums; font-size:13px; line-height:1.6;
+}
+#userModal .weekly-credit[data-level="low"]{ --charge:#ffbf65; --charge-light:#ffedaa; --charge-dark:#bd6331; }
+#userModal .weekly-credit[data-level="empty"]{ --charge:#ff86ae; --charge-light:#ffc2db; --charge-dark:#b73371; }
+#userModal .credit-head{ display:flex; align-items:center; justify-content:space-between; gap:4px; }
+#userModal .credit-emblem{ width:clamp(72px,22vw,92px); flex-shrink:1; min-width:0; color:var(--charge); }
+#balanceAmount{ display:block; font-size:clamp(28px,8vw,32px); line-height:1.2; margin-top:3px; color:var(--charge); text-shadow:2px 2px #070915; }
+#userModal .credit-gauge{ display:flex; align-items:center; gap:10px; margin:12px 0 10px; }
+#balancePercent{ font: bold 18px/1 var(--cl-font-mono,monospace); text-align:right; min-width:5ch; color:var(--charge); }
+#userModal .credit-frame{
+  flex:1; min-width:0; position:relative; padding:4px; background:#080919;
+  border:2px solid #7861b1; border-bottom-color:#544082; border-radius:5px; corner-shape:bevel;
+  box-shadow:0 2px #080817, inset 0 1px 3px #000;
+}
+#balanceMeter{ position:absolute; inset:0; width:100%; height:100%; opacity:0; }
+#userModal .credit-cells{
+  display:block; height:22px; position:relative; overflow:hidden;
+  background:linear-gradient(#383057 0 14%,#282345 14% 80%,#201b37 80%);
+}
+#balanceFill{
+  display:block; position:relative; width:var(--remaining,0%); height:100%; overflow:hidden;
+  background:linear-gradient(var(--charge-light) 0 14%,var(--charge) 14% 72%,var(--charge-dark) 72%);
+}
+#userModal .credit-cells::after{
+  content:""; position:absolute; inset:0;
+  background:
+    linear-gradient(90deg,#080919 1px,transparent 1px calc(100% - 1px),#080919 calc(100% - 1px)) 0 0 / 5% 100%,
+    repeating-linear-gradient(#0c103215 0 1px,transparent 1px 4px);
+}
+@media (prefers-reduced-motion:no-preference){
+  #balancePanel:not([data-level="empty"]) #balanceFill{ transition:width .6s cubic-bezier(.22,.75,.3,1); }
+  @starting-style{ #userModal #balanceFill{ width:0%; } }
+  #balancePanel[data-level]:not([data-level="empty"]) .credit-emblem{
+    animation:credit-hover 3.4s steps(2) infinite;
+  }
+  #balancePanel[data-level]:not([data-level="empty"]) #balanceFill::before{
+    content:""; position:absolute; inset:0; background:linear-gradient(105deg,transparent 35%,#edffff42 35% 42%,#fff9 42% 52%,#fff3 52% 64%,transparent 64%);
+    animation:credit-sweep 3.4s ease-in-out infinite;
+  }
+}
+@keyframes credit-hover{ 50%{ transform:translateY(-3px); } }
+@keyframes credit-sweep{ 0%,18%{ transform:translateX(-100%); } 68%,100%{ transform:translateX(100%); } }
+@media (forced-colors:active){
+  #balanceMeter{ opacity:1; }
+  #userModal .credit-cells{ visibility:hidden; }
+}
+#userModal .weekly-credit .usage{ display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px; font-size:13px; }
+#userModal .weekly-credit .reset{ border-top:1px dashed #615283; padding-top:9px; margin-top:12px; font-size:12px; color:#c4b6dd; }
 #userModal #balanceStatus:not(:empty){ font-size:12px; color:var(--muted); margin-top:6px; }
-#userModal .weekly-credit progress{ display:block; width:100%; height:6px; accent-color:var(--cl-cyan,#80eee3); margin-bottom:10px; }
+#userModal .weekly-credit[data-level="empty"] #balanceStatus{ color:var(--charge); }
 #userModal .card .uinfo b{ color:var(--text); font-size:16px; }
 #userModal .card button{ width:100%; border:none; border-radius:12px; padding:12px; font-size:15px; cursor:pointer; margin-top:8px; }
 #userModal .btn-out{ background:#3a2028; color:#ff8ba0; }
@@ -508,11 +561,33 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
   <div class="card">
     <h3 id="userTitle">用户中心</h3>
     <div class="uinfo"><b id="uinfoName">-</b><span>聊天记录云端同步中</span></div>
-    <section class="weekly-credit" aria-label="本周额度" aria-live="polite">
-      本周可用余额
-      <strong id="balanceAmount">—</strong>
+    <section class="weekly-credit" id="balancePanel" aria-label="本周额度" aria-live="polite">
+      <div class="credit-head">
+        <div>本周可用余额<strong id="balanceAmount">—</strong></div>
+        <svg class="credit-emblem" viewBox="0 0 46 22" shape-rendering="crispEdges" aria-hidden="true">
+          <g id="creditWing">
+            <path fill="#0a091b" d="M0 4h9v1h4v2h3v2h4v9h-6v-2h-3v-2H8v2H6v-4H3V9H1V6H0z"/>
+            <path fill="#9571e8" d="M2 5h7v1h4v2h3v2h3v6h-4v-2h-3v-2H8v1H7v-2H4V8H3V6H2z"/>
+            <path fill="#cfaaff" d="M2 5h7v1h4v1H8V6H2zM13 8h3v1h-3z"/>
+            <path fill="#503792" d="M5 8h4v1h3v1h3v2h4v4h-4v-2h-3v-2H8v1H7v-2H6z"/>
+            <path fill="#f17ece" d="M10 10h2v1h-2zM12 11h2v1h-2z"/>
+          </g>
+          <use href="#creditWing" transform="translate(46 0) scale(-1 1)"/>
+          <path fill="#100d25" d="M20 1h6v2h3v3h2v10h-2v3h-3v2h-6v-2h-3v-3h-2V6h2V3h3z"/>
+          <path fill="#9465e8" d="M20 2h6v2h2v2h2v10h-2v2h-2v2h-6v-2h-2v-2h-2V6h2V4h2z"/>
+          <path fill="#2c1e54" d="M20 4h6v2h2v10h-2v2h-6v-2h-2V6h2z"/>
+          <path fill="currentColor" d="M23 5h3V7h-1v2h-1v1h3v2h-1v1h-1v1h-1v1h-1v1h-1v1h-2v-2h1v-2h1v-1h-3v-2h1V9h1V8h1V7h1z"/>
+          <path fill="#f0c9ff" d="M12 0h1v2h2v1h-2v2h-1V3h-2V2h2zM35 16h1v2h2v1h-2v2h-1v-2h-2v-1h2z"/>
+        </svg>
+      </div>
       <div id="balanceDetails" hidden>
-        <progress id="balanceMeter" aria-label="本周剩余额度"></progress>
+        <div class="credit-gauge">
+          <div class="credit-frame">
+            <progress id="balanceMeter" aria-label="本周剩余额度"></progress>
+            <span class="credit-cells" aria-hidden="true"><span id="balanceFill"></span></span>
+          </div>
+          <span id="balancePercent" aria-hidden="true"></span>
+        </div>
         <div class="usage"><span>已用 <b id="balanceSpent"></b></span><span>每周额度 <b id="balanceLimit"></b></span></div>
         <div class="reset">每周一 00:00（北京时间）重置，不累加<br>下次重置 <time id="balanceNext"></time></div>
       </div>
@@ -1965,14 +2040,33 @@ function stopBalance(){
   if (balanceRequest) balanceRequest.abort();
   balanceRequest = null;
 }
+function drawBalanceMeter(remaining, limit){
+  var ratio = remaining / limit;
+  var percent = Math.round(ratio * 1000) / 10 + '%';
+  // Never round a positive balance down to empty or a partial one up to full.
+  if (ratio > 0 && ratio < 0.001) percent = '<0.1%';
+  if (ratio < 1 && ratio > 0.999) percent = '>99.9%';
+  $('balancePanel').dataset.level = remaining === 0 ? 'empty' : ratio <= 0.2 ? 'low' : 'normal';
+  $('balanceMeter').max = limit;
+  $('balanceMeter').value = remaining;
+  $('balanceFill').style.setProperty('--remaining', (ratio * 100) + '%');
+  $('balancePercent').textContent = percent;
+}
+function clearBalanceMeter(){
+  $('balanceDetails').hidden = true;
+  $('balanceAmount').textContent = '—';
+  $('balanceSpent').textContent = '';
+  $('balanceMeter').removeAttribute('value');
+  $('balanceFill').style.removeProperty('--remaining');
+  $('balancePercent').textContent = '';
+  delete $('balancePanel').dataset.level;
+}
 async function refreshUserBalance(recheck){
   if (!authToken || !$('userModal').open) return;
   stopBalance();
   var token = authToken, req = balanceRequest = new AbortController();
   var timeout = setTimeout(function(){ req.abort(); }, 10000);
-  $('balanceAmount').textContent = '—';
-  $('balanceDetails').hidden = true;
-  $('balanceStatus').textContent = '正在读取余额…';
+  if ($('balanceDetails').hidden) $('balanceStatus').textContent = '正在读取余额…';
   try {
     var r = await fetch('/api/user/balance', { headers:authHeaders(), signal:req.signal, cache:'no-store' });
     var data = await r.json();
@@ -1987,8 +2081,7 @@ async function refreshUserBalance(recheck){
     $('balanceNext').textContent = next.toLocaleDateString('zh-CN', {timeZone:'Asia/Shanghai',month:'long',day:'numeric'}) + ' 00:00';
     $('balanceSpent').textContent = formatReceiptCost({ costMicros:data.spentMicros });
     $('balanceLimit').textContent = formatReceiptCost({ costMicros:data.limitMicros });
-    $('balanceMeter').max = data.limitMicros;
-    $('balanceMeter').value = data.balanceMicros;
+    drawBalanceMeter(data.balanceMicros, data.limitMicros);
     $('balanceAmount').textContent = formatReceiptCost({ costMicros:data.balanceMicros });
     $('balanceDetails').hidden = false;
     var status = updateChatPause(data);
@@ -1999,7 +2092,10 @@ async function refreshUserBalance(recheck){
     var retry = data.estimated && recheck !== false && delay > 2000;
     balanceTimer = setTimeout(function(){ refreshUserBalance(!retry); }, retry ? 2000 : delay);
   } catch (err) {
-    if (req === balanceRequest && token === authToken) $('balanceStatus').textContent = '余额暂时无法读取，请稍后重新打开。';
+    if (req === balanceRequest && token === authToken) {
+      clearBalanceMeter();
+      $('balanceStatus').textContent = '余额暂时无法读取，请稍后重新打开。';
+    }
   } finally {
     clearTimeout(timeout);
     if (req === balanceRequest) balanceRequest = null;
@@ -2014,10 +2110,7 @@ function closeUserModal(){
   stopBalance();
   $('userModal').close();
   $('uinfoName').textContent = '';
-  $('balanceSpent').textContent = '';
-  $('balanceMeter').removeAttribute('value');
-  $('balanceDetails').hidden = true;
-  $('balanceAmount').textContent = '—';
+  clearBalanceMeter();
   $('balanceStatus').textContent = '';
 }
 document.addEventListener('visibilitychange', function(){
