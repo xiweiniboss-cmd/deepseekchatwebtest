@@ -435,8 +435,9 @@ test('late real cost after estimate on retired account adjusts deleted total onl
   data.set('cost_deleted',JSON.stringify({c6:55,n:1}));
   now+=3600001;
   await replay.recoverWeekly(env,{});
-  assert.equal(JSON.parse(data.get('cost_deleted')).c6,55+micros);
+  assert.equal(sql.prepare('SELECT c6 FROM deleted_total').get().c6,55+micros);
   for(let i=0;i<2;i++) await replay.finishWeekly(env,key,{estimate:micros,hasUsage:false,searched:false,charge:{costMicros:0}},{});
+  assert.equal(sql.prepare('SELECT c6 FROM deleted_total').get().c6,55);
   assert.equal(JSON.parse(data.get('cost_deleted')).c6,55);
   assert.equal(data.has('tokens_demo'),false);
 });

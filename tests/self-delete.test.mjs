@@ -102,14 +102,15 @@ test('无法核对账号状态时保留原账号',async()=>{
 });
 
 test('不接受未绑定账号代际的旧会话，保留其他代际的预记账',async()=>{
-  const {alice,generation,call,values}=await fixture();
+  const {alice,generation,call,values,db}=await fixture();
   values.set('sess_unbound','alice');
   assert.equal((await call(path,'unbound',confirmation)).status,401);
   values.set('tokens_alice',JSON.stringify({g:generation,v2:{c6:10000}}));
   values.set('pend_alice_x',JSON.stringify({g:generation,c6:7000}));
   values.set('pend_alice_old',JSON.stringify({g:'other',c6:1500}));
   assert.equal((await call(path,alice,confirmation)).status,200);
-  assert.equal(JSON.parse(values.get('cost_deleted')).c6,17000);
+  assert.equal(db.sql.prepare('SELECT c6 FROM deleted_total').get().c6,17000);
+  assert.equal(values.has('cost_deleted'),false);
   assert.equal(values.has('pend_alice_old'),true);
   for(const key of ['user_alice','tokens_alice','pend_alice_x']) assert.equal(values.has(key),false);
 });
