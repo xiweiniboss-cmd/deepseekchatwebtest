@@ -1186,6 +1186,52 @@ function balanceWeek(now) {
   return monday + Math.floor((now - monday) / WEEK_MS) * WEEK_MS;
 }
 
+const WEEKLY_TOTALS_SQL = `SELECT COALESCE(SUM(micros),0) AS spent,
+    COUNT(CASE WHEN status <> 'actual' THEN 1 END) AS estimates
+  FROM (
+    SELECT micros,status FROM account_charge
+    WHERE user_name=?1 AND generation=?2 AND started>=?3 AND started<?4
+    UNION ALL
+    -- During cutover, a legacy pending receipt may also be imported into account_charge.
+    SELECT w.micros,w.status FROM chat_weekly_receipt w
+    WHERE w.user_name=?1 AND w.generation=?2 AND w.started>=?3 AND w.started<?4
+      AND NOT EXISTS (SELECT 1 FROM account_charge c
+        WHERE c.user_name=w.user_name AND c.generation=w.generation AND c.receipt=w.receipt)
+  )`;
+
+async function weeklyBalance(db, who, now) {
+  const start = balanceWeek(now);
+  const resetsAt = start + WEEK_MS;
+  const { results } = await db.prepare(WEEKLY_TOTALS_SQL)
+    .bind(who.username, who.generation, start, resetsAt).run();
+  const { spent, estimates } = results[0];
+  if (!Number.isSafeInteger(spent) || spent < 0) throw Error('Invalid receipt total');
+  return { ok:true, serverTime:now, resetsAt, limitMicros:WEEKLY_CREDIT,
+    spentMicros:spent, balanceMicros:Math.max(0, WEEKLY_CREDIT - spent), estimated:estimates > 0 };
+}
+
+// A single D1 statement checks the current week and reserves the estimated cost.
+// A stream admitted with a positive balance can finish even if its final cost exceeds it.
+async function reserveWeeklyCredit(db, who, started, receipt, micros, model) {
+  const start = balanceWeek(started);
+  try {
+    const result = await db.prepare(`INSERT INTO account_charge(user_name,generation,started,receipt,micros,status,searched,model)
+      SELECT ?1,?2,?5,?6,?7,'pending',0,?8 FROM (${WEEKLY_TOTALS_SQL})
+      WHERE spent >= 0 AND spent < ?9`)
+      .bind(who.username, who.generation, start, start + WEEK_MS, started, receipt, micros, model, WEEKLY_CREDIT).run();
+    if (result.meta.changes > 0) return null;
+    // An in-flight estimate can be released before Monday. Only lock the UI on settled costs.
+    const balance = await weeklyBalance(db, who, Date.now());
+    if (balance.balanceMicros > 0) return json({ ok:false, code:'weekly_balance_changed', error:'余额已更新，请重新发送' }, 409);
+    const response = json({ ...balance, ok:false, code:'weekly_balance_exhausted',
+      error:balance.estimated ? '余额已预扣，待结算后可重试' : '本周余额已用完，下周一 00:00（北京时间）恢复发送' }, 429);
+    response.headers.set('Cache-Control', 'private, no-store');
+    return response;
+  } catch {
+    return json({ ok:false, code:'weekly_balance_unavailable', error:'暂时无法核验余额，请稍后重试' }, 503);
+  }
+}
+
 async function handleWeeklyBalance(request, env) {
   let response;
   try {
@@ -1193,29 +1239,7 @@ async function handleWeeklyBalance(request, env) {
     const who = /^Bearer\s+\S+$/.test(request.headers.get('Authorization') || '')
       ? await resolveAuthIdentity(request, env)
       : { error: json({ ok:false, error:'未登录' }, 401) };
-    if (who.error) response = who.error;
-    else {
-      const now = Date.now();
-      const start = balanceWeek(now);
-      const resetsAt = start + WEEK_MS;
-      const { results } = await env.DB.prepare(`SELECT COALESCE(SUM(micros),0) AS spent,
-          COUNT(CASE WHEN status <> 'actual' THEN 1 END) AS estimates
-        FROM (
-          SELECT micros,status FROM account_charge
-          WHERE user_name=?1 AND generation=?2 AND started>=?3 AND started<?4
-          UNION ALL
-          -- During cutover, a legacy pending receipt may also be imported into account_charge.
-          SELECT w.micros,w.status FROM chat_weekly_receipt w
-          WHERE w.user_name=?1 AND w.generation=?2 AND w.started>=?3 AND w.started<?4
-            AND NOT EXISTS (SELECT 1 FROM account_charge c
-              WHERE c.user_name=w.user_name AND c.generation=w.generation AND c.receipt=w.receipt)
-        )`)
-        .bind(who.username, who.generation, start, resetsAt).run();
-      const { spent, estimates } = results[0];
-      if (!Number.isSafeInteger(spent) || spent < 0) throw Error('Invalid receipt total');
-      response = json({ ok:true, serverTime:now, resetsAt, limitMicros:WEEKLY_CREDIT,
-        spentMicros:spent, balanceMicros:Math.max(0, WEEKLY_CREDIT - spent), estimated:estimates > 0 });
-    }
+    response = who.error || json(await weeklyBalance(env.DB, who, Date.now()));
   } catch {
     response = json({ ok:false, error:'余额暂时无法读取，请稍后重试' }, 503);
   }
@@ -1752,7 +1776,7 @@ async function handleChat(request, env, ctx) {
   const apiKey = (env.DEEPSEEK_API_KEY || '').trim();
   if (!apiKey) return json({ ok: false, error: '未配置 DeepSeek API Key：请在 Cloudflare Pages → Settings → Environment variables 添加 DEEPSEEK_API_KEY（重新部署后生效）' }, 500);
   let { model, thinking, reasoningEffort } = resolveModelEffort(body);
-  // 记账：每次请求最多记一次；写 KV 交给 waitUntil
+  // 每次请求只登记一笔账单，跨周结算沿用请求开始时间。
   const t0 = Date.now();
   const pricing0 = await getPricing(env);
   const receipt = crypto.randomUUID();
@@ -1782,6 +1806,7 @@ async function handleChat(request, env, ctx) {
     }
     if (await brakeHasSensitive(lastText, request, env)) return json({ ok: false, error: '消息包含敏感词，请修改后重试' }, 400);
   }
+  const searchMicros = body.websearch === true ? chatUsageCharge(model,null,true,pricing0,t0).costMicros : 0;
   // 联网搜索：用 DeepSeek 官方搜索搜最新信息，注入到最后一条用户消息（与对话共用 DEEPSEEK_API_KEY）
   if (body.websearch === true) {
     let q = '';
@@ -1794,8 +1819,15 @@ async function handleChat(request, env, ctx) {
     }
     q = q.trim().slice(0, 128);
     if (!q) return json({ ok: false, error: '消息为空' }, 400);
+    // Reserve before the first paid operation. Reuse this receipt for the completion.
+    const denied = await reserveWeeklyCredit(env.DB, chatWho, t0, receipt, searchMicros, model);
+    if (denied) return denied;
+    finishTask = trackChatTask(env.DB, username + ':' + chatWho.generation);
     const sr = await deepseekSearch(q, apiKey);
-    if (!sr) return json({ ok: false, error: '联网搜索失败，请稍后重试' }, 502);
+    if (!sr) {
+      await bill('fail');
+      return json({ ok: false, error: '联网搜索失败，请稍后重试' }, 502);
+    }
     searched = true;
     const today = new Date().toISOString().slice(0, 10);
     const ctx = '\n\n【联网搜索结果（' + today + '）】\n' + sr + '\n【要求】请结合以上最新搜索结果回答用户问题，引用信息时标注来源序号。';
@@ -1832,21 +1864,29 @@ async function handleChat(request, env, ctx) {
   try { sysPrompt = (await kv.get('sysprompt') || '').trim().slice(0, 4000); } catch(e){}
   const finalMessages = sysPrompt ? [{ role: 'system', content: sysPrompt }].concat(clean) : clean;
   // 预记账：搜索费 + 按输入字数估算的输入费（按未命中价，1 字约 1 token），万一断线后没等到 usage 也不至于整笔漏掉
-  if (kv) {
-    let chars = 0;
-    for (const m of finalMessages) {
-      if (typeof m.content === 'string') chars += m.content.length;
-      else for (const pt of m.content) if (pt.type === 'text') chars += String(pt.text || '').length;
-    }
-    const c6 = (searched ? Math.round(num0(pricing0.search) / 1000 * 1e6) : 0) + usageCost6(modelTier(model), 0, chars, 0, isPeakTime(t0, pricing0.holidays), pricing0);
-    await env.DB.batch([
-      env.DB.prepare(`INSERT INTO account_charge(user_name,generation,receipt,micros,searched,started,model,status)
-        VALUES (?,?,?,?,?,?,?,'pending')`).bind(username,chatWho.generation,receipt,c6,Number(searched),t0,model),
-      env.DB.prepare(`UPDATE account_generation SET model=? WHERE user_name=? AND generation=? AND state='active' AND model<>?`)
-        .bind(model,username,chatWho.generation,model)
-    ]);
+  let chars = 0;
+  for (const m of finalMessages) {
+    if (typeof m.content === 'string') chars += m.content.length;
+    else for (const pt of m.content) if (pt.type === 'text') chars += String(pt.text || '').length;
   }
-  finishTask = trackChatTask(env.DB, username + ':' + chatWho.generation);
+  const c6 = searchMicros + usageCost6(modelTier(model), 0, chars, 0, isPeakTime(t0, pricing0.holidays), pricing0);
+  if (!searched) {
+    const denied = await reserveWeeklyCredit(env.DB, chatWho, t0, receipt, c6, model);
+    if (denied) return denied;
+    finishTask = trackChatTask(env.DB, username + ':' + chatWho.generation);
+  }
+  try {
+    if (searched) {
+      await env.DB.prepare(`UPDATE account_charge SET micros=?,searched=1
+        WHERE user_name=? AND generation=? AND receipt=? AND status='pending'`)
+        .bind(c6, username, chatWho.generation, receipt).run();
+    }
+    await env.DB.prepare(`UPDATE account_generation SET model=? WHERE user_name=? AND generation=? AND state='active' AND model<>?`)
+      .bind(model,username,chatWho.generation,model).run();
+  } catch {
+    await bill('fail');
+    return json({ ok:false, code:'weekly_balance_unavailable', error:'暂时无法更新账单，请稍后重试' }, 503);
+  }
   // Flash 开推理时不能看图（实测 Load failed）：对话里带图片就自动关闭推理
   const hasImage = clean.some(function(m){ return Array.isArray(m.content) && m.content.some(function(p){ return p && p.type === 'image_url'; }); });
   if (hasImage && model === 'deepseek-v4-flash') { thinking = { type: 'disabled' }; reasoningEffort = null; }

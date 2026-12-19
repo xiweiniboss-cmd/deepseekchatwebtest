@@ -55,7 +55,8 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 #input:focus{ border-color:var(--acc); }
 #imgBtn{ flex:0 0 48px; height:48px; border:1px solid #2c2c36; border-radius:14px; background:#1a1a21; color:var(--text); font-size:20px; cursor:pointer; }
 #sendBtn{ flex:0 0 52px; height:48px; border:none; border-radius:14px; background:var(--acc); color:#fff; font-size:18px; cursor:pointer; }
-#sendBtn:disabled{ opacity:.5; }
+#sendBtn:disabled{ opacity:.5; cursor:not-allowed; }
+#balanceNotice:not(:empty){ max-width:760px; margin:0 auto 8px; font-size:13px; line-height:1.5; color:#ffd28a; text-align:center; }
 #sendBtn.stop{ background:#e5484d; }
 .msg-actions{ display:flex; gap:8px; margin-top:8px; }
 .act-btn{ background:transparent; border:1px solid #2c2c36; color:var(--muted); border-radius:8px; font-size:12px; padding:5px 10px; cursor:pointer; }
@@ -460,6 +461,7 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
       </section>
     </div>
   </div>
+  <div id="balanceNotice" role="status"></div>
   <div id="inputWrap">
     <button type="button" id="imgBtn" title="上传图片（仅 Flash 可看图）" aria-label="上传图片"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M12 5v14M5 12h14"/></svg></button>
     <textarea id="input" rows="1" placeholder="输入消息…"></textarea>
@@ -1051,7 +1053,7 @@ function copyMsg(idx, btn){
   copyPlainText(msgText(idx), btn, '✅ 已复制', 1500);
 }
 function regenMsg(idx){
-  if (sending) return;
+  if (sending || balancePauseTimer) return;
   var owner = activeConv;
   var ai = messages[idx];
   if (!ai || ai.role !== 'assistant') return;
@@ -1279,7 +1281,7 @@ function requireChatTs(resume){
 }
 async function send(){
   var text = $('input').value.trim();
-  if (!text || sending) return;
+  if (!text || sending || balancePauseTimer) return;
   if (imageBusy) { fbToast('正在处理图片，请稍候'); return; }
   if (!requireChatTs(send)) return;
   cancelConvNavigation();
@@ -1295,16 +1297,32 @@ async function send(){
     userContent = text;
   }
   var msgTs = Date.now();
-  messages.push({ role:'user', content: userContent, t: msgTs });
+  var draft = { role:'user', content: userContent, t: msgTs };
+  messages.push(draft);
   var userHtml = md(text);
   if (useVision) userHtml = '<img src="' + imgData + '" style="max-width:100%;border-radius:10px;margin-bottom:8px"><br>' + userHtml;
   addMsg('user', userHtml, msgTs);
   $('input').value = ''; $('input').style.height = 'auto';
-  saveHistory(activeConv);
-  doSend();
+  doSend({ draft:draft });
+}
+function restoreDraft(owner, draft){
+  if (!draft || owner.messages[owner.messages.length - 1] !== draft) return;
+  owner.messages.pop();
+  if (activeConv !== owner) return;
+  var parts = Array.isArray(draft.content) ? draft.content : null;
+  var input = $('input');
+  input.value = (parts ? parts[0].text : draft.content) + (input.value ? '\n' + input.value : '');
+  input.dispatchEvent(new Event('input'));
+  if (parts && !pendingImage && !imageBusy) {
+    pendingImage = parts[1].image_url.url;
+    $('imgPrevImg').src = pendingImage;
+    $('imgPreview').style.display = 'block';
+    $('imgBtn').classList.add('has');
+  }
+  renderMessages();
 }
 async function doSend(sendOpts){
-  if (sending) return;
+  if (sending || balancePauseTimer) return;
   var owner = activeConv;
   var requestToken = authToken;
   if (!requireChatTs(function(){ if (activeConv === owner && authToken === requestToken) doSend(sendOpts); })) return;
@@ -1399,23 +1417,34 @@ async function doSend(sendOpts){
     if (thinkDirty || bodyRenderer) renderReply(true);
     updateLiveRate();
   }
+  var balanceDenied = false;
   var controller = aborter = new AbortController();
   try {
     var tsToken = '';
     try { if (chatTsId !== null && window.turnstile) tsToken = turnstile.getResponse(chatTsId); } catch(e){}
-    if (reqEffortIdx > 0) owner.think = EFFORTS[reqEffortIdx].n;
-    if (webOn) owner.web = true;
+    var requestedWeb = webOn;
     var resp = await fetch('/api/chat', {
       method:'POST',
       headers: authHeaders(),
-      body: JSON.stringify({ model: $('modelSel').value, messages: reqMessages, turnstile: tsToken, websearch: webOn, effort: EFFORTS[reqEffortIdx].k }),
+      body: JSON.stringify({ model: $('modelSel').value, messages: reqMessages, turnstile: tsToken, websearch: requestedWeb, effort: EFFORTS[reqEffortIdx].k }),
       signal: controller.signal,
     });
     if (!resp.ok) {
       var ej = await resp.json().catch(function(){ return {}; });
       if (resp.status === 401) { if (authToken === requestToken) showLogin(); throw new Error('请先登录'); }
+      if (ej.code === 'weekly_balance_exhausted' || ej.code === 'weekly_balance_changed' || ej.code === 'weekly_balance_unavailable') {
+        balanceDenied = true;
+        if (authToken === requestToken) {
+          if (!updateChatPause(ej)) fbToast(ej.error || '请重试');
+          restoreDraft(owner, sendOpts && sendOpts.draft);
+        }
+      }
       throw new Error(ej.error || ('请求失败(' + resp.status + ')'));
     }
+    if (reqEffortIdx > 0) owner.think = EFFORTS[reqEffortIdx].n;
+    if (requestedWeb) owner.web = true;
+    // Save the prompt only after admission. A refused draft never enters cloud history.
+    if (sendOpts && sendOpts.draft && authToken === requestToken) saveHistory(owner);
     var reader = resp.body.getReader();
     var dec = new TextDecoder();
     var buf = '';
@@ -1583,7 +1612,9 @@ async function doSend(sendOpts){
     stopLiveRate();
     flushReply();
     aiDiv.classList.remove('cursor');
-    if (e.name === 'AbortError') {
+    if (balanceDenied) {
+      aiDiv.remove();
+    } else if (e.name === 'AbortError') {
       if (earlyAnswerThink) {
         aiDiv.remove();
       } else if (bodyText && bodyText.trim()) {
@@ -1641,7 +1672,8 @@ async function doSend(sendOpts){
   try { if (chatTsId !== null && window.turnstile) turnstile.reset(chatTsId); } catch(e){}
   if (chatTsHasKey) setChatTsVisible(false);
   chatTsResume = null;
-  if (!owner.deleted && authToken === requestToken) saveHistory(owner, activeConv !== owner);
+  btn.disabled = !!balancePauseTimer;
+  if (!balanceDenied && !owner.deleted && authToken === requestToken) saveHistory(owner, activeConv !== owner);
   if (authToken === requestToken) refreshUserBalance();
   if (activeConv !== owner) refreshDialogRate();
   var pet = window.__dshClosurePet;
@@ -1883,7 +1915,7 @@ function syncSiteLoad(){
   if (authToken && !document.hidden) pollSiteLoad();
 }
 document.addEventListener('visibilitychange', syncSiteLoad);
-function showLogin(){ closeUserModal(); var w=document.getElementById('loginWrap'); if(w) w.classList.remove('hide'); ensureLoginTs().catch(function(){}); }
+function showLogin(){ updateChatPause(null); closeUserModal(); var w=document.getElementById('loginWrap'); if(w) w.classList.remove('hide'); ensureLoginTs().catch(function(){}); }
 function hideLogin(){ var w=document.getElementById('loginWrap'); if(w) w.classList.add('hide'); }
 function loginErr(m){ var e=document.getElementById('loginErr'); if(e){ e.textContent=m; e.style.display='block'; } }
 async function doAuth(action){
@@ -1913,7 +1945,21 @@ async function doAuth(action){
     loadHistory();
   }catch(err){ loginErr('网络错误: '+(err&&err.message||'')); var e2=document.getElementById('loginErr'); if(e2) e2.style.color='#ff8ba0'; }
 }
-var balanceRequest = null, balanceTimer = null;
+var balanceRequest = null, balanceTimer = null, balancePauseTimer = null;
+function updateChatPause(data){
+  clearTimeout(balancePauseTimer);
+  balancePauseTimer = null;
+  var notice = '';
+  var delay = data && data.resetsAt - data.serverTime;
+  if (data && data.balanceMicros === 0 && Number.isFinite(delay) && delay > 0) {
+    notice = data.estimated ? '余额已预扣，结算后请重试。' : '本周余额已用完，下周一 00:00（北京时间）恢复发送。';
+    // Estimates may be released. Allow a retry without waiting for the Monday reset.
+    balancePauseTimer = setTimeout(function(){ updateChatPause(null); }, data.estimated ? Math.min(2000, delay) : delay);
+  }
+  $('balanceNotice').textContent = notice;
+  $('sendBtn').disabled = !sending && !!balancePauseTimer;
+  return notice;
+}
 function stopBalance(){
   clearTimeout(balanceTimer);
   if (balanceRequest) balanceRequest.abort();
@@ -1945,7 +1991,9 @@ async function refreshUserBalance(recheck){
     $('balanceMeter').value = data.balanceMicros;
     $('balanceAmount').textContent = formatReceiptCost({ costMicros:data.balanceMicros });
     $('balanceDetails').hidden = false;
-    $('balanceStatus').textContent = data.estimated ? '含预估费用，结算后以实际用量为准。' : '';
+    var status = updateChatPause(data);
+    if (status && !data.estimated) status = '本周余额已用完，周一恢复发送。';
+    $('balanceStatus').textContent = status || (data.estimated ? '含预估费用，结算后以实际用量为准。' : '');
     // Follow the server clock. Only retry a pending settlement once.
     var delay = data.resetsAt - data.serverTime;
     var retry = data.estimated && recheck !== false && delay > 2000;
@@ -1983,6 +2031,7 @@ function doLogout(){
   convRecords.forEach(function(conv){ flushConversation(conv); });
   convRecords.clear(); convListCache = [];
   clearImage();
+  $('input').value = '';
   authToken=null; authUser=null;
   syncSiteLoad();
   try{ localStorage.removeItem('ds_token'); localStorage.removeItem('ds_user'); }catch(e){}

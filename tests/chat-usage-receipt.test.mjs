@@ -218,3 +218,114 @@ test('上游明确失败时释放预估费用，已完成的联网搜索只收�
     assert.equal(balance.estimated,false);
   }
 });
+
+test('余额为零或超额时禁止聊天和联网搜索，历史可读，北京时间周一零点恢复', async t => {
+  const { request, sql, data, pending } = session();
+  const monday = Date.parse('2027-01-04T00:00:00+08:00');
+  let now = monday - 1;
+  t.mock.method(Date,'now',()=>now);
+  const calls = [];
+  t.mock.method(globalThis,'fetch',async url=>{
+    calls.push(url);
+    return new Response('data: {"usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}\n\ndata: [DONE]\n\n');
+  });
+  const saved = await request('/api/conv','POST',{messages:[{role:'user',content:'保留历史'}]});
+  assert.equal(saved.status,200);
+  const { id } = await saved.json();
+  sql.prepare("INSERT INTO chat_weekly_receipt VALUES ('demo','test-generation',?,?,?,'actual')")
+    .run(now,'old',1000000);
+  const send = websearch => request('/api/chat','POST',{model:'deepseek-v4-pro',websearch,
+    username:'other',balanceMicros:1000000,messages:[{role:'user',content:'hey'}]});
+  for (const micros of [1000000,1000001]) {
+    sql.prepare("UPDATE chat_weekly_receipt SET micros=? WHERE receipt='old'").run(micros);
+    for (const websearch of [false,true]) {
+      const r = await send(websearch);
+      assert.equal(r.status,429);
+      assert.match(r.headers.get('Cache-Control'),/no-store/);
+      const denial = await r.json();
+      assert.equal(denial.code,'weekly_balance_exhausted');
+      assert.equal(denial.serverTime,now);
+      assert.equal(denial.resetsAt,monday);
+      assert.equal(denial.estimated,false);
+    }
+  }
+  assert.deepEqual(calls,[]);
+  assert.equal([...data.keys()].some(key => key.startsWith('pend_')),false);
+  assert.equal(sql.prepare("SELECT count(*) n FROM chat_weekly_receipt").get().n,1);
+  const history = await (await request('/api/conv?id='+id,'GET')).json();
+  assert.equal(history.messages[0].content,'保留历史');
+  now = monday;
+  const reply = await send(false);
+  assert.equal(reply.status,200);
+  await reply.text();
+  await Promise.all(pending);
+  assert.equal(calls.length,1);
+  assert.equal((await (await request('/api/user/balance','GET')).json()).balanceMicros,999550);
+});
+
+test('同一账号并发争用最后的余额只放行一次，已有回复仍能结算', async t => {
+  const { request, sql, pending } = session();
+  const now = Date.parse('2027-01-04T00:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  await request('/api/user/balance','GET');
+  sql.prepare("INSERT INTO chat_weekly_receipt VALUES ('demo','test-generation',?,?,?,'actual')")
+    .run(now,'old',999999);
+  const calls = [];
+  const controllers = [];
+  t.mock.method(globalThis,'fetch',async url=>{
+    calls.push(url);
+    return new Response(new ReadableStream({ start(c){ controllers.push(c); } }));
+  });
+  const send = (websearch=false) => request('/api/chat','POST',{model:'deepseek-v4-pro',websearch,
+    messages:[{role:'user',content:'hello'}]});
+  t.after(()=>{ for (const c of controllers) { try { c.close(); } catch {} } });
+  const results = await Promise.all([send(),send(),send()]);
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,429,429]);
+  assert.equal((await results.find(r=>r.status===429).json()).estimated,true);
+  assert.equal((await send(true)).status,429);
+  assert.equal(calls.length,1);
+  controllers[0].enqueue(new TextEncoder().encode('data: {"usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}\n\ndata: [DONE]\n\n'));
+  controllers[0].close();
+  await results.find(r=>r.ok).text();
+  await Promise.all(pending);
+  const balance = await (await request('/api/user/balance','GET')).json();
+  assert.equal(balance.spentMicros,1000449);
+  assert.equal(balance.balanceMicros,0);
+  assert.equal(balance.estimated,false);
+  assert.equal((await send()).status,429);
+  assert.equal(calls.length,1);
+});
+
+test('搜索期间预留余额，搜索失败后释放，余额核验故障时不发付费请求', async t => {
+  const { request, sql, pending } = session();
+  t.mock.method(Date,'now',()=>Date.parse('2027-01-04T00:00:00+08:00'));
+  await request('/api/user/balance','GET');
+  sql.prepare("INSERT INTO chat_weekly_receipt VALUES ('demo','test-generation',?,?,?,'actual')")
+    .run(Date.now(),'old',999000);
+  let release,started,calls=0;
+  const searching = new Promise(resolve=>{started=resolve;});
+  const paused = new Promise(resolve=>{release=resolve;});
+  t.mock.method(globalThis,'fetch',async url=>{
+    calls++;
+    if (url.endsWith('/tools/search')) { started(); await paused; }
+    return new Response('',{status:502});
+  });
+  const send = websearch => request('/api/chat','POST',{websearch,messages:[{role:'user',content:'hey'}]});
+  t.after(release);
+  const first = send(true);
+  await searching;
+  assert.equal((await send(false)).status,429);
+  release();
+  assert.equal((await first).status,502);
+  await Promise.all(pending);
+  const balance = await (await request('/api/user/balance','GET')).json();
+  assert.equal(balance.balanceMicros,1000);
+  assert.equal(balance.estimated,false);
+  sql.exec('DROP TABLE chat_weekly_receipt');
+  for (const websearch of [false,true]) {
+    const r = await send(websearch);
+    assert.equal(r.status,503);
+    assert.equal((await r.json()).code,'weekly_balance_unavailable');
+  }
+  assert.equal(calls,1);
+});

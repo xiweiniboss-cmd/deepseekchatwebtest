@@ -102,6 +102,35 @@ try {
  console.log('PASS user center: authenticated balance, Monday reset, failure, responsive layout.');
  const send=async text=>{await pg.locator('#input').fill(text);await pg.locator('#sendBtn').click();};
  await pg.waitForFunction(()=>window.chatTsReady);
+ // A first refusal restores the prompt. While paused even Enter must stay local.
+ let attempts=0;
+ await pg.route('**/api/chat', async route=>{
+   attempts++;
+   await route.fulfill({status:429,json:{ok:false,code:'weekly_balance_exhausted',
+     serverTime:monday-1500,resetsAt:monday,balanceMicros:0,estimated:false}});
+ });
+ await send('保留这份草稿');
+ await pg.waitForFunction(()=>!window.sending && document.getElementById('sendBtn').disabled);
+ assert.match(await pg.locator('#balanceNotice').textContent(),/周一.*恢复发送/);
+ assert.equal(await pg.locator('#input').inputValue(),'保留这份草稿');
+ assert.equal(await pg.evaluate(()=>activeConv.messages.length),0);
+ await pg.locator('#input').press('Enter');
+ await pg.waitForFunction(()=>!document.getElementById('sendBtn').disabled);
+ assert.equal(attempts,1);
+ assert.equal(saves.length,0);
+ assert.equal(await pg.locator('#balanceNotice').textContent(),'');
+ await pg.unroute('**/api/chat');
+ // Opening the user center on a depleted account also pauses sending.
+ await pg.route('**/api/user/balance', route=>route.fulfill({json:{ok:true,limitMicros:1000000,
+   spentMicros:1000200,balanceMicros:0,estimated:false,serverTime:monday-1500,resetsAt:monday}}),{times:1});
+ await pg.locator('#userBadge').click();
+ await pg.waitForFunction(()=>document.getElementById('balanceAmount').textContent==='¥0.00');
+ assert.match(await pg.locator('#balanceStatus').textContent(),/周一.*恢复发送/);
+ assert(await pg.locator('#sendBtn').isDisabled());
+ await pg.waitForFunction(()=>document.getElementById('balanceAmount').textContent==='¥1.00');
+ assert(await pg.locator('#sendBtn').isEnabled());
+ await pg.locator('#userModal .btn-close').click();
+ console.log('PASS weekly limit: draft preserved, no history write, Monday restores sending.');
  await pg.locator('#input').fill('候选文字');
  const im=await pg.locator('#input').evaluate(e=>e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true})));
  assert(im);assert.equal(requests.length,0);
@@ -148,6 +177,32 @@ try {
  await pg.waitForFunction(()=>document.getElementById('chat').textContent.includes('新返回'));
  release();await pg.waitForTimeout(120);
  assert(!(await pg.locator('#chat').textContent()).includes('旧返回'));
+ // A pending estimate can be released earlier than the reset.
+ await pg.route('**/api/user/balance', route=>route.fulfill({json:{ok:true,limitMicros:1000000,
+   spentMicros:1000000,balanceMicros:0,estimated:true,serverTime:monday,resetsAt:monday+7*86400000}}),{times:1});
+ await pg.locator('#userBadge').click();
+ await pg.waitForFunction(()=>document.getElementById('balanceStatus').textContent.includes('预扣'));
+ assert(await pg.locator('#sendBtn').isDisabled());
+ await pg.waitForFunction(()=>document.getElementById('balanceAmount').textContent==='¥1.00');
+ assert(await pg.locator('#sendBtn').isEnabled());
+ await pg.keyboard.press('Escape');
+ // A new login must never inherit the prior account's pause or restored draft.
+ await pg.route('**/api/user/balance', route=>route.fulfill({json:{ok:true,limitMicros:1000000,
+   spentMicros:1000000,balanceMicros:0,estimated:false,serverTime:monday,resetsAt:monday+7*86400000}}),{times:1});
+ await pg.locator('#input').fill('上个账号的草稿');
+ await pg.locator('#userBadge').click();
+ await pg.waitForFunction(()=>document.getElementById('sendBtn').disabled);
+ await pg.locator('#userModal .btn-out').click();
+ assert.equal(await pg.locator('#input').inputValue(),'');
+ assert.equal(await pg.locator('#balanceNotice').textContent(),'');
+ assert(await pg.locator('#sendBtn').isEnabled());
+ await pg.route('**/api/auth', route=>route.fulfill({json:{ok:true,token:'second-token',username:'second'}}));
+ await pg.locator('#loginUser').fill('second');
+ await pg.locator('#loginPass').fill('12345');
+ await pg.evaluate(()=>doAuth('login'));
+ assert.equal(await pg.locator('#userBadge').textContent(),'second');
+ assert(await pg.locator('#sendBtn').isEnabled());
+ console.log('PASS pending estimate released and logout clears the previous account pause and draft.');
  assert.deepEqual(errors,[]);
  assert(await pg.evaluate(()=>['header','#inputBar','#thinkBox','#siteLoadPanel'].every(sel=>getComputedStyle(document.querySelector(sel)).backdropFilter==='none')));
  console.log('PASS real Chromium mobile-sized page: IME, SSE incremental/identity/parity, interrupted history save, navigation order, no main blur.');
