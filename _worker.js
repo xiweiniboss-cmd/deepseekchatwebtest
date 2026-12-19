@@ -2204,7 +2204,8 @@ async function isPressureScheduler(request) {
 
   // 公钥只取自 GitHub 固定地址，短暂缓存以支持密钥轮换。
   if (!pressureKeys || pressureKeys.until <= now) {
-    const response = await fetch(PRESSURE_ISSUER + '/.well-known/jwks', { redirect: 'error' });
+    // Workers 仅支持 manual 和 follow。拒绝 3xx，禁止跟随公钥地址重定向。
+    const response = await fetch(PRESSURE_ISSUER + '/.well-known/jwks', { redirect: 'manual' });
     if (!response.ok) throw new Error('GitHub 公钥暂不可用');
     const { keys } = await response.json();
     if (!Array.isArray(keys) || !keys.length) throw new Error('GitHub 公钥列表为空');

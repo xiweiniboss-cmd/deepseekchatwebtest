@@ -118,7 +118,8 @@ test('scheduled samples use only signed workflow identity, live D1 measurements 
   const pair = await crypto.subtle.generateKey({ ...alg, modulusLength: 2048,
     publicExponent: new Uint8Array([1, 0, 1]) }, false, ['verify', 'sign']);
   const jwk = { ...await crypto.subtle.exportKey('jwk', pair.publicKey), kid: 'fixture', use: 'sig' };
-  t.mock.method(globalThis, 'fetch', async u => {
+  t.mock.method(globalThis, 'fetch', async (u, options) => {
+    assert.equal(options.redirect, 'manual');
     assert.equal(u, issuer + '/.well-known/jwks');
     return Response.json({ keys: [jwk] });
   });
