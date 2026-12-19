@@ -100,6 +100,52 @@ try {
  await pg.locator('#userModal .btn-close').click();
  assert.equal(reads,3);
  console.log('PASS user center: authenticated balance, Monday reset, failure, responsive layout.');
+ // Animate real balance changes in place, keeping the native progress value exact.
+ let remaining = 684925;
+ const gaugeRoute = route=>route.fulfill({json:{ok:true,limitMicros:1000000,
+   spentMicros:1000000-remaining,balanceMicros:remaining,estimated:false,
+   serverTime:monday,resetsAt:monday+7*86400000}});
+ await pg.route('**/api/user/balance',gaugeRoute);
+ await pg.emulateMedia({reducedMotion:'no-preference'});
+ await pg.locator('#userBadge').click();
+ await pg.waitForFunction(()=>document.getElementById('balancePercent').textContent==='68.5%');
+ const panel=pg.locator('#balancePanel');
+ const meter=pg.getByRole('progressbar',{name:'本周剩余额度'});
+ assert.deepEqual(await meter.evaluate(m=>[m.value,m.max]),[684925,1000000]);
+ assert(await panel.evaluate(el=>el.getAnimations({subtree:true}).some(a=>a.animationName==='credit-sweep')));
+ await pg.waitForFunction(()=>{
+   const fill=document.getElementById('balanceFill');
+   return Math.abs(fill.offsetWidth/fill.parentNode.offsetWidth-0.684925)<0.005;
+ });
+ remaining=184276;
+ await pg.evaluate(()=>refreshUserBalance());
+ assert.equal(await panel.getAttribute('data-level'),'low');
+ assert.equal(await pg.locator('#balancePercent').textContent(),'18.4%');
+ assert(await panel.evaluate(el=>el.getAnimations({subtree:true}).some(a=>a.transitionProperty==='width')));
+ await pg.emulateMedia({reducedMotion:'reduce'});
+ await pg.waitForFunction(()=>!document.getElementById('balancePanel').getAnimations({subtree:true}).length);
+ for (const width of [320,390,1280]) {
+   await pg.setViewportSize({width,height:width===320?568:810});
+   assert(await panel.evaluate(el=>{
+     const frame=el.querySelector('.credit-frame'), fill=el.querySelector('#balanceFill');
+     return el.scrollWidth<=el.clientWidth && frame.offsetHeight>=30 && frame.offsetWidth>150 &&
+       Math.abs(fill.offsetWidth/fill.parentNode.offsetWidth-0.184276)<0.005;
+   }));
+ }
+ for (const [value,percent] of [[1,'<0.1%'],[999999,'>99.9%'],[1000000,'100%']]) {
+   remaining=value;
+   await pg.evaluate(()=>refreshUserBalance());
+   assert.equal(await pg.locator('#balancePercent').textContent(),percent);
+   assert.equal(await meter.evaluate(m=>m.value),value);
+   assert.equal(await panel.evaluate(el=>el.getAnimations({subtree:true}).length),0);
+ }
+ await pg.emulateMedia({reducedMotion:'no-preference'});
+ await pg.keyboard.press('Escape');
+ assert.equal(await panel.evaluate(el=>el.getAnimations({subtree:true}).length),0);
+ assert.equal(await pg.locator('#balancePercent').textContent(),'');
+ await pg.unroute('**/api/user/balance',gaugeRoute);
+ await pg.setViewportSize({width:390,height:844});
+ console.log('PASS balance gauge: live changes, full/low/near-zero, reduced motion, responsive layouts, cleanup.');
  const send=async text=>{await pg.locator('#input').fill(text);await pg.locator('#sendBtn').click();};
  await pg.waitForFunction(()=>window.chatTsReady);
  // A first refusal restores the prompt. While paused even Enter must stay local.
@@ -126,6 +172,10 @@ try {
  await pg.locator('#userBadge').click();
  await pg.waitForFunction(()=>document.getElementById('balanceAmount').textContent==='¥0.00');
  assert.match(await pg.locator('#balanceStatus').textContent(),/周一.*恢复发送/);
+ assert.equal(await pg.locator('#balancePercent').textContent(),'0%');
+ assert.equal(await panel.getAttribute('data-level'),'empty');
+ assert.equal(await panel.evaluate(el=>el.getAnimations({subtree:true}).length),0);
+ assert.equal(await pg.locator('#balanceFill').evaluate(el=>el.offsetWidth),0);
  assert(await pg.locator('#sendBtn').isDisabled());
  await pg.waitForFunction(()=>document.getElementById('balanceAmount').textContent==='¥1.00');
  assert(await pg.locator('#sendBtn').isEnabled());
