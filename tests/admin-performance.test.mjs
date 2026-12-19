@@ -83,4 +83,22 @@ test('served admin loads only active panes and expands/copies exact text from a 
   const t='城市📚\n'.repeat(300);const card=context.renderAdminMessage({role:'assistant',content:t},4);
   const [head,body,toggle]=card.children;assert.ok(body.textContent.length < 128);await head.children[1].onclick();assert.equal(copied,t);
   toggle.onclick();assert.equal(body.textContent,t);toggle.onclick();assert.ok(body.textContent.length<128);
+
+  // Recovery must use the displayed generation, the existing cookie and a
+  // fresh summary. Never log in again with the already cleared password.
+  const retry={getAttribute:()=>0};
+  ids.get('ul').querySelectorAll=q=>q==='[data-clean]'?[retry]:[];
+  const actions=[];
+  context.fetch=async(path,init)=>{
+    actions.push([path,init?.body && JSON.parse(init.body)]);
+    return Response.json({ok:true,users:[],cleanup:[]});
+  };
+  context.showUsers([],[{username:'alice',generation:'old',state:'pending'}]);
+  assert.match(ids.get('ul').innerHTML,/重试清理/);
+  await retry.onclick();
+  assert.deepEqual(actions,[
+    ['/api/admin/delete-user',{user:'alice',generations:{alice:'old'},cleanupOnly:true}],
+    ['/api/admin/users',undefined],
+  ]);
+  assert.doesNotMatch(ids.get('ul').innerHTML,/重试清理/);
 });

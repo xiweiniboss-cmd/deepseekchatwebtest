@@ -1579,6 +1579,7 @@ async function doSend(sendOpts){
   }
   var balanceDenied = false;
   var controller = aborter = new AbortController();
+  controller.signal.addEventListener('abort',stopLiveRate,{once:true});
   try {
     var tsToken = '';
     try { if (chatTsId !== null && window.turnstile) tsToken = turnstile.getResponse(chatTsId); } catch(e){}
@@ -1727,6 +1728,7 @@ async function doSend(sendOpts){
     aiDiv.classList.add('cursor');
     while (true) {
       var r = await reader.read();
+      if (!sameLogin()) { stopLiveRate(); return; }
       if (r.done) break;
       buf += dec.decode(r.value, { stream:true });
       var lines = buf.split('\n');
@@ -1774,6 +1776,7 @@ async function doSend(sendOpts){
       pinMsgFooter(aiDiv);
     }
   } catch(e) {
+    if (!sameLogin()) { stopLiveRate(); return; }
     if (tGen0) genMs = Date.now() - tGen0;
     stopLiveRate();
     flushReply();
@@ -2086,10 +2089,13 @@ function syncSiteLoad(){
   if (authToken && !document.hidden) pollSiteLoad();
 }
 document.addEventListener('visibilitychange', syncSiteLoad);
-function showLogin(){ updateChatPause(null); closeUserModal(); var w=document.getElementById('loginWrap'); if(w) w.classList.remove('hide'); ensureLoginTs().catch(function(){}); }
+function showLogin(){ if (authToken) { doLogout(); loginErr('登录状态已失效，请重新登录。'); return; } updateChatPause(null); closeUserModal(); var w=document.getElementById('loginWrap'); if(w) w.classList.remove('hide'); ensureLoginTs().catch(function(){}); }
 function hideLogin(){ var w=document.getElementById('loginWrap'); if(w) w.classList.add('hide'); }
 function loginErr(m){ var e=document.getElementById('loginErr'); if(e){ e.textContent=m; e.style.display='block'; } }
+var authAttempt = 0;
 async function doAuth(action){
+  var attempt = ++authAttempt, epoch = loginEpoch;
+  function current(){ return attempt === authAttempt && epoch === loginEpoch; }
   var uEl=document.getElementById('loginUser'), pEl=document.getElementById('loginPass');
   if(!uEl||!pEl){ loginErr('页面加载异常，请刷新'); return; }
   var u=uEl.value.trim(), p=pEl.value.trim();
@@ -2099,11 +2105,13 @@ async function doAuth(action){
   loginErr('请求中…'); e.style.display='block'; e.style.color='#9a9aa3';
   try{
     var needsChallenge = await ensureLoginTs();
+    if (!current()) return;
     var tsToken='';
   try { if (loginTsId !== null && window.turnstile) tsToken = turnstile.getResponse(loginTsId); } catch(e){}
   if (needsChallenge && !tsToken) { loginErr('请先完成人机验证'); e.style.color='#ff8ba0'; return; }
   var r=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json','X-Device-Id':getDeviceId()},body:JSON.stringify({action:action,username:u,password:p,turnstile:tsToken})});
     var txt=await r.text(), j={};
+    if (!current()) return;
     try{ j=JSON.parse(txt); }catch(je){ loginErr('服务器返回异常: '+txt.slice(0,80)); e.style.color='#ff8ba0'; return; }
     if(!j.ok){ loginErr(j.error||'失败'); e.style.color='#ff8ba0'; return; }
     try { if (loginTsId !== null && window.turnstile) turnstile.reset(loginTsId); } catch(e){}
@@ -2116,7 +2124,7 @@ async function doAuth(action){
     var b=document.getElementById('userBadge'); if(b) b.textContent=authUser;
     syncSiteLoad();
     loadHistory();
-  }catch(err){ loginErr('网络错误: '+(err&&err.message||'')); var e2=document.getElementById('loginErr'); if(e2) e2.style.color='#ff8ba0'; }
+  }catch(err){ if (!current()) return; loginErr('网络错误: '+(err&&err.message||'')); var e2=document.getElementById('loginErr'); if(e2) e2.style.color='#ff8ba0'; }
 }
 var balanceRequest = null, balanceTimer = null, balancePauseTimer = null, balanceNeedsCheck = false;
 var balanceStamp = null, balanceSeq = 0, balanceEpoch = 0, balanceBoundary = null, loginEpoch = 0;
@@ -2295,6 +2303,7 @@ async function refreshUserBalance(recheck, verification){
 // Keep the confirmation tied to the account that was displayed when the user opened it.
 var deletion = null;
 function resetDeletion(){
+  if (deletion?.controller) deletion.controller.abort();
   deletion = null;
   $('deleteInput').value = '';
   $('deleteInput').disabled = false;
@@ -2309,7 +2318,7 @@ function resetDeletion(){
 $('deleteAccount').onclick = function(){
   if (deletion || !authToken || !authUser) return;
   stopBalance();
-  deletion = {token:authToken, username:authUser, busy:false, typed:''};
+  deletion = {token:authToken, username:authUser, epoch:loginEpoch, busy:false, typed:''};
   $('userTitle').textContent = '确认注销账户';
   $('deleteName').textContent = deletion.username;
   $('accountSummary').hidden = true;
@@ -2356,7 +2365,7 @@ $('confirmDeletion').onclick = async function(){
   var attempt = deletion;
   var phrase = $('deleteInput').value;
   if (!attempt || attempt.busy || this.disabled || phrase !== attempt.typed || phrase !== $('deletePhrase').textContent) return;
-  if (attempt.token !== authToken || attempt.username !== authUser) { closeUserModal(); return; }
+  if (attempt.token !== authToken || attempt.username !== authUser || attempt.epoch !== loginEpoch) { closeUserModal(); return; }
   try {
     var stored = localStorage.getItem('ds_token');
     if (stored && stored !== attempt.token) {
@@ -2368,40 +2377,47 @@ $('confirmDeletion').onclick = async function(){
   attempt.busy = true;
   this.disabled = $('cancelDeletion').disabled = $('deleteInput').disabled = true;
   $('deleteMessage').textContent = '正在注销账户…';
-  var controller = new AbortController();
-  var timeout = setTimeout(function(){ controller.abort(); }, 25000);
+  var controller = attempt.controller = new AbortController();
+  function current(){
+    return attempt === deletion && attempt.controller === controller && attempt.token === authToken &&
+      attempt.username === authUser && attempt.epoch === loginEpoch;
+  }
+  function unconfirmed(message){
+    if (!current()) return;
+    attempt.controller = null;
+    attempt.busy = false;
+    $('cancelDeletion').disabled = $('deleteInput').disabled = false;
+    attempt.typed = $('deleteInput').value = '';
+    $('deleteMessage').textContent = message || '未能确认注销结果，请重新登录核对。';
+    $('deleteInput').focus();
+  }
+  var timeout = setTimeout(function(){
+    unconfirmed('请求超时，注销结果未确认，请重新登录核对。');
+    controller.abort();
+  }, 25000);
   try {
     var response = await fetch('/api/user/delete', {
       method:'POST', headers:authHeaders(), signal:controller.signal,
       body:JSON.stringify({confirmation:phrase, expectedUsername:attempt.username})
     });
+    if (!current()) return;
+    if (response.status === 401) { showLogin(); return; }
     var result = await response.json();
-    if (attempt !== deletion || attempt.token !== authToken) return;
-    if (response.status === 401) {
-      showLogin();
-      loginErr('登录状态已失效，请重新登录。');
+    if (!current()) return;
+    if (response.status === 503 && result.cleanup === 'pending') {
+      doLogout();
+      loginErr('账号已停用，清理尚未完成，请联系管理员恢复清理。');
       return;
     }
-    if (!response.ok || result.ok !== true) throw new Error('注销未确认');
-    // Discard queued saves before logout instead of flushing a deleted account's drafts.
-    activeConv.deleted = true;
-    convRecords.forEach(function(conv){
-      clearTimeout(conv.timer);
-      conv.deleted = true;
-      conv.pending = null;
-    });
-    $('histList').textContent = '';
-    $('loginPass').value = $('loginUser').value = '';
+    if (!response.ok || result.ok !== true) {
+      unconfirmed(result.error ? '注销结果未确认。' + result.error : '');
+      return;
+    }
     doLogout();
     loginErr('账户已注销。');
     $('loginErr').style.color = 'var(--cl-cyan, #80eee3)';
-  } catch (error) {
-    if (attempt !== deletion || attempt.token !== authToken) return;
-    attempt.busy = false;
-    $('cancelDeletion').disabled = $('deleteInput').disabled = false;
-    attempt.typed = $('deleteInput').value = '';
-    $('deleteMessage').textContent = result && result.error || '未能确认注销结果，请重新登录核对。';
-    $('deleteInput').focus();
+  } catch {
+    unconfirmed();
   } finally {
     clearTimeout(timeout);
   }
@@ -2446,8 +2462,27 @@ function doLogout(){
   lastSiteLoadTime = '';
   closeUserModal();
   cancelConvNavigation();
+  // Discard before activation: switching normally queues a save and a draft.
+  function discard(conv){
+    clearTimeout(conv.timer);
+    conv.deleted = true;
+    conv.pending = conv.timer = conv.submitting = null;
+    conv.drafts = [];
+    conv.saveController?.abort();
+  }
+  discard(activeConv);
+  convRecords.forEach(discard);
+  convSaveQueue = Promise.resolve();
   activateConversation(makeConversation());
-  convRecords.forEach(function(conv){ flushConversation(conv); });
+  aborter = null;
+  if (sending) {
+    sending = false;
+    setChatWorkMode('idle');
+    $('sendBtn').classList.remove('stop');
+    $('sendBtn').setAttribute('aria-label','发送');
+    $('sendBtn').setAttribute('title','发送');
+  }
+  $('loginPass').value = $('loginUser').value = '';
   convRecords.clear(); convListCache = [];
   $('histList').textContent = '';
   clearImage();
@@ -2466,6 +2501,12 @@ function doLogout(){
   showLogin();
 }
 var loginTsId = null, loginTsInit = null;
+window.addEventListener('storage',function(event){
+  if (authToken && (event.key === 'ds_token' || event.key === null) && event.newValue !== authToken) {
+    doLogout();
+    loginErr('其他页面已切换登录状态，请重新登录。');
+  }
+});
 function ensureLoginTs(){
   if (loginTsId !== null) return Promise.resolve(true);
   if (!loginTsInit) loginTsInit = window.colaTurnstile.getSiteKey().then(function(key){
@@ -2531,18 +2572,21 @@ function historySnapshot(conv) {
 var convSaveQueue = Promise.resolve();
 var CONV_SAVE_TIMEOUT_MS = 20000;
 function runConversationSave(conv){
-  if (conv.deleted || !conv.pending) return Promise.resolve(null);
+  if (conv.deleted || !conv.pending || conv.pending.token !== authToken) return Promise.resolve(null);
   var item = conv.pending;
   conv.pending = null;
   // 排队时拍下的快照可能还带着上一次保存前的版本。同一标签页里前一次已经成功，发送前改用当前版本。
   // 若已经冲突，不能抬版本，否则会盖掉别的标签页。
   if (!conv.conflict && typeof conv.cloudVersion === 'number') item.payload.baseVersion = conv.cloudVersion;
   // 一个卡住的请求不能堵住整条队列：20 秒没返回就中止，按失败走下面的重试路径
-  var abort = new AbortController();
+  var abort = conv.saveController = new AbortController();
   var timeout = setTimeout(function(){ abort.abort(); }, CONV_SAVE_TIMEOUT_MS);
   return fetch('/api/conv',{method:'POST',headers:item.headers,body:JSON.stringify(item.payload),signal:abort.signal})
     .then(async function(r){
+      if (conv.deleted || item.token !== authToken) return;
+      if (r.status === 401) { showLogin(); return; }
       var j = await r.json();
+      if (conv.deleted || item.token !== authToken) return;
       if (!r.ok || !j.ok || j.id !== conv.id) {
         var e = new Error(j.error || '云端保存暂时失败');
         e.retry = r.status >= 500;
@@ -2582,7 +2626,7 @@ function runConversationSave(conv){
           conv.timer = setTimeout(function(){ flushConversation(conv); }, 1500 * conv.retries);
         } else { fbToast(e.message || '云端保存暂时失败'); }
       }
-    }).then(function(){ clearTimeout(timeout); return item; });
+    }).then(function(){ clearTimeout(timeout); conv.saveController = null; return item; });
 }
 function flushConversation(conv){
   clearTimeout(conv.timer);
@@ -2646,6 +2690,7 @@ async function refreshConvList(){
   try{
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
+    if (token === authToken && seq === listRequest && r.status === 401) { showLogin(); return; }
     if(token === authToken && seq === listRequest && j.ok) useConversationList(j.convs || []);
   }catch(e){}
 }
@@ -2667,6 +2712,7 @@ async function openConv(id){
     var r = await fetch('/api/conv?id='+encodeURIComponent(id),{headers:authHeaders(),signal:req.signal});
     var j = await r.json();
     if (seq !== navigation || token !== authToken) return;
+    if (r.status === 401) { showLogin(); return; }
     if (!r.ok || !j.ok || !Array.isArray(j.messages)) { fbToast(j.error || '读取历史失败，请重试'); return; }
     var data = convListCache.find(function(x){return x.id===id;});
     var next = makeConversation(id, j.messages, data);
@@ -2696,8 +2742,8 @@ async function delConv(id){
     if(activeConv.id===id) activateConversation(makeConversation());
     renderHistList();
   }catch(e){
-    if (conv) conv.deleted = false;
     if (authToken === token) {
+      if (conv) conv.deleted = false;
       if (conv && conv.pending) flushConversation(conv);
       fbToast(e.message || '删除失败，请重试');
     }
