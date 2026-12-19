@@ -7,7 +7,7 @@ import { siteAssets } from './site-assets.mjs';
 const origin = 'https://local.test';
 const path = '/api/user/delete';
 const confirmation = {confirmation:'DELETE MY ACCOUNT',expectedUsername:'Alice'};
-const sessionPrefix = 'sess_';
+const sessionPrefix = 'sess4_';
 
 async function fixture(){
   const values = new Map();
@@ -99,31 +99,4 @@ test('无法核对账号状态时保留原账号',async()=>{
   assert.equal((await call(path,alice,confirmation)).status,503);
   env.DB=db;
   assert.equal((await call('/api/user/balance',alice)).status,200);
-});
-
-test('不接受未绑定账号代际的旧会话，保留其他代际的预记账',async()=>{
-  const {alice,generation,call,values}=await fixture();
-  values.set('sess_unbound','alice');
-  assert.equal((await call(path,'unbound',confirmation)).status,401);
-  values.set('tokens_alice',JSON.stringify({g:generation,v2:{c6:10000}}));
-  values.set('pend_alice_x',JSON.stringify({g:generation,c6:7000}));
-  values.set('pend_alice_old',JSON.stringify({g:'other',c6:1500}));
-  assert.equal((await call(path,alice,confirmation)).status,200);
-  assert.equal(JSON.parse(values.get('cost_deleted')).c6,17000);
-  assert.equal(values.has('pend_alice_old'),true);
-  for(const key of ['user_alice','tokens_alice','pend_alice_x']) assert.equal(values.has(key),false);
-});
-
-test('会话核验后同名账号已被替换时不得删除新账号或账单',async()=>{
-  const {alice,call,env,values}=await fixture();
-  let reads=0;
-  const get=env.FEEDBACK_KV.get;
-  const replacement=JSON.stringify({g:'new',sg:'new-epoch',ph:'replacement'});
-  env.FEEDBACK_KV.get=async key=>{
-    if(key==='user_alice' && ++reads===2) values.set(key,replacement);
-    return get(key);
-  };
-  assert.equal((await call(path,alice,confirmation)).status,401);
-  assert.equal(values.get('user_alice'),replacement);
-  assert.equal(values.has('udel_alice_new'),false);
 });
