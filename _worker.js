@@ -2147,7 +2147,22 @@ function pressureLevel(score) {
   return score >= 80 ? 'high' : score >= 50 ? 'medium' : 'low';
 }
 
-async function recordPressureSample(binding, now, activeTasks, statsMs) {
+const pressureRunsReady = new WeakSet();
+const PRESSURE_RUN_TTL_MS = 60 * 60 * 1000; // 覆盖 3 分钟任务超时和 5 分钟令牌窗口。
+const PRESSURE_RUN_MISSING = 'NOT EXISTS (SELECT 1 FROM chat_pressure_runs WHERE run_key = ?)';
+
+async function ensurePressureRuns(db) {
+  if (pressureRunsReady.has(db)) return;
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS chat_pressure_runs (
+      run_key TEXT PRIMARY KEY NOT NULL, recorded_at INTEGER NOT NULL
+    )`),
+    db.prepare('CREATE INDEX IF NOT EXISTS chat_pressure_runs_time ON chat_pressure_runs (recorded_at)'),
+  ]);
+  pressureRunsReady.add(db);
+}
+
+async function recordPressureSample(binding, now, activeTasks, statsMs, runKey = null) {
   if (!Number.isInteger(activeTasks) || activeTasks < 0 || !Number.isFinite(statsMs) || statsMs < 0) {
     throw new Error('无效的压力样本');
   }
@@ -2157,18 +2172,32 @@ async function recordPressureSample(binding, now, activeTasks, statsMs) {
   const score = Math.min(100, Math.floor(Math.max(taskScore, statsScore)));
   const level = pressureLevel(score);
   const db = await chatLoadDb(binding, true);
-  await db.batch([
+  // D1 batch 串行提交。必须在写事务内再次判断任务身份，不能只依赖测量前的查询。
+  const values = [pressureDay(now), score, Number(level === 'low'), Number(level === 'medium'),
+    Number(level === 'high'), Math.floor(now / 60000)];
+  if (runKey) values.push(runKey);
+  const writes = [
     db.prepare(`INSERT INTO chat_pressure_daily (day, samples, score_sum, low_n, mid_n, high_n, last_minute)
-      VALUES (?, 1, ?, ?, ?, ?, ?)
+      ${runKey ? 'SELECT ?, 1, ?, ?, ?, ?, ? WHERE ' + PRESSURE_RUN_MISSING : 'VALUES (?, 1, ?, ?, ?, ?, ?)'}
       ON CONFLICT(day) DO UPDATE SET
         samples = samples + 1, score_sum = score_sum + excluded.score_sum,
         low_n = low_n + excluded.low_n, mid_n = mid_n + excluded.mid_n,
         high_n = high_n + excluded.high_n, last_minute = excluded.last_minute
       WHERE excluded.last_minute > chat_pressure_daily.last_minute`)
-      .bind(pressureDay(now), score, Number(level === 'low'), Number(level === 'medium'),
-        Number(level === 'high'), Math.floor(now / 60000)),
+      .bind(...values),
     db.prepare('DELETE FROM chat_pressure_daily WHERE day < ?').bind(pressureDay(now, -30)),
-  ]);
+  ];
+  if (runKey) {
+    // 用户轮询已占用该分钟时也完成任务，避免重试在下一分钟补记。
+    writes.push(
+      db.prepare(`INSERT INTO chat_pressure_runs (run_key, recorded_at) VALUES (?, ?)
+        ON CONFLICT(run_key) DO NOTHING`).bind(runKey, now),
+      db.prepare(`DELETE FROM chat_pressure_runs WHERE rowid IN (
+        SELECT rowid FROM chat_pressure_runs WHERE recorded_at <= ? ORDER BY recorded_at LIMIT 16
+      )`).bind(now - PRESSURE_RUN_TTL_MS),
+    );
+  }
+  await db.batch(writes);
 }
 
 // Pages 没有定时触发器。只允许本仓库 main 上的采样工作流请求测量。
@@ -2181,26 +2210,28 @@ function pressureTokenBytes(value) {
   return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 }
 
-async function isPressureScheduler(request) {
+async function verifiedPressureRunKey(request) {
   const auth = request.headers.get('Authorization') || '';
-  if (auth.length > 8192 || request.url !== PRESSURE_AUDIENCE) return false;
+  if (auth.length > 8192 || request.url !== PRESSURE_AUDIENCE) return null;
   const match = /^Bearer ([\w-]+)\.([\w-]+)\.([\w-]+)$/.exec(auth);
-  if (!match) return false;
+  if (!match) return null;
   let header, claims, signature;
   try {
     const decode = s => JSON.parse(new TextDecoder().decode(pressureTokenBytes(s)));
     header = decode(match[1]);
     claims = decode(match[2]);
     signature = pressureTokenBytes(match[3]);
-  } catch { return false; }
+  } catch { return null; }
   const now = Math.floor(Date.now() / 1000);
   if (header?.alg !== 'RS256' || typeof header.kid !== 'string' || header.crit ||
       claims?.iss !== PRESSURE_ISSUER || claims.aud !== PRESSURE_AUDIENCE ||
       claims.repository_id !== '1408316394' || claims.workflow_ref !== PRESSURE_WORKFLOW ||
       claims.ref !== 'refs/heads/main' || !['schedule', 'workflow_dispatch', 'push'].includes(claims.event_name) ||
+      typeof claims.run_id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(claims.run_id) ||
+      typeof claims.run_attempt !== 'string' || !/^[1-9][0-9]{0,19}$/.test(claims.run_attempt) ||
       !Number.isFinite(claims.exp) || claims.exp <= now ||
       !Number.isFinite(claims.nbf) || claims.nbf > now + 15 ||
-      !Number.isFinite(claims.iat) || claims.iat > now + 15 || claims.iat < now - 300) return false;
+      !Number.isFinite(claims.iat) || claims.iat > now + 15 || claims.iat < now - 300) return null;
 
   // 公钥只取自 GitHub 固定地址，短暂缓存以支持密钥轮换。
   if (!pressureKeys || pressureKeys.until <= now) {
@@ -2213,23 +2244,33 @@ async function isPressureScheduler(request) {
   }
   const jwk = pressureKeys.keys.find(k => k.kid === header.kid && k.kty === 'RSA' &&
     k.alg === 'RS256' && k.use === 'sig');
-  if (!jwk) return false;
+  if (!jwk) return null;
   const alg = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
   const key = await crypto.subtle.importKey('jwk', jwk, alg, false, ['verify']);
-  return crypto.subtle.verify(alg, key, signature, new TextEncoder().encode(match[1] + '.' + match[2]));
+  const valid = await crypto.subtle.verify(alg, key, signature, new TextEncoder().encode(match[1] + '.' + match[2]));
+  // 获取公钥期间令牌也可能过期。
+  const verifiedAt = Math.floor(Date.now() / 1000);
+  if (!valid || claims.exp <= verifiedAt || claims.iat < verifiedAt - 300) return null;
+  // 同一任务的重试共享身份；在 GitHub 重新运行时 run_attempt 递增，视为新任务。
+  return claims.run_id + ':' + claims.run_attempt;
 }
 
 async function handlePressureSample(request, env) {
   if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
   try {
-    if (!await isPressureScheduler(request)) return new Response(null, { status: 401 });
+    const runKey = await verifiedPressureRunKey(request);
+    if (!runKey) return new Response(null, { status: 401 });
     // 不写入在线用户，不查询注册人数。只测量 D1 往返耗时和仍有效的任务。
     const db = await chatLoadDb(env.DB, true);
+    await ensurePressureRuns(db);
     const now = Date.now();
-    const { results } = await db.prepare(
-      "SELECT COUNT(*) AS activeTasks FROM chat_load WHERE kind = 'task' AND expires_at > ?"
-    ).bind(now).all();
-    await recordPressureSample(db, now, results[0].activeTasks, Math.max(0, Date.now() - now));
+    const { results } = await db.prepare(`
+      SELECT (SELECT COUNT(*) FROM chat_load WHERE kind = 'task' AND expires_at > ?) AS activeTasks
+      WHERE ${PRESSURE_RUN_MISSING}
+    `).bind(now, runKey).all();
+    if (results.length) {
+      await recordPressureSample(db, now, results[0].activeTasks, Math.max(0, Date.now() - now), runKey);
+    }
     return new Response(null, { status: 204 });
   } catch {
     console.warn('定时压力采样失败');
