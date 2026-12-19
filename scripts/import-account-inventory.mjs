@@ -44,9 +44,105 @@ function validateUsage(usage,name) {
   }
 }
 
+// Recompute every signed change on the frozen copy. Never use a matching
+// administrator total or a pre-existing seal as a substitute for evidence.
+function auditDeleted(sql,legacy,review,owners,ids,markers) {
+  const entries=new Map(), retirements=new Map(), captured=new Map();
+  const base={c6:legacy.c6 ?? 0,n:legacy.n ?? 0};
+  const tables=['deleted_total','deleted_entry'];
+  const present=tables.filter(t=>sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t));
+  const fail=id=>{throw Error('Deleted ledger reconciliation required: '+id);};
+  let total=base;
+  if (present.length || tables.some(t=>review.tables?.[t])) {
+    if (present.length!==2) fail('incomplete production snapshot');
+    for (const table of tables) {
+      const expected=review.tables?.[table], actual=tableDigest(sql,table);
+      if (!expected || actual.count!==expected.count || actual.sha256!==expected.sha256) fail(table);
+    }
+    const totals=sql.prepare('SELECT * FROM deleted_total').all();
+    if (totals.length) {
+      total=totals[0];
+      if (totals.length!==1 || total.id!==1 || total.base_c6!==base.c6 || total.base_n!==base.n ||
+          !amount(total.c6) || !amount(total.n)) fail('historical base');
+    }
+    let c6=BigInt(base.c6), n=BigInt(base.n);
+    const tombstone=sql.prepare('SELECT 1 FROM conv_retired_generation WHERE user_name=? AND generation IN (?,?)');
+    for (const row of sql.prepare('SELECT * FROM deleted_entry').iterate()) {
+      const {receipt:id,username:user,generation:g,source,estimate,actual,included,started}=row;
+      const account=user+'_'+g;
+      if (!totals.length || entries.has(id) || !/^[a-z]{1,8}$/.test(user) ||
+          !/^[a-zA-Z0-9-]{1,100}$/.test(g) || g==='g0' || !tombstone.get(user,g,g==='legacy'?'g0':g) ||
+          ![estimate,included,started].every(amount) || (actual!==null && !amount(actual)) ||
+          ![0,1].includes(row.n) || (source!=='retire' && row.n)) fail(id);
+      entries.set(id,row);
+      if (source==='retire') {
+        if (id!=='adel_'+account || actual===null || estimate || included || (!row.n && actual)) fail(id);
+        retirements.set(account,actual);
+      } else if (source==='fold') {
+        if ((id!=='fold_'+account && !(g==='legacy' && id==='fold_'+user+'_g0')) ||
+            actual!==0 || estimate || included || !/^[a-f0-9]{64}$/.test(row.revision)) fail(id);
+      } else {
+        if (!id.startsWith('pend_'+user+'_') || id.length<=user.length+6 ||
+            (owners.has(id) && owners.get(id)!==g) || !['pending','promoted','actual','prior','late','legacy'].includes(source)) fail(id);
+        if (source==='prior' && (actual!==null || included!==estimate)) fail(id);
+        if (source==='actual' || source==='promoted') {
+          if (included!==(source==='actual'?actual:estimate)) fail(id);
+          captured.set(account,(captured.get(account) || 0n)+BigInt(included));
+        }
+        if (['pending','late'].includes(source) && included) fail(id);
+        if (source==='legacy' && included!==0 && included!==estimate && included!==legacy.pp?.[id]?.c) fail(id);
+        if (source!=='legacy' && (legacy.st?.[id]!=null || legacy.pp?.[id]!=null)) fail(id);
+        owners.set(id,g);
+        ids.add(id);
+      }
+      c6+=BigInt(actual ?? estimate)-BigInt(included);
+      n+=BigInt(row.n);
+    }
+    for (const row of entries.values()) {
+      if (!['pending','promoted','actual','prior','late'].includes(row.source)) continue;
+      const account=row.username+'_'+row.generation;
+      if (!retirements.has(account) || (captured.get(account) || 0n)>BigInt(retirements.get(account))) fail(row.receipt);
+    }
+    if (c6!==BigInt(total.c6) || n!==BigInt(total.n)) fail('replayed total');
+  }
+  for (const {account,marker} of markers) {
+    if (marker.v!==2) continue;
+    if (!retirements.has(account)) fail(account);
+    for (const id of marker.p || []) if (entries.get(id)?.source!=='pending') fail(id);
+    for (const id of marker.s || []) if (!['actual','promoted','prior'].includes(entries.get(id)?.source)) fail(id);
+  }
+  return {entries,total};
+}
+
+// In the old KV ledger pp.c is the actual, but the prepaid amount and a
+// possibly lost refund cannot be inferred from the aggregate. Require an
+// independently reconciled opening balance and a per-ID replacement record.
+function auditLegacyActuals(legacy,markers,weekly,entries,owners,review) {
+  const actuals=new Set(Object.keys(legacy.pp || {})), prepaid=new Set();
+  for (const {marker} of markers) if (marker.v!==2)
+    for (const id of marker.p || []) prepaid.add(id);
+  for (const [id,w] of weekly)
+    if (owners.has(id) && !entries.has(id) && w.status==='actual') actuals.add(id);
+  if (!actuals.size) return;
+  const proof=review.deletedLegacy;
+  if (!amount(proof?.beforeMicros) || !record(proof.actuals) || Object.keys(proof.actuals).length!==actuals.size)
+    throw Error('Missing independent deleted actuals');
+  let sum=BigInt(proof.beforeMicros);
+  for (const id of actuals) {
+    const p=proof.actuals[id], w=weekly.get(id);
+    if (!owners.has(id) || !amount(p?.actual) || !amount(p.included) || p.generation!==owners.get(id) ||
+        (prepaid.has(id) && (!amount(p.estimate) || p.included!==p.estimate)) ||
+        (legacy.pp?.[id] && legacy.pp[id].c!==p.actual) ||
+        (w && (w.status!=='actual' || w.micros!==p.actual || w.started!==p.started)))
+      throw Error('Deleted actual conflict: '+id);
+    sum+=BigInt(p.actual)-BigInt(p.included);
+  }
+  if (sum!==BigInt(legacy.c6)) throw Error('Historical deleted adjustments mismatch');
+}
+
 // pp.c is the reservation, not the actual amount. Historical pp.t is a
 // settlement timestamp, not the start time. Never infer one from the other.
-function auditWeekly(sql, values, users, retired, review) {
+function auditWeekly(sql, values, users, retired, review, entries) {
   const has = name => sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
   const problems = [];
   const rows = new Map();
@@ -68,6 +164,10 @@ function auditWeekly(sql, values, users, retired, review) {
       if (retired.has(id)) {
         if (retired.get(id)!==(g==='g0'?'legacy':g) || owner?.aliases.includes(g))
           fail(id,'retired generation conflict');
+        const e=entries.get(id);
+        if (e && (e.started!==started || (status==='actual' ? e.actual!==micros
+          : e.actual!==null || e.estimate!==micros || e.source==='prior')))
+          fail(id,'deleted receipt time, amount or status conflict');
         continue;
       }
       if (!owner || owner.g!==g) { fail(id,'weekly owner or generation mismatch'); continue; }
@@ -171,7 +271,7 @@ export function importInventory(sql, { accounts, values }, review) {
     }
     // Old deletion markers also record receipt IDs folded into retired balances.
     // A contradictory active owner requires reconciliation even if its review totals match.
-    const retiredOwners = new Map();
+    const retiredOwners = new Map(), markers=[];
     for (const [key,raw] of Object.entries(values)) {
       if (!key.startsWith('udel_')) continue;
       const marker=JSON.parse(raw);
@@ -179,6 +279,7 @@ export function importInventory(sql, { accounts, values }, review) {
       if (!parts || !record(marker)) throw Error('Invalid retired billing marker: '+key);
       const [,name,generation] = parts;
       const owner = generation === 'g0' ? 'legacy' : generation;
+      markers.push({account:name+'_'+owner,marker});
       const prefix = 'pend_'+name+'_';
       for (const field of ['p','s']) {
         if (!(field in marker)) continue;
@@ -193,6 +294,7 @@ export function importInventory(sql, { accounts, values }, review) {
         }
       }
     }
+    const {entries,total}=auditDeleted(sql,legacyDeleted,review,retiredOwners,deletedReceipts,markers);
     const charge = registry.prepare(`INSERT INTO account_charge(user_name,generation,receipt,started,model,micros,searched,status)
       VALUES (?,?,?,?,?,?,0,?)`);
     const cleanup = registry.prepare('INSERT INTO account_cleanup_key VALUES (?,?,?)');
@@ -226,7 +328,8 @@ export function importInventory(sql, { accounts, values }, review) {
         VALUES (?,?,?,?,'active',1,?,?,?,?)`).run(name,g,epoch,u.ph,u.ip || '',u.dev || '',values['umodel_'+name] || '',base);
       users.set(name,{g,usage,aliases,pendingCount:0,pendingMicros:0,actualCount:0,actualMicros:0});
     }
-    const weekly=auditWeekly(sql,values,users,retiredOwners,review);
+    const weekly=auditWeekly(sql,values,users,retiredOwners,review,entries);
+    auditLegacyActuals(legacyDeleted,markers,weekly,entries,retiredOwners,review);
     for (const [key,value] of Object.entries(values)) {
       const m = /^(user|tokens|hist|convs|conv|convdel|umodel|pend)_([a-z]{1,8})(?:_(.+))?$/.exec(key);
       if (!m) {
@@ -290,7 +393,7 @@ export function importInventory(sql, { accounts, values }, review) {
           totals.pendingCount!==owner.pendingCount || totals.pendingMicros!==owner.pendingMicros)
         throw Error('Independent billing totals mismatch: '+name);
     }
-    const micros = legacyDeleted.c6 ?? 0, count = legacyDeleted.n ?? 0;
+    const micros=total.c6, count=total.n;
     if (![micros,count].every(n => Number.isSafeInteger(n) && n>=0)) throw Error('Invalid historical total');
     if (micros!==review.deletedMicros || count!==review.deletedCount) throw Error('Historical totals mismatch');
     if (!sealed) importHistory(sql,accounts,values,review);

@@ -433,3 +433,73 @@ test('KV fallback blocks even if review includes the key',async()=>{
   f.put('weekly_actual_pend_uaa_a','{}');
   assert.throws(f.run,/KV actual awaiting D1 replay/);
 });
+
+async function retiredCopy() {
+  const f=await fixture(), sql=f.db.sql;
+  sql.exec(`CREATE TABLE deleted_total(id,base_c6,base_n,c6,n);
+    CREATE TABLE deleted_entry(receipt,username,generation,source,started,estimate,actual,included,n,revision);
+    INSERT INTO deleted_total VALUES(1,5300,20,5355,21);
+    INSERT INTO deleted_entry VALUES('adel_olda_retired','olda','retired','retire',2,0,55,0,1,NULL);
+    INSERT INTO deleted_entry VALUES('pend_olda_w-x','olda','retired','pending',1,1000,0,0,0,NULL);
+    INSERT INTO chat_weekly_receipt VALUES('olda','retired',1,'pend_olda_w-x',0,'actual')`);
+  f.put('udel_olda_retired',JSON.stringify({v:2,p:['pend_olda_w-x'],s:[]}));
+  f.review.deletedCount=21;
+  f.review.deletedMicros=5355;
+  f.freezeBilling=()=>{
+    for (const table of ['deleted_total','deleted_entry','chat_weekly_receipt'])
+      f.review.tables[table]=tableDigest(sql,table);
+  };
+  f.freezeBilling();
+  return f;
+}
+test('frozen deleted D1 entries replace the KV opening exactly once, even on a sealed copy',async t=>{
+  const f=await retiredCopy(),sql=f.db.sql;t.after(()=>sql.close());
+  f.run();f.run();
+  assert.deepEqual({...sql.prepare('SELECT * FROM account_inventory').get()},{id:1,deleted_count:21,deleted_micros:5355});
+  assert.equal(sql.prepare("SELECT count(*) n FROM account_charge WHERE receipt='pend_olda_w-x'").get().n,0);
+  sql.exec('UPDATE deleted_total SET c6=6355');
+  assert.throws(f.run,/deleted_total/);
+});
+for (const change of [
+  "UPDATE deleted_total SET c6=6355",
+  "UPDATE deleted_entry SET actual=1000 WHERE source='pending'; UPDATE deleted_total SET c6=6355",
+  "DELETE FROM deleted_entry WHERE source='pending'",
+  "UPDATE deleted_entry SET generation='other' WHERE source='pending'",
+  "UPDATE deleted_entry SET started=0 WHERE source='pending'",
+  "UPDATE deleted_total SET base_c6=4300",
+  "UPDATE deleted_entry SET included=-1 WHERE source='pending'"
+]) test('frozen copied totals cannot override evidence: '+change,async t=>{
+  const f=await retiredCopy(),sql=f.db.sql;t.after(()=>sql.close());
+  sql.exec(change);
+  f.freezeBilling();
+  f.review.deletedMicros=sql.prepare('SELECT c6 FROM deleted_total').get().c6;
+  assert.throws(f.run,/Deleted ledger|Weekly reconciliation/);
+  assert.equal(sql.prepare('SELECT count(*) n FROM account_inventory').get().n,0);
+});
+test('v2 markers require the D1 journal and independent digests',async t=>{
+  const f=await retiredCopy(),sql=f.db.sql;t.after(()=>sql.close());
+  delete f.review.tables.deleted_entry;
+  assert.throws(f.run,/deleted_entry/);
+  sql.exec('DROP TABLE deleted_total; DROP TABLE deleted_entry');
+  delete f.review.tables.deleted_total;
+  f.review.deletedCount=20;f.review.deletedMicros=5300;
+  assert.throws(f.run,/Deleted ledger/);
+});
+test('a clipped legacy refund is blocked even when the reviewed KV total matches',async t=>{
+  const f=await fixture(),sql=f.db.sql;t.after(()=>sql.close());
+  const id='pend_olda_w-old';
+  f.put('udel_olda_retired',JSON.stringify({p:[id],s:[]}));
+  sql.prepare("INSERT INTO chat_weekly_receipt VALUES('olda','retired',1,?,0,'actual')").run(id);
+  f.review.tables.chat_weekly_receipt=tableDigest(sql,'chat_weekly_receipt');
+  const ledger={c6:1055,n:20,pp:{[id]:{c:0,t:2}}};
+  f.put('cost_deleted',JSON.stringify(ledger));
+  f.review.deletedMicros=1055;
+  assert.throws(f.run,/independent deleted actuals/);
+  f.review.deletedLegacy={beforeMicros:1055,actuals:{[id]:{generation:'retired',started:1,estimate:1000,actual:0,included:1000}}};
+  assert.throws(f.run,/Historical deleted adjustments mismatch/);
+  assert.equal(sql.prepare('SELECT count(*) n FROM account_inventory').get().n,0);
+  ledger.c6=f.review.deletedMicros=55;
+  f.put('cost_deleted',JSON.stringify(ledger));
+  f.run();f.run();
+  assert.equal(sql.prepare('SELECT deleted_micros FROM account_inventory').get().deleted_micros,55);
+});

@@ -81,3 +81,10 @@ node scripts/import-account-inventory.mjs inventory.json local-d1-copy.sqlite ap
 * 如果周表已确认实际费用且仍有同编号的 pend，累计基数没有对应 st 或 pp，需独立证明该笔未计入累计基数。在 `unbookedActual[收据编号]` 填入已核准的实际微元数，并在对应 `billing[用户名]` 提供这类新增实际行的 `actualCount` 和 `actualMicros`。零费用也要逐笔核对。其余待导入估算仍使用 `pendingCount` 和 `pendingMicros`。不得从待导入数据自动生成这些批准值。
 * `Weekly reconciliation required` 逐项列出收据编号和原因。核对所有权、代际、请求开始时间、预扣、实际及是否已经入账。任何冲突都回滚整个导入事务。修复独立证据后从冻结副本重新演练。保留封存摘要、旧系统墓碑和回滚快照，遵循上文切换及回滚流程。
 * 运行时若命中同一代际同编号的矛盾金额、时间或从实际退回估算的状态，余额查询和预扣关闭并返回 503。此时先核账。禁止将尚未切换的 Worker 接入生产。
+
+### 已删除账号累计账本的冻结核验
+
+1. 兼容版升级后，保留旧 KV `cost_deleted` 原值及 `udel_` 标记。完整保留同一冻结点的 D1 `deleted_total` 和 `deleted_entry` 表及触发器。两表即使为空也要在 `review.tables` 分别提供独立的 count、sha256，计算口径同上。一张表缺失、摘要不符、v2 标记没有对应 D1 退役行都要停止切换。
+2. 旧 KV 只提供历史基数。离线导入器核对基数、墓碑、代际、收据归属、估算和实际，逐行用整数重算 `(actual ?? estimate) - included` 及人数增量。重算结果必须同时等于 D1 单例和独立的 `deletedMicros`、`deletedCount`。单例已经包含基数，只导入一次。冻结周表中的实际金额必须与同编号退役收据一致，零费用也检查。不得从快照自动填充核准值。
+3. 旧 KV 的 pp 或尚无新流水佐证的退役周实际须提供额外的独立核对记录 `deletedLegacy`。其中 `beforeMicros` 为旧基数扣除该组替换净差额之前的累计值，`actuals` 以收据编号为键，每项填写 generation（旧别名统一为 legacy）、started、estimate、included、actual。p 内编号的 included 必须等于原预扣。用该组实际金额减去已包含金额重放后，必须与 KV 历史总额相符。例如原累计 55，已预扣 1000，实际为 0，替换前为 1055，替换后必须回到 55。只有汇总或缺少独立归属依据时保留原始材料，先人工核对。
+4. 冻结后无论首次导入还是复核旧封存副本，冲突都会中止事务。D1 与 KV 之外没有独立证据时，无法从已经丢失的旧流水恢复精确历史，不能用新表为旧差错背书。此脚本仅在本地副本运行，不会启用待切换账号系统。
