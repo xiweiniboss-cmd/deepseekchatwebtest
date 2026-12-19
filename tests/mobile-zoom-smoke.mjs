@@ -83,6 +83,8 @@ for (const sel of ['#newBtn', '#sendBtn', '#imgBtn', '#webSwitch', '#input']) {
 // 4. input focus + typing, scrolling, pet triple-tap and drag
 await page.click('#input'); await page.keyboard.type('hello'); assert.equal(await page.inputValue('#input'), 'hello');
 await page.evaluate(() => { const c = document.getElementById('chat'); for (let i = 0; i < 40; i++) { const d = document.createElement('div'); d.className = 'msg ai'; d.textContent = 'line ' + i; c.appendChild(d); } });
+// Let Chromium commit the newly scrollable layer before dispatching the gesture.
+await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 await cdp.send('Input.synthesizeScrollGesture', { x: 195, y: 300, yDistance: -300, speed: 800 }); await page.waitForTimeout(400);
 assert.ok(await page.evaluate(() => document.getElementById('chat').scrollTop) > 100);
 const pet = await page.locator('#dsh-closure-pet').boundingBox();

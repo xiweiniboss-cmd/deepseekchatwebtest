@@ -71,7 +71,7 @@ try {
  // The user center reads the authenticated server balance only while open.
  assert(!seen.some(([,url])=>url==='/api/user/balance'));
  let reads = 0;
- const monday = Date.parse('2027-01-04T00:00:00+08:00');
+ let monday = Date.parse('2027-01-04T00:00:00+08:00');
  await pg.route('**/api/user/balance', async route=>{
    assert.equal(route.request().headers().authorization,'Bearer fixture-token');
    const first = ++reads===1;
@@ -137,8 +137,25 @@ try {
    await pg.evaluate(()=>refreshUserBalance());
    assert.equal(await pg.locator('#balancePercent').textContent(),percent);
    assert.equal(await meter.evaluate(m=>m.value),value);
+   assert(await pg.locator('#balanceFill').evaluate((fill,v)=>v===1000000
+     ? fill.offsetWidth===fill.parentNode.offsetWidth
+     : fill.offsetWidth>0 && fill.offsetWidth<fill.parentNode.offsetWidth,value));
    assert.equal(await panel.evaluate(el=>el.getAnimations({subtree:true}).length),0);
  }
+ await pg.emulateMedia({forcedColors:'active',reducedMotion:'reduce'});
+ for(const width of [320,390,1280]){
+   await pg.setViewportSize({width,height:720});
+   for(const [value,amount,percent] of [[0,'¥0.00','0%'],[1,'¥0.000001','<0.1%'],[200000,'¥0.20','20%'],[999999,'¥0.999999','>99.9%'],[1000000,'¥1.00','100%']]){
+     remaining=value;
+     await pg.evaluate(()=>refreshUserBalance());
+     assert.equal(await pg.locator('#balanceAmount').textContent(),amount);
+     assert.equal(await pg.locator('#balancePercent').textContent(),percent);
+     assert.deepEqual(await meter.evaluate(m=>[m.value,m.max,getComputedStyle(m).opacity]),[value,1000000,'1']);
+     assert(await panel.evaluate(el=>el.clientWidth>=el.scrollWidth && el.getAnimations({subtree:true}).length===0));
+   }
+ }
+ await pg.emulateMedia({forcedColors:'none',reducedMotion:'reduce'});
+ console.log('PASS forced colors, reduced motion, 320/390/1280, exact 0/1/200000/999999/1000000 micros.');
  await pg.emulateMedia({reducedMotion:'no-preference'});
  await pg.keyboard.press('Escape');
  assert.equal(await panel.evaluate(el=>el.getAnimations({subtree:true}).length),0);
@@ -148,6 +165,8 @@ try {
  console.log('PASS balance gauge: live changes, full/low/near-zero, reduced motion, responsive layouts, cleanup.');
  const send=async text=>{await pg.locator('#input').fill(text);await pg.locator('#sendBtn').click();};
  await pg.waitForFunction(()=>window.chatTsReady);
+ // Advance the fixture clock between independent weeks. Never rewind a live session.
+ monday += 7*86400000;
  // A first refusal restores the prompt. While paused even Enter must stay local.
  let attempts=0;
  await pg.route('**/api/chat', async route=>{
@@ -166,6 +185,7 @@ try {
  assert.equal(saves.length,0);
  assert.equal(await pg.locator('#balanceNotice').textContent(),'');
  await pg.unroute('**/api/chat');
+ monday += 7*86400000;
  // Opening the user center on a depleted account also pauses sending.
  await pg.route('**/api/user/balance', route=>route.fulfill({json:{ok:true,limitMicros:1000000,
    spentMicros:1000200,balanceMicros:0,estimated:false,serverTime:monday-1500,resetsAt:monday}}),{times:1});
@@ -386,6 +406,70 @@ try {
  assert(!seen.some(([method,p])=>method==='POST'&&(p==='/api/chat/send'||p==='/api/feedback')));
  console.log('PASS real Chromium forced WebP, save-data, three taps, stationary invite, drag, opens/closes and pet bubbles resume.');
  await petPage.ctx.close();
+ {
+ const draftPage=await page();
+ const dp=draftPage.pg;
+ await dp.waitForFunction(()=>window.chatTsReady);
+ const savedBefore=saves.length;
+ await dp.evaluate(()=>{
+   const real=window.fetch;
+   window.fetch=(path,opts)=>path!=='/api/chat'?real(path,opts):new Promise(resolve=>{
+     // Intentionally deliver after abort, as with a buffered response.
+     window.refuse=status=>resolve(Response.json({ok:false,code:{
+       429:'weekly_balance_exhausted',409:'weekly_balance_changed',503:'weekly_balance_unavailable'
+     }[status]},{status}));
+   });
+   window.confirm=()=>true;
+   setModel('deepseek-v4-flash');
+ });
+ async function picture(color){
+   await dp.evaluate(color=>{
+     const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+     ctx.fillStyle=color;ctx.fillRect(0,0,300,150);
+     const dt=new DataTransfer();
+     dt.items.add(new File([Uint8Array.from(atob(canvas.toDataURL().split(',')[1]),c=>c.charCodeAt(0))],'local.png',{type:'image/png'}));
+     $('imgInput').files=dt.files;
+     $('imgInput').dispatchEvent(new Event('change'));
+   },color);
+   await dp.waitForFunction(()=>!imageBusy && pendingImage);
+   return dp.evaluate(()=>pendingImage);
+ }
+ const original=await picture('red');
+ await dp.locator('#input').fill('  草稿 A  ');
+ await dp.evaluate(()=>{window.originalConv=activeConv;send();newConversation();});
+ await dp.locator('#input').fill('草稿 B');
+ const other=await picture('blue');
+ assert.notEqual(original,other);
+ await dp.evaluate(()=>refuse(429));
+ await dp.waitForFunction(()=>!sending);
+ assert.deepEqual(await dp.evaluate(()=>[$('input').value,pendingImage]),['草稿 B',other]);
+ await dp.evaluate(()=>{useConversationList([]);return openConv(originalConv.id);});
+ assert.deepEqual(await dp.evaluate(()=>[$('input').value,pendingImage]),['  草稿 A  ',original]);
+ await dp.evaluate(()=>send());
+ await dp.locator('#input').fill('新的输入');
+ await picture('blue');
+ await dp.evaluate(()=>refuse(409));
+ await dp.waitForFunction(()=>!sending);
+ assert.deepEqual(await dp.evaluate(()=>[$('input').value,pendingImage]),['新的输入',other]);
+ await dp.locator('#recoverDraft').click();
+ assert.deepEqual(await dp.evaluate(()=>[$('input').value,pendingImage]),['  草稿 A  ',original]);
+ await dp.evaluate(()=>{send();refuse(503);});
+ await dp.waitForFunction(()=>!sending);
+ assert.deepEqual(await dp.evaluate(()=>[$('input').value,pendingImage,messages.length]),['  草稿 A  ',original,0]);
+ await dp.evaluate(()=>{
+   messages.push({role:'user',content:'Q'},{role:'assistant',content:'原回答'});
+   renderMessages();regenMsg(1);refuse(429);
+ });
+ await dp.waitForFunction(()=>!sending);
+ assert.equal(await dp.evaluate(()=>messages[1].content),'原回答');
+ await dp.evaluate(()=>{send();doLogout();authToken='bob';authUser='bob';refuse(429);});
+ await dp.waitForFunction(()=>!sending);
+ assert.deepEqual(await dp.evaluate(()=>[$('input').value,pendingImage,convRecords.size,balancePauseTimer,messages.length]),['',null,0,null,0]);
+ assert.equal(saves.length,savedBefore);
+ assert.deepEqual(draftPage.errors,[]);
+ await draftPage.ctx.close();
+ console.log('PASS 429/409/503, delayed after navigation, two real file selections, queued drafts, regeneration and account isolation.');
+ }
  needsChallenge=true;
  const before=seen.length;
  const login=await page({loginForm:true});
