@@ -230,6 +230,30 @@ body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-stick
 #thinkBox.open{ opacity:1; visibility:visible; transform:none; transition:opacity .16s ease, transform .22s cubic-bezier(.2,.9,.3,1.15), visibility 0s; }
 #thinkHead{ font-size:13px; margin-bottom:12px; color:var(--text); font-weight:600; }
 #thinkHead #effortName{ font-size:13px; }
+#effortWrap.fast #effortBtnName::after,
+#effortWrap.fast #effortName::after,
+#effortTicks span:first-child::after{
+  content:""; display:inline-block; width:.87em; height:1.08em; margin-left:3px; vertical-align:-.13em;
+  background:currentColor;
+  --bolt:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 25'%3E%3Cpath d='M14 1 1.5 15H9L6 24 18.5 10H11Z' stroke='black' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E");
+  -webkit-mask:var(--bolt) center/contain no-repeat;
+  mask:var(--bolt) center/contain no-repeat;
+}
+@media (max-width:460px){ #effortWrap.fast .ds-chev{ display:none; } }
+@media (max-width:334px){ #toolRow{ gap:2px; } #toolRow .ds-chip, #webBox{ padding-inline:2px; } }
+#effortHint{
+  position:absolute; left:-1px; right:-1px; bottom:calc(100% + 8px);
+  padding:9px 0; text-align:center; font-size:13px; color:var(--cl-cyan, var(--text));
+  background:inherit; border:inherit; border-radius:inherit; corner-shape:inherit; box-shadow:inherit;
+  pointer-events:none; opacity:0;
+}
+#effortWrap.fast #thinkBox.open #effortHint{ animation:effort-hint 3s ease-in-out; }
+/* 淡入 0.5 秒，停留 2 秒，淡出 0.5 秒。 */
+@keyframes effort-hint{
+  0%,100%{ opacity:0; transform:translateY(var(--hint-offset, 8px)); }
+  16.6667%,83.3333%{ opacity:1; transform:translateY(0); }
+}
+@media (prefers-reduced-motion:reduce){ #effortHint{ --hint-offset:0px; } }
 #effortRail{ --p:0; --thumb:26px; position:relative; height:26px; }
 #effortRail::before, #effortRail::after{ content:""; position:absolute; left:0; top:0; height:26px; border-radius:999px; pointer-events:none; }
 #effortRail::before{ right:0; background:rgba(255,255,255,.08); box-shadow:inset 0 1px 3px rgba(0,0,0,.45); }
@@ -374,11 +398,12 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
       <option value="deepseek-v4-pro">V4 Pro</option>
     </select>
     <div id="effortWrap">
-    <button type="button" id="effortBtn" class="ds-chip" aria-haspopup="dialog" aria-expanded="false" aria-controls="thinkBox" title="推理等级"><span id="effortBtnName">关闭</span><svg class="ds-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
+    <button type="button" id="effortBtn" class="ds-chip" aria-haspopup="dialog" aria-expanded="false" aria-controls="thinkBox" title="推理等级"><span id="effortBtnName">快速</span><svg class="ds-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
     <div id="thinkBox" role="dialog" aria-label="推理等级">
-      <div id="thinkHead"><span>推理等级</span><span id="effortName">关闭</span></div>
+      <div id="effortHint" aria-hidden="true">更快的响应速度</div>
+      <div id="thinkHead"><span>推理等级</span><span id="effortName">快速</span></div>
       <div id="effortRail"><span class="ds-stars" aria-hidden="true"><i class="l0" style="--y:57.6%;--s:1.6px;--d:2.15s;--dl:-1.45s;--o:0.41"></i><i class="l0" style="--y:33.1%;--s:1.2px;--d:2.08s;--dl:-0.59s;--o:0.4"></i><i class="l0" style="--y:72.7%;--s:1.4px;--d:2.11s;--dl:-1.98s;--o:0.44"></i><i class="l0" style="--y:48.2%;--s:1.3px;--d:2.01s;--dl:-1.2s;--o:0.49"></i><i class="l0" style="--y:23.8%;--s:1.4px;--d:2.14s;--dl:-0.22s;--o:0.36"></i><i class="l0" style="--y:63.3%;--s:1.5px;--d:2.13s;--dl:-1.55s;--o:0.37"></i><i class="l0" style="--y:38.9%;--s:1.3px;--d:2.08s;--dl:-0.91s;--o:0.48"></i><i class="l1" style="--y:78.4%;--s:1.9px;--d:2.18s;--dl:-0.14s;--o:0.64"></i><i class="l1" style="--y:54.0%;--s:2.0px;--d:2.27s;--dl:-1.52s;--o:0.62"></i><i class="l1" style="--y:29.5%;--s:2.2px;--d:2.23s;--dl:-0.67s;--o:0.64"></i><i class="l1" style="--y:69.1%;--s:2.1px;--d:2.21s;--dl:-1.99s;--o:0.62"></i><i class="l1" style="--y:44.7%;--s:1.9px;--d:2.17s;--dl:-1.0s;--o:0.55"></i><i class="l1" style="--y:20.2%;--s:2.2px;--d:2.3s;--dl:-0.26s;--o:0.59"></i><i class="l2" style="--y:59.8%;--s:2.8px;--d:2.41s;--dl:-1.67s;--o:0.7"></i><i class="l2" style="--y:35.3%;--s:2.6px;--d:2.55s;--dl:-0.93s;--o:0.76"></i><i class="l2" style="--y:74.9%;--s:2.9px;--d:2.55s;--dl:-2.51s;--o:0.76"></i><i class="l2" style="--y:50.4%;--s:2.6px;--d:2.44s;--dl:-1.44s;--o:0.75"></i><i class="l2" style="--y:26.0%;--s:2.7px;--d:2.45s;--dl:-0.57s;--o:0.77"></i><i class="l2" style="--y:65.5%;--s:2.6px;--d:2.45s;--dl:-2.1s;--o:0.78"></i><i class="l3" style="--y:41.1%;--s:3.7px;--d:2.58s;--dl:-1.06s;--o:0.91"></i><i class="l3" style="--y:80.6%;--s:3.5px;--d:2.71s;--dl:-0.21s;--o:0.96"></i><i class="l3" style="--y:56.2%;--s:3.6px;--d:2.56s;--dl:-1.82s;--o:0.98"></i><i class="l3" style="--y:31.7%;--s:3.5px;--d:2.75s;--dl:-0.7s;--o:0.9"></i><i class="l3" style="--y:71.3%;--s:3.3px;--d:2.62s;--dl:-2.51s;--o:0.99"></i></span><input type="range" id="effortSlider" min="0" max="3" step="1" value="0" aria-label="推理等级"></div>
-      <div id="effortTicks"><span>关闭</span><span>低</span><span>高</span><span>最高</span></div>
+      <div id="effortTicks"><span>快速</span><span>低</span><span>高</span><span>最高</span></div>
     </div>
     </div>
     <button type="button" id="webBox" role="switch" aria-checked="false"><span class="webLabel">联网搜索</span><span id="webSwitch" class="switch" aria-hidden="true"><span class="knob"></span></span></button>
@@ -1044,9 +1069,9 @@ $('input').addEventListener('keydown', function(e){
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
 });
 $('sendBtn').onclick = function(){ sending ? stopGen() : send(); };
-// 推理等级滑杆：关闭 / 低(low) / 高(high) / 最高(max)
+// 推理等级滑杆：快速(off) / 低(low) / 高(high) / 最高(max)
 // 联网搜索：点击文字或滑块均可切换。
-var EFFORTS = [{k:'off',n:'关闭'},{k:'low',n:'低'},{k:'high',n:'高'},{k:'max',n:'最高'}];
+var EFFORTS = [{k:'off',n:'快速'},{k:'low',n:'低'},{k:'high',n:'高'},{k:'max',n:'最高'}];
 // 模型与推理等级相互独立：下拉框选模型（存 ds_model），滑杆选推理等级（存 ds_effort），互不联动
 var MODELS = ['deepseek-v4-flash', 'deepseek-v4-pro'];
 var effortIdx = 0, webOn = false, curModel = 'deepseek-v4-flash';
@@ -1067,6 +1092,9 @@ function syncThinkUI(){
   var rail = $('effortRail');
   if (rail) { rail.style.setProperty('--p', String(p / 100)); rail.classList.toggle('max', effortIdx === EFFORTS.length - 1); }
   s.setAttribute('aria-valuetext', EFFORTS[effortIdx].n);
+  $('effortWrap').classList.toggle('fast', effortIdx === 0);
+  if (effortIdx === 0) s.setAttribute('aria-describedby', 'effortHint');
+  else s.removeAttribute('aria-describedby');
   var eb = $('effortBtn');
   if (eb) { $('effortBtnName').textContent = EFFORTS[effortIdx].n; eb.classList.toggle('lvl', effortIdx > 0); eb.classList.toggle('max', effortIdx === EFFORTS.length - 1); }
   var ts = document.querySelectorAll('#effortTicks span');
@@ -2047,9 +2075,7 @@ async function refreshConvList(){
   try{
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
-    if(token !== authToken || seq !== listRequest) return;
-    if(j.migration === 'pending') $('histList').textContent = j.error;
-    else if(j.ok) useConversationList(j.convs || []);
+    if(token === authToken && seq === listRequest && j.ok) useConversationList(j.convs || []);
   }catch(e){}
 }
 function openHist(){ refreshConvList(); var w=$('histWrap'); if(w) w.classList.add('show'); }
@@ -2138,7 +2164,7 @@ async function loadHistory(){
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
     if (token !== authToken || seq !== navigation || listSeq !== listRequest) return;
-    if(!j.ok){ if(r.status===401) showLogin(); else if(j.migration==='pending') $('histList').textContent=j.error; return; }
+    if(!j.ok){ if(r.status===401) showLogin(); return; }
     useConversationList(j.convs || []);
     if(convListCache.length) openConv(convListCache[0].id);
     else renderMessages();
