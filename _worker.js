@@ -729,6 +729,7 @@ async function ensureConvDbNow(db) {
       receipt TEXT NOT NULL, micros INTEGER NOT NULL, status TEXT NOT NULL,
       PRIMARY KEY (user_name, generation, started, receipt)
     )`),
+    ...WEEKLY_JOBS.map(sql=>db.prepare(sql)),
     db.prepare(`CREATE INDEX IF NOT EXISTS weekly_receipt_age ON chat_weekly_receipt(started)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS conv_index (
       user_name TEXT NOT NULL,
@@ -1619,9 +1620,14 @@ function stPut(obj, key, c6, field){
   const st = obj[field] && typeof obj[field] === 'object' ? obj[field] : {};
   const now = Date.now();
   st[key] = { c: c6, t: now };
-  // 只留 30 天内的（和预记账过期时间对齐），最多 300 条
-  for (const k of Object.keys(st)) { const v = st[k]; if (v && typeof v === 'object' && now - num0(v.t) > (PEND_TTL + 24 * 3600) * 1000) delete st[k]; }
-  const ks = Object.keys(st);
+  // Keep promoted weekly estimates until replaced. The old 300-entry
+  // buffer alone cannot prove whether a late receipt was already charged.
+  for (const k of Object.keys(st)) {
+    const v = st[k];
+    if (v?.started && field==='st') continue;
+    if (v && typeof v==='object' && now-num0(v.t) > (PEND_TTL+86400)*1000) delete st[k];
+  }
+  const ks = Object.keys(st).filter(k=>!st[k]?.started);
   if (field === 'st' && ks.length > 300) for (const k of ks.slice(0, ks.length - 300)) delete st[k];
   obj[field] = st;
 }
@@ -1647,11 +1653,13 @@ async function addDeletedCost(kv, c6, n, o2){
   o2 = o2 || {};
   let d = { c6: 0, n: 0 };
   const dr = await kv.get('cost_deleted');
-  if (dr) { try { d = JSON.parse(dr) || d; } catch(e){} }
+  if (dr) d = JSON.parse(dr);
   let add = Math.round(num0(c6));
   if (o2.stKey) { if (d.st && d.st[o2.stKey] != null) return false; stPut(d, o2.stKey, add); }
-  if (o2.takeKey && d.st && d.st[o2.takeKey] != null) { add -= stVal(d.st[o2.takeKey]); delete d.st[o2.takeKey]; }
-  if (!add && !n && !o2.stKey) return true;
+  if (o2.takeKey && d.pp?.[o2.takeKey] != null) return true;
+  if (o2.takeKey) stPut(d,o2.takeKey,o2.actual,'pp');
+  if (o2.takeKey && d.st && d.st[o2.takeKey] != null) { add = o2.actual - stVal(d.st[o2.takeKey]); delete d.st[o2.takeKey]; }
+  if (!add && !n && !o2.stKey && !o2.takeKey) return true;
   d.c6 = num0(d.c6) + add; d.n = num0(d.n) + num0(n);
   await kv.put('cost_deleted', JSON.stringify(d));
   return true;
@@ -1669,45 +1677,58 @@ async function recordUsage(kv, uname, model, usage, searched, pricing, now, opts
   opts = opts || {};
   pricing = pricing || DEFAULT_PRICING;
   now = now || Date.now();
-  const { costMicros, inputTokens: pt, outputTokens: ct, tier, peak, hit, miss } = chatUsageCharge(model, usage, searched, pricing, now);
+  const { costMicros, inputTokens: pt, outputTokens: ct, tier, peak, hit, miss } = opts.charge || chatUsageCharge(model, usage, searched, pricing, now);
   let delta = Math.round(num0(opts.extra6)) + costMicros;
   // 账号还在不在：代号变了（删了又同名注册），或有这个代号的删除标记，都算已删除。
-  // 读用户失败、或用户记录还读不到，都当作没变（和 handleChat 读不到代号时不传 gen 一致）
+  // Failed reads must leave the job intact. Never replace an unreadable ledger.
   let gone = false, mk = null;
   if (opts.gen) {
-    let cur = opts.gen;
-    try { const ur = await kv.get('user_' + uname); if (ur) cur = genOf(ur); } catch(e){}
-    if (cur !== opts.gen) gone = true;
-    try { mk = await kv.get('udel_' + uname + '_' + opts.gen); if (mk) gone = true; } catch(e){}
+    const ur = await kv.get('user_' + uname);
+    mk = await kv.get('udel_' + uname + '_' + opts.gen);
+    if (!ur && !mk) return false;
+    if (mk || !generationsEquivalent(genOf(ur),opts.gen)) gone = true;
   }
   if (gone) {
     // 删除时已并入合计的预记账（记在删除标记里），只补差额；已转正进已删合计的，由 takeKey 扣掉
     let prepaid = 0, m = null;
     const mkKey = 'udel_' + uname + '_' + opts.gen;
-    if (mk) { try { m = JSON.parse(mk); } catch(e){} }
-    if (opts.pendKey && markHas(m, opts.pendKey)) prepaid = num0(opts.pendC6);
+    if (!mk && opts.started) return false; // No proof of the amount folded at retirement.
+    if (mk) m = JSON.parse(mk);
+    if (opts.pendKey && m?.p?.includes(opts.pendKey)) prepaid = num0(opts.pendC6);
+    if (opts.pendKey && m?.s?.includes(opts.pendKey)) {
+      if (opts.promoted == null) return true;
+      prepaid = opts.promoted;
+    }
     try {
       // 删号时这笔预记账已并进合计或早已记过账（删除标记里有编号）：转正直接跳过
       if (opts.settleKey && markHas(m, opts.settleKey)) return true;
       if (opts.settleKey) { await addDeletedCost(kv, delta, 0, { stKey: opts.settleKey }); await markAdd(kv, mkKey, mk, opts.settleKey); return true; }
-      await addDeletedCost(kv, delta - prepaid, 0, prepaid ? {} : { takeKey: opts.pendKey });
+      await addDeletedCost(kv, delta - prepaid, 0, { takeKey: opts.pendKey, actual:delta });
       if (opts.pendKey) await markAdd(kv, mkKey, mk, opts.pendKey);
       return true;
     } catch(e){ return false; }
   }
   let o = null;
-  try { const v = await kv.get('tokens_' + uname); if (v) o = JSON.parse(v); } catch(e){}
-  if (!o || typeof o !== 'object') o = {};
-  // tokens_ 是别的代号留下的（旧账号删除时没清干净）：先把它并进已删合计，再从头记
-  if (opts.gen && o.g && o.g !== opts.gen) {
-    try { const c = await foldCost6(kv, uname, o, pricing); if (c) await addDeletedCost(kv, c, 0); } catch(e){ return false; }
-    o = {};
+  const v = await kv.get('tokens_' + uname);
+  o = v == null ? {} : JSON.parse(v);
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
+  if (opts.revision && o.weeklyRevision !== opts.revision && o.weeklyPrevious !== opts.revision) return false;
+  if (opts.pendKey && o.v2?.pp?.[opts.pendKey] != null) {
+    const prior = o.v2.pp[opts.pendKey];
+    if (prior.actual !== costMicros || prior.started !== now) throw Error('Conflicting KV receipt');
+    opts.written = o.weeklyRevision;
+    return true;
+  }
+  // 旧代际账本必须先核对，不能覆盖。
+  if (opts.gen && o.g && !generationsEquivalent(o.g,opts.gen)) {
+    return false; // Never overwrite a previous generation during replay.
   }
   // 转正幂等：这个编号已经入过账就什么都不做
   if (opts.settleKey && o.v2 && ((o.v2.st && o.v2.st[opts.settleKey] != null) || (o.v2.pp && o.v2.pp[opts.settleKey] != null))) return true;
   // 迟到的真实记账：只认 st 里明确记下的转正编号，扣掉当时的估算
   let adj = 0;
   if (opts.pendKey && o.v2 && o.v2.st && o.v2.st[opts.pendKey] != null) { adj = stVal(o.v2.st[opts.pendKey]); delete o.v2.st[opts.pendKey]; delta -= adj; }
+  if (!o.models && o.v2) o.models = {};
   if (!o.models) {
     const leg = (typeof o.p === 'number') ? { p: o.p || 0, c: o.c || 0, t: o.t || 0 } : { p: 0, c: 0, t: 0 };
     o = { models: {}, legacy: leg };
@@ -1725,7 +1746,15 @@ async function recordUsage(kv, uname, model, usage, searched, pricing, now, opts
   if (opts.extra6) o.v2.e6 = num0(o.v2.e6) + Math.round(num0(opts.extra6));
   if (adj) o.v2.e6 = Math.max(0, num0(o.v2.e6) - adj);
   if (opts.settleKey) stPut(o.v2, opts.settleKey, Math.round(num0(opts.extra6)));
-  if (opts.pendKey && opts.pendC6) stPut(o.v2, opts.pendKey, Math.round(num0(opts.pendC6)), 'pp');
+  if (opts.pendKey) {
+    stPut(o.v2, opts.pendKey, Math.round(num0(opts.pendC6)), 'pp');
+    Object.assign(o.v2.pp[opts.pendKey],{actual:costMicros,started:now});
+  }
+  if (opts.started && opts.settleKey) o.v2.st[opts.settleKey].started = now;
+  if (opts.nextRevision) {
+    o.weeklyPrevious = o.weeklyRevision || null;
+    o.weeklyRevision = opts.written = opts.nextRevision;
+  }
   if (usage) {
     const slot = peak ? 'pk' : 'op';
     const b = o.v2[tier] || (o.v2[tier] = {});
@@ -1738,31 +1767,201 @@ async function recordUsage(kv, uname, model, usage, searched, pricing, now, opts
 }
 // 进行中的对话预记账（pend_<用户>_<id>，金额、时间、代号放在 metadata）。拿到 usage 记账成功后删除；
 // 没删掉的在用户列表里按估算显示；超过 1 小时的在「对账」时转正
-async function listPending(kv, prefix){
+async function listPending(kv, prefix, page){
   const out = [];
   const now = Date.now();
   let cursor = undefined;
   do {
-    const res = await kv.list({ prefix: prefix, cursor: cursor });
+    const res = await kv.list(page ? {prefix,cursor:page.cursor,limit:32} : {prefix,cursor});
+    if (page) page.next=res.list_complete ? null : res.cursor;
     for (const k of res.keys) {
       let md = k.metadata || null;
       if (!md || md.c6 == null) { try { const v = await kv.get(k.name); if (v) md = JSON.parse(v); } catch(e){} }
       md = md || {};
       const t = num0(md.t);
-      if (t && now - t > PEND_TTL * 1000) continue;
+      if (t && now - t > PEND_TTL * 1000 && !k.name.includes('_w-')) continue;
       const rest = k.name.slice(5); const i = rest.indexOf('_');
       out.push({ name: k.name, user: i > 0 ? rest.slice(0, i) : rest, c6: num0(md.c6), t: t, g: md.g || '', m: md.m || '' });
     }
-    cursor = res.list_complete ? undefined : res.cursor;
+    cursor = page || res.list_complete ? undefined : res.cursor;
   } while (cursor);
   return out;
 }
 // 预记账转正：按估算入账（账号还在记到账号上并标估算，已删进已删合计），编号记进 st 防重复，然后删掉
-async function settlePending(kv, x, pricing){
+async function settlePending(env, x, pricing){
+  const kv=env.FEEDBACK_KV;
+  // Pre-upgrade KV keys can be leftovers of a split settlement. Never
+  // promote an estimate over an actual, even when the actual was zero.
+  const {results:[weekly]}=await env.DB.prepare(`SELECT generation,status,micros FROM chat_weekly_receipt
+    WHERE user_name=? AND generation IN (?,?) AND started=? AND receipt=?`)
+    .bind(x.user,x.g || 'legacy',isLegacyGenerationAlias(x.g)?'legacy':x.g,x.t,x.name).run();
+  if (weekly && (weekly.status!=='pending' || weekly.micros!==x.c6)) return false;
+  if (weekly) {
+    const usage=JSON.parse(await kv.get('tokens_'+x.user) || 'null');
+    if (usage?.v2?.pp?.[x.name]!=null) return false;
+  }
   const ok = await recordUsage(kv, x.user, x.m || 'deepseek-v4-flash', null, false, pricing, x.t || Date.now(), { gen: x.g || undefined, extra6: x.c6, settleKey: x.name });
   if (ok) { try { await kv.delete(x.name); } catch(e){} }
   return ok;
 }
+// One durable job per reservation. The triggers make the weekly transition and
+// its replay data atomic. Payload contains priced counters only, never prompts.
+const WEEKLY_JOBS = [
+  `CREATE TABLE IF NOT EXISTS weekly_job(
+    receipt TEXT PRIMARY KEY, username TEXT NOT NULL, generation TEXT NOT NULL,
+    started INTEGER NOT NULL, due INTEGER, payload TEXT, promoted INTEGER, applied INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE INDEX IF NOT EXISTS weekly_due ON weekly_job(due) WHERE due IS NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS weekly_writer(
+    account TEXT PRIMARY KEY, holder TEXT, expires INTEGER, revision TEXT, inflight TEXT)`,
+  `CREATE TRIGGER IF NOT EXISTS weekly_queue AFTER INSERT ON chat_weekly_receipt
+    WHEN NEW.status='pending' AND NEW.receipt GLOB 'pend_*_w-*' BEGIN
+      INSERT INTO weekly_job VALUES(NEW.receipt,NEW.user_name,NEW.generation,NEW.started,NEW.started+3600000,NULL,NULL,0);
+    END`,
+  `CREATE TRIGGER IF NOT EXISTS weekly_price AFTER UPDATE OF payload ON weekly_job
+    WHEN NEW.payload IS NOT NULL BEGIN
+      UPDATE chat_weekly_receipt SET micros=json_extract(NEW.payload,'$.charge.costMicros'),status='actual'
+        WHERE user_name=NEW.username AND generation=NEW.generation AND started=NEW.started
+          AND receipt=NEW.receipt AND status IN ('pending','estimated');
+      SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'weekly receipt conflict') END;
+    END`,
+  `CREATE INDEX IF NOT EXISTS weekly_completed ON chat_weekly_receipt(started) WHERE status='actual'`
+];
+
+async function storeActual(db, key, payload) {
+  const result = await db.prepare('UPDATE weekly_job SET payload=?,due=0 WHERE receipt=? AND payload IS NULL')
+    .bind(payload,key).run();
+  if (!result.meta.changes) {
+    const {results:[existing]} = await db.prepare('SELECT payload FROM weekly_job WHERE receipt=?').bind(key).run();
+    if (existing && existing.payload!==payload) throw Error('Conflicting weekly actual');
+    return !!existing;
+  }
+  return true;
+}
+
+// Local serialization avoids contention in one isolate. Across isolates a D1
+// lease and a KV revision check defer a stale read instead of losing an update.
+const writers = new Map();
+async function projectWeekly(env,key,pricing) {
+  const db = env.DB, kv = env.FEEDBACK_KV;
+  const {results:[job]} = await db.prepare('SELECT * FROM weekly_job WHERE receipt=?').bind(key).run();
+  if (!job) return true;
+  const account = job.username + '/' + job.generation;
+  const prior = writers.get(account) || Promise.resolve();
+  const task = prior.catch(()=>{}).then(async()=>{
+    const holder = crypto.randomUUID(), now = Date.now();
+    const claim = await db.prepare(`INSERT INTO weekly_writer(account,holder,expires,inflight) VALUES(?,?,?,?)
+      ON CONFLICT(account) DO UPDATE SET holder=excluded.holder,expires=excluded.expires,inflight=excluded.inflight
+      WHERE expires<=? AND (inflight IS NULL OR inflight=excluded.inflight
+        OR NOT EXISTS(SELECT 1 FROM weekly_job WHERE receipt=weekly_writer.inflight AND due IS NOT NULL))`).bind(account,holder,now+60000,key,now).run();
+    if (!claim.meta.changes) return false;
+    let writing = false;
+    try {
+      const {results:[row]} = await db.prepare(`SELECT j.*,w.micros,w.status,l.revision FROM weekly_job j
+        JOIN chat_weekly_receipt w ON w.user_name=j.username AND w.generation=j.generation
+          AND w.started=j.started AND w.receipt=j.receipt
+        JOIN weekly_writer l ON l.account=? AND l.holder=? WHERE j.receipt=?`).bind(account,holder,key).run();
+      if (!row) return false;
+      const priced = row.payload && JSON.parse(row.payload);
+      if (!priced && (row.due == null || row.due>now)) return false;
+      const gen = row.generation==='legacy' ? 'g0' : row.generation;
+      const opts = {gen, revision:row.revision, nextRevision:holder, started:row.started};
+      if (priced) {
+        if (row.status!=='actual' || row.micros!==priced.charge.costMicros) throw Error('Receipt conflict');
+        Object.assign(opts,{pendKey:key,pendC6:priced.estimate,charge:priced.charge,promoted:row.promoted});
+      } else {
+        if (!['pending','estimated'].includes(row.status)) throw Error('Estimate conflict');
+        Object.assign(opts,{settleKey:key,extra6:row.micros});
+      }
+      if (!row.applied) {
+        writing = true;
+        if (!await recordUsage(kv,row.username,priced?.model || 'deepseek-v4-flash',
+            priced?.hasUsage,priced?.searched,pricing,row.started,opts)) return false;
+        // Keep the claim until both the revision and the durable applied bit
+        // are acknowledged. Cleanup retries can then outlive KV marker expiry.
+        const ack = await db.prepare(`UPDATE weekly_writer SET revision=coalesce(?,revision)
+          WHERE account=? AND holder=?`).bind(opts.written || null,account,holder).run();
+        if (!ack.meta.changes) return false;
+        if (priced) await db.prepare('UPDATE weekly_job SET applied=1 WHERE receipt=?').bind(key).run();
+        writing = false;
+      }
+      if (priced) {
+        // Delete the pending KV key last. A failed delete is also replayable.
+        await kv.delete(key);
+        await db.prepare('DELETE FROM weekly_job WHERE receipt=? AND payload=?').bind(key,row.payload).run();
+      } else {
+        // A real receipt racing this estimate stays queued and replaces it by delta.
+        await db.prepare(`UPDATE chat_weekly_receipt SET status='estimated'
+          WHERE user_name=? AND generation=? AND started=? AND receipt=? AND status='pending'`)
+          .bind(row.username,row.generation,row.started,key).run();
+        await kv.delete(key);
+        await db.prepare('UPDATE weekly_job SET promoted=?,due=CASE WHEN payload IS NULL THEN NULL ELSE 0 END WHERE receipt=?')
+          .bind(row.micros,key).run();
+      }
+      return true;
+    } finally {
+      await db.prepare(`UPDATE weekly_writer SET expires=0,inflight=?
+        WHERE account=? AND holder=?`).bind(writing?key:null,account,holder).run();
+    }
+  });
+  writers.set(account,task);
+  try { return await task; } finally { if (writers.get(account)===task) writers.delete(account); }
+}
+
+async function finishWeekly(env,key,priced,pricing) {
+  const payload = JSON.stringify(priced);
+  try {
+    if (!await storeActual(env.DB,key,payload)) return;
+  } catch {
+    // Separate immutable key: a slow initial pend_ put cannot erase actuals.
+    await env.FEEDBACK_KV.put('weekly_actual_'+key,payload);
+    console.error('Weekly settlement queued in KV');
+    return;
+  }
+  if (!await projectWeekly(env,key,pricing)) console.error('Weekly settlement deferred');
+}
+async function recoverWeekly(env,pricing) {
+  const kv=env.FEEDBACK_KV, db=env.DB;
+  await ensureConvDb(db);
+  let settled=0, deferred=0;
+  let fallback={keys:[],list_complete:true};
+  try { fallback=await kv.list({prefix:'weekly_actual_',limit:32}); }
+  catch { deferred++; }
+  for (const {name} of fallback.keys) {
+    try {
+      const payload=await kv.get(name);
+      if (!payload) continue;
+      const key=name.slice('weekly_actual_'.length);
+      if (!await storeActual(db,key,payload)) {
+        // A prior attempt may have committed and lost the KV delete response.
+        // Do not erase an orphan fallback without corroborating evidence.
+        const user=key.split('_')[1];
+        const ledger=JSON.parse(await kv.get('tokens_'+user) || 'null');
+        const pp=ledger?.v2?.pp?.[key];
+        if (pp?.actual!==JSON.parse(payload).charge.costMicros) { deferred++; continue; }
+        const {results:[found]}=await db.prepare(`SELECT 1 FROM chat_weekly_receipt WHERE user_name=?
+          AND generation=? AND started=? AND receipt=? AND status='actual' AND micros=?`)
+          .bind(user,ledger.g==='g0'?'legacy':ledger.g,pp.started,key,pp.actual).run();
+        if (!found) { deferred++; continue; }
+      }
+      await kv.delete(name);
+    } catch { deferred++; }
+  }
+  const now=Date.now();
+  const {results}=await db.prepare('SELECT receipt,payload FROM weekly_job WHERE due<=? ORDER BY due LIMIT 32').bind(now).run();
+  for (const job of results) {
+    try {
+      if (!job.payload) {
+        const actual=await kv.get('weekly_actual_'+job.receipt);
+        if (actual) await storeActual(db,job.receipt,actual);
+      }
+      if (await projectWeekly(env,job.receipt,pricing)) { settled++; continue; }
+    } catch {}
+    deferred++;
+    await db.prepare('UPDATE weekly_job SET due=? WHERE receipt=? AND due<=?').bind(now+60000,job.receipt,now).run();
+  }
+  return {settled,deferred,more:results.length===32 || !fallback.list_complete};
+}
+
 // Each request belongs to its start week, even if the final usage arrives on Monday.
 // Amounts are integer millionths of a yuan, exactly as in the chat receipts.
 const WEEKLY_CREDIT = 1000000;
@@ -1800,7 +1999,7 @@ async function reserveWeeklyCredit(db, who, started, receipt, micros) {
     if (result.meta.changes > 0) return null;
     // An in-flight estimate can be released before Monday. Only lock the UI on settled costs.
     const balance = await weeklyBalance(db, who, Date.now());
-    if (balance.balanceMicros > 0) return json({ ok:false, code:'weekly_balance_changed', error:'余额已更新，请重新发送' }, 409);
+    if (balance.balanceMicros > 0) return json({ ...balance, ok:false, code:'weekly_balance_changed', error:'余额已更新，请重新发送' }, 409);
     const response = json({ ...balance, ok:false, code:'weekly_balance_exhausted',
       error:balance.estimated ? '余额已预扣，待结算后可重试' : '本周余额已用完，下周一 00:00（北京时间）恢复发送' }, 429);
     response.headers.set('Cache-Control', 'private, no-store');
@@ -1867,7 +2066,7 @@ async function handleAdminUsers(request, env){
   const out = [];
   const pend = {};
   try {
-    for (const x of await listPending(kv, 'pend_')) { const q = pend[x.user] || (pend[x.user] = { c6: 0, n: 0 }); q.c6 += x.c6; q.n++; }
+    for (const x of await listPending(kv, 'pend_')) { (pend[x.user] ||= []).push(x); }
   } catch(e){}
   try {
     let cursor = undefined;
@@ -1891,7 +2090,12 @@ async function handleAdminUsers(request, env){
           try { lm=rows.get('umodel_'+uname)||''; } catch(e){}
           try { const tr=rows.get('tokens_'+uname); if(tr) tk=JSON.parse(tr); } catch(e){}
           const cc = calcCost(tk, pricing);
-          if (pend[uname]) { cc.cost += pend[uname].c6 / 1e6; cc.est = true; delete pend[uname]; }
+          for (const x of pend[uname] || []) {
+            if (tk?.v2?.st?.[x.name] != null || tk?.v2?.pp?.[x.name] != null) continue;
+            cc.cost += x.c6 / 1e6;
+            cc.est = true;
+          }
+          delete pend[uname];
           out.push({ username: uname, convs: convCount, ip: regIp2, model: lm, lastT: lastT, cost: cc.cost, est: cc.est, search: cc.search, dev: dev });
         }
       }
@@ -1902,7 +2106,7 @@ async function handleAdminUsers(request, env){
   let deleted = null;
   try { const dr = await kv.get('cost_deleted'); if (dr) { const d = JSON.parse(dr); deleted = { cost: num0(d.c6) / 1e6, n: num0(d.n) }; } } catch(e){}
   // 已删用户残留的预记账也算进已删合计
-  for (const u in pend) { if (!deleted) deleted = { cost: 0, n: 0 }; deleted.cost += pend[u].c6 / 1e6; }
+  for (const u in pend) { if (!deleted) deleted = { cost: 0, n: 0 }; for (const x of pend[u]) deleted.cost += x.c6 / 1e6; }
   return json({ ok: true, users: out, deleted: deleted });
 }
 // 对账（POST）：超过 1 小时的预记账转正；已删账号被进行中对话写回的 tokens_ 并进已删合计。查看列表本身只读
@@ -1911,34 +2115,38 @@ async function handleAdminReconcile(request, env){
   if (request.method !== 'POST') return json({ ok: false, error: '方法错误' }, 405);
   const kv = env.FEEDBACK_KV;
   const pricing = await getPricing(env);
-  let settled = 0, merged = 0;
-  const nowL = Date.now();
+  let settled = 0, merged = 0, deferred = 0, more = false;
+  try { ({settled,deferred,more}=await recoverWeekly(env,pricing)); }
+  catch { deferred++; }
+  // Resume the two legacy KV walks in bounded pages, independently of D1 jobs.
+  const cursorKey='weekly_reconcile_cursor';
   try {
-    for (const x of await listPending(kv, 'pend_')) {
-      if (x.t && nowL - x.t > PEND_SETTLE_MS && await settlePending(kv, x, pricing)) settled++;
+    const cursors=JSON.parse(await kv.get(cursorKey) || '{}');
+    const page={cursor:cursors.pending || undefined};
+    for (const x of await listPending(kv,'pend_',page)) {
+      if (x.name.includes('_w-') || !x.t || Date.now()-x.t<=PEND_SETTLE_MS) continue;
+      if (await settlePending(env,x,pricing)) settled++;
+      else deferred++;
     }
-  } catch(e){}
-  // 只处理有删除标记的：tokens_ 带代号，且 udel_<用户>_<代号> 存在
-  try {
-    let c3 = undefined;
-    do {
-      const res = await kv.list({ prefix: 'tokens_', cursor: c3 });
-      for (const k of res.keys) {
-        const u = k.name.slice(7);
-        if (!/^[a-z]{1,8}$/.test(u)) continue;
-        const tr = await kv.get(k.name); if (!tr) continue;
-        let to; try { to = JSON.parse(tr); } catch(e){ continue; }
-        if (!to || !to.g || !to.v2) continue;
-        if (!(await kv.get('udel_' + u + '_' + to.g))) continue;
-        const ur = await kv.get('user_' + u);
-        if (ur && genOf(ur) === to.g) continue;
-        const c = await foldCost6(kv, u, to, pricing);
-        try { if (c) await addDeletedCost(kv, c, 0); await kv.delete(k.name); merged++; } catch(e){}
-      }
-      c3 = res.list_complete ? undefined : res.cursor;
-    } while (c3);
-  } catch(e){}
-  return json({ ok: true, settled: settled, merged: merged });
+    const res=await kv.list({prefix:'tokens_',cursor:cursors.tokens || undefined,limit:32});
+    for (const k of res.keys) {
+      const u=k.name.slice(7);
+      if (!/^[a-z]{1,8}$/.test(u)) continue;
+      const to=JSON.parse(await kv.get(k.name) || 'null');
+      if (!to?.g || !to.v2 || !(await kv.get('udel_'+u+'_'+to.g))) continue;
+      const ur=await kv.get('user_'+u);
+      if (ur && genOf(ur)===to.g) continue;
+      const c=await foldCost6(kv,u,to,pricing);
+      if (c) await addDeletedCost(kv,c,0,{stKey:'fold_'+u+'_'+to.g});
+      await kv.delete(k.name);
+      merged++;
+    }
+    const tokens=res.list_complete?null:res.cursor;
+    more=more || !!(tokens || page.next);
+    if (more || cursors.tokens || cursors.pending)
+      await kv.put(cursorKey,JSON.stringify({pending:page.next,tokens}));
+  } catch { deferred++; }
+  return json({ ok: true, settled: settled, merged: merged, deferred, more });
 }
 async function handleAdminUserConvs(request, env){
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
@@ -2522,33 +2730,18 @@ async function handleChat(request, env, ctx) {
   // 每次请求只登记一笔账单，跨周结算沿用请求开始时间。
   const t0 = Date.now();
   const pricing0 = await getPricing(env);
-  // 读不到用户记录（刚注册别的机房还没同步）或读失败：代号未知，不做已删判断
-  let gen0 = null;
-  try { const ur = kv && await kv.get('user_' + username); if (ur) gen0 = genOf(ur); } catch(e){}
-  const pendKey = 'pend_' + username + '_' + t0.toString(36) + Math.random().toString(36).slice(2, 8);
+  const gen0 = chatWho.generation === 'legacy' ? 'g0' : chatWho.generation;
+  const pendKey = 'pend_' + username + '_w-' + crypto.randomUUID();
   let searched = false, billed = false, pendP = null, pendC6 = 0;
-  // 记账。usage 为对象：按实际用量记；'fail'：上游明确出错（DeepSeek 不收 token 费），只记搜索费；
-  // 其它（正常结束却没给 usage、中途异常）：保留预记账，之后按估算入账
   const bill = function(usage){
-    if (billed) return Promise.resolve();
+    if (billed || (usage !== 'fail' && (!usage || typeof usage !== 'object'))) return Promise.resolve();
     billed = true;
-    const pr = (async function(){
-      if (env.DB && pendKey && (usage === 'fail' || (usage && typeof usage === 'object'))) {
-        const actual = chatUsageCharge(model, usage === 'fail' ? null : usage, searched, pricing0, t0);
-        // A failed projection update must not cancel KV settlement. Keep the estimate visible.
-        try {
-          await env.DB.prepare(`UPDATE chat_weekly_receipt SET micros=?,status='actual'
-            WHERE user_name=? AND generation=? AND started=? AND receipt=? AND status='pending'`)
-            .bind(actual.costMicros,username,chatWho.generation,t0,pendKey).run();
-        } catch { console.error('Weekly receipt settlement failed'); }
-      }
-      let ok = true;
-      if (usage && typeof usage === 'object') ok = await recordUsage(kv, username, model, usage, searched, pricing0, t0, { gen: gen0 || undefined, pendKey: pendKey, pendC6: pendC6 });
-      else if (usage === 'fail') { if (searched) ok = await recordUsage(kv, username, model, null, true, pricing0, t0, { gen: gen0 || undefined, pendKey: pendKey, pendC6: pendKey ? pendC6 : 0 }); }
-      else return;
-      if (ok && pendP) { try { await pendP; } catch(e){} try { await kv.delete(pendKey); } catch(e){} }
-    })().catch(function(){});
-    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(pr);
+    const charge = chatUsageCharge(model,usage==='fail'?null:usage,searched,pricing0,t0);
+    const pr = (async()=>{
+      await pendP;
+      await finishWeekly(env,pendKey,{model,charge,hasUsage:usage!=='fail',searched,estimate:pendC6},pricing0);
+    })().catch(()=>console.error('Weekly settlement needs reconciliation'));
+    ctx?.waitUntil?.(pr);
     return pr;
   };
   const messages = Array.isArray(body.messages) ? body.messages.slice(-30) : [];
@@ -2650,10 +2843,12 @@ async function handleChat(request, env, ctx) {
   pendC6 = c6;
   // Keep last week for late settlements. Bound garbage collection per request.
   ctx?.waitUntil?.(env.DB.prepare(`DELETE FROM chat_weekly_receipt WHERE rowid IN (
-    SELECT rowid FROM chat_weekly_receipt WHERE started < ? ORDER BY started LIMIT 16)`)
+    SELECT rowid FROM (SELECT rowid,receipt FROM chat_weekly_receipt
+      WHERE status='actual' AND started < ? ORDER BY started LIMIT 16) c
+    WHERE NOT EXISTS (SELECT 1 FROM weekly_job j WHERE j.receipt=c.receipt))`)
     .bind(balanceWeek(t0) - WEEK_MS).run().catch(() => console.error('Weekly receipt cleanup failed')));
   const md = { c6: c6, t: t0, m: model, g: gen0 || '' };
-  pendP = kv.put(pendKey, JSON.stringify(md), { metadata: md, expirationTtl: PEND_TTL }).catch(function(){});
+  pendP = kv.put(pendKey, JSON.stringify(md), { metadata: md }).catch(function(){});
   if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(pendP);
   // Flash 开推理时不能看图（实测 Load failed）：对话里带图片就自动关闭推理
   const hasImage = clean.some(function(m){ return Array.isArray(m.content) && m.content.some(function(p){ return p && p.type === 'image_url'; }); });
@@ -2712,16 +2907,14 @@ async function handleChat(request, env, ctx) {
         if (t.startsWith('data:') && t !== 'data: [DONE]') {
           try {
             const j = JSON.parse(t.slice(5).trim());
-            if (j.usage && j.usage.total_tokens && !usageDone) {
+            if (!usageDone && Number.isSafeInteger(j.usage?.prompt_tokens) && j.usage.prompt_tokens>=0 &&
+                Number.isSafeInteger(j.usage.completion_tokens) && j.usage.completion_tokens>=0) {
               usageDone = true;
               bill(j.usage);
-              if (Number.isSafeInteger(j.usage.prompt_tokens) && j.usage.prompt_tokens >= 0 &&
-                  Number.isSafeInteger(j.usage.completion_tokens) && j.usage.completion_tokens >= 0) {
-                const { inputTokens, costMicros } = chatUsageCharge(model, j.usage, searched, pricing0, t0);
-                receipt = { inputTokens, costMicros };
-                const totalTokens = j.usage.total_tokens;
-                if (Number.isSafeInteger(totalTokens) && totalTokens >= inputTokens) receipt.totalTokens = totalTokens;
-              }
+              const { inputTokens, costMicros } = chatUsageCharge(model, j.usage, searched, pricing0, t0);
+              receipt = { inputTokens, costMicros };
+              const totalTokens = j.usage.total_tokens;
+              if (Number.isSafeInteger(totalTokens) && totalTokens >= inputTokens) receipt.totalTokens = totalTokens;
             }
           } catch(e){}
         }
