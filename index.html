@@ -125,6 +125,8 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
   display:block; position:relative; width:var(--remaining,0%); height:100%; overflow:hidden;
   background:linear-gradient(var(--charge-light) 0 14%,var(--charge) 14% 72%,var(--charge-dark) 72%);
 }
+/* Keep the endpoints distinct on displays that round subpixels away. */
+#balancePanel[data-partial] #balanceFill{ min-width:2px; max-width:calc(100% - 2px); }
 #userModal .credit-cells::after{
   content:""; position:absolute; inset:0;
   background:
@@ -538,6 +540,7 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
       </section>
     </div>
   </div>
+  <button id="recoverDraft" type="button" class="act-btn" hidden></button>
   <div id="balanceNotice" role="status"></div>
   <div id="inputWrap">
     <button type="button" id="imgBtn" title="上传图片（仅 Flash 可看图）" aria-label="上传图片"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -1303,6 +1306,7 @@ function clearImage(){
   ++imageSelection;
   imageBusy = false;
   pendingImage = null;
+  $('imgPrevImg').removeAttribute('src');
   $('imgPreview').style.display = 'none';
   $('imgInput').value = '';
   $('imgBtn').classList.remove('has');
@@ -1405,6 +1409,7 @@ async function send(){
   if (!requireChatTs(send)) return;
   cancelConvNavigation();
   var imgData = pendingImage;
+  activeConv.submitting = {text:$('input').value,image:imgData};
   clearImage();
   var useVision = imgData && $('modelSel').value === 'deepseek-v4-flash';
   if (imgData && !useVision) { showErr('Pro 不能看图，已忽略图片（把模型换成 Flash 就能传图）'); imgData = null; }
@@ -1417,39 +1422,75 @@ async function send(){
   }
   var msgTs = Date.now();
   var draft = { role:'user', content: userContent, t: msgTs };
-  messages.push(draft);
+
   var userHtml = md(text);
   if (useVision) userHtml = '<img src="' + imgData + '" style="max-width:100%;border-radius:10px;margin-bottom:8px"><br>' + userHtml;
   addMsg('user', userHtml, msgTs);
   $('input').value = ''; $('input').style.height = 'auto';
   doSend({ draft:draft });
 }
-function restoreDraft(owner, draft){
-  if (!draft || owner.messages[owner.messages.length - 1] !== draft) return;
-  owner.messages.pop();
-  if (activeConv !== owner) return;
-  var parts = Array.isArray(draft.content) ? draft.content : null;
-  var input = $('input');
-  input.value = (parts ? parts[0].text : draft.content) + (input.value ? '\n' + input.value : '');
-  input.dispatchEvent(new Event('input'));
-  if (parts && !pendingImage && !imageBusy) {
-    pendingImage = parts[1].image_url.url;
+// Local only. Keep a refused prompt and its attachment together even when the
+// composer already contains another draft. Unsaved chats get a local list entry.
+function rememberDraft(owner, item, first){
+  if (owner.deleted) return;
+  if (!owner.id) owner.id = conversationId();
+  convRecords.set(owner.id, owner);
+  if (!owner.drafts) owner.drafts = [];
+  if (first) owner.drafts.unshift(item);
+  else owner.drafts.push(item);
+  renderHistList();
+}
+function putDraft(item){
+  $('input').value = item.text;
+  $('input').dispatchEvent(new Event('input'));
+  if (item.image) {
+    pendingImage = item.image;
     $('imgPrevImg').src = pendingImage;
     $('imgPreview').style.display = 'block';
     $('imgBtn').classList.add('has');
   }
-  renderMessages();
+}
+function showDraftQueue(){
+  var count = activeConv.drafts?.length || 0;
+  $('recoverDraft').hidden = !count;
+  $('recoverDraft').textContent = '切换未发送草稿（' + count + '）';
+}
+function takeDraft(){
+  if (imageBusy || !activeConv.drafts?.length) return;
+  if ($('input').value || pendingImage)
+    rememberDraft(activeConv,{text:$('input').value,image:pendingImage});
+  clearImage();
+  putDraft(activeConv.drafts.shift());
+  showDraftQueue();
+}
+$('recoverDraft').onclick = takeDraft;
+function switchComposer(prior,next){
+  if ($('input').value || pendingImage)
+    rememberDraft(prior,{text:$('input').value,image:pendingImage},true);
+  clearImage();
+  putDraft(next.drafts?.shift() || {text:''});
+}
+function restoreDraft(owner, draft){
+  if (!draft || owner.deleted) return;
+  var item = owner.submitting;
+  owner.submitting = null;
+  if (!item) return;
+  if (activeConv === owner && !$('input').value && !pendingImage && !imageBusy) putDraft(item);
+  else rememberDraft(owner,item);
+  if (activeConv === owner) { renderMessages(); showDraftQueue(); }
 }
 async function doSend(sendOpts){
   if (sending || balancePauseTimer) return;
   var owner = activeConv;
-  var requestToken = authToken;
-  if (!requireChatTs(function(){ if (activeConv === owner && authToken === requestToken) doSend(sendOpts); })) return;
+  var requestToken = authToken, session = loginEpoch;
+  function sameLogin(){ return session === loginEpoch && authToken === requestToken; }
+  if (!requireChatTs(function(){ if (activeConv === owner && sameLogin()) doSend(sendOpts); })) return;
   sendOpts = sendOpts || null;
   var reqEffortIdx = (sendOpts && typeof sendOpts.effortIdx === 'number') ? sendOpts.effortIdx : effortIdx;
   if (reqEffortIdx < 0 || reqEffortIdx >= EFFORTS.length) reqEffortIdx = effortIdx;
   var replacing = sendOpts && Number.isInteger(sendOpts.replaceIndex) && owner.messages[sendOpts.replaceIndex] === sendOpts.replaceMessage;
   var reqMessages = (replacing ? owner.messages.slice(0, sendOpts.replaceIndex) : owner.messages).slice(-30);
+  if (sendOpts?.draft) reqMessages = reqMessages.concat(sendOpts.draft).slice(-30);
   function retryArgs(extra){
     if (replacing) return Object.assign({}, extra, {replaceIndex:sendOpts.replaceIndex,replaceMessage:sendOpts.replaceMessage});
     return extra;
@@ -1542,19 +1583,21 @@ async function doSend(sendOpts){
     var tsToken = '';
     try { if (chatTsId !== null && window.turnstile) tsToken = turnstile.getResponse(chatTsId); } catch(e){}
     var requestedWeb = webOn;
+    var sample = startBalanceSample();
     var resp = await fetch('/api/chat', {
       method:'POST',
       headers: authHeaders(),
       body: JSON.stringify({ model: $('modelSel').value, messages: reqMessages, turnstile: tsToken, websearch: requestedWeb, effort: EFFORTS[reqEffortIdx].k }),
       signal: controller.signal,
     });
+    if (!sameLogin()) throw new DOMException('Session changed','AbortError');
     if (!resp.ok) {
       var ej = await resp.json().catch(function(){ return {}; });
-      if (resp.status === 401) { if (authToken === requestToken) showLogin(); throw new Error('请先登录'); }
+      if (resp.status === 401) { if (sameLogin()) showLogin(); throw new Error('请先登录'); }
       if (ej.code === 'weekly_balance_exhausted' || ej.code === 'weekly_balance_changed' || ej.code === 'weekly_balance_unavailable') {
         balanceDenied = true;
-        if (authToken === requestToken) {
-          if (!updateChatPause(ej)) fbToast(ej.error || '请重试');
+        if (sameLogin()) {
+          if (!updateChatPause(ej, sample)) fbToast(ej.error || '请重试');
           restoreDraft(owner, sendOpts && sendOpts.draft);
         }
       }
@@ -1563,7 +1606,11 @@ async function doSend(sendOpts){
     if (reqEffortIdx > 0) owner.think = EFFORTS[reqEffortIdx].n;
     if (requestedWeb) owner.web = true;
     // Save the prompt only after admission. A refused draft never enters cloud history.
-    if (sendOpts && sendOpts.draft && authToken === requestToken) saveHistory(owner);
+    if (sendOpts?.draft && sameLogin() && !owner.deleted) {
+      owner.submitting = null;
+      owner.messages.push(sendOpts.draft);
+      saveHistory(owner);
+    }
     var reader = resp.body.getReader();
     var dec = new TextDecoder();
     var buf = '';
@@ -1731,6 +1778,11 @@ async function doSend(sendOpts){
     stopLiveRate();
     flushReply();
     aiDiv.classList.remove('cursor');
+    if (sendOpts?.draft && owner.submitting && sameLogin()) {
+      restoreDraft(owner, sendOpts.draft);
+      balanceDenied = true;
+      if (e.name !== 'AbortError' && activeConv === owner) fbToast(e.message || '请求失败');
+    }
     if (balanceDenied) {
       aiDiv.remove();
     } else if (e.name === 'AbortError') {
@@ -1792,8 +1844,8 @@ async function doSend(sendOpts){
   if (chatTsHasKey) setChatTsVisible(false);
   chatTsResume = null;
   btn.disabled = !!balancePauseTimer;
-  if (!balanceDenied && !owner.deleted && authToken === requestToken) saveHistory(owner, activeConv !== owner);
-  if (authToken === requestToken) refreshUserBalance();
+  if (!balanceDenied && !owner.deleted && sameLogin()) saveHistory(owner, activeConv !== owner);
+  if (!balanceDenied && sameLogin()) refreshUserBalance();
   if (activeConv !== owner) refreshDialogRate();
   var pet = window.__dshClosurePet;
   if (receipt && activeConv === owner && authToken && pet && pet.phase === 'running' && typeof pet.showBubble === 'function') {
@@ -1801,7 +1853,7 @@ async function doSend(sendOpts){
   }
   if (earlyAnswerThink) {
     var carriedThink = earlyAnswerThink;
-    setTimeout(function(){ if (activeConv === owner && authToken === requestToken) doSend(retryArgs({ effortIdx: 0, resumeThink: carriedThink })); }, 0);
+    setTimeout(function(){ if (activeConv === owner && sameLogin()) doSend(retryArgs({ effortIdx: 0, resumeThink: carriedThink })); }, 0);
   }
 }
 
@@ -2055,6 +2107,8 @@ async function doAuth(action){
     try{ j=JSON.parse(txt); }catch(je){ loginErr('服务器返回异常: '+txt.slice(0,80)); e.style.color='#ff8ba0'; return; }
     if(!j.ok){ loginErr(j.error||'失败'); e.style.color='#ff8ba0'; return; }
     try { if (loginTsId !== null && window.turnstile) turnstile.reset(loginTsId); } catch(e){}
+    if (authToken) doLogout();
+    resetBalance();
     authToken=j.token; authUser=j.username;
     try{ localStorage.setItem('ds_token',authToken); localStorage.setItem('ds_user',authUser); }catch(e2){}
     hideLogin();
@@ -2064,19 +2118,106 @@ async function doAuth(action){
     loadHistory();
   }catch(err){ loginErr('网络错误: '+(err&&err.message||'')); var e2=document.getElementById('loginErr'); if(e2) e2.style.color='#ff8ba0'; }
 }
-var balanceRequest = null, balanceTimer = null, balancePauseTimer = null;
-function updateChatPause(data){
+var balanceRequest = null, balanceTimer = null, balancePauseTimer = null, balanceNeedsCheck = false;
+var balanceStamp = null, balanceSeq = 0, balanceEpoch = 0, balanceBoundary = null, loginEpoch = 0;
+function startBalanceSample(){
+  return { start:performance.now(), wall:Date.now(), seq:++balanceSeq, epoch:balanceEpoch };
+}
+function releaseChatPause(){
   clearTimeout(balancePauseTimer);
   balancePauseTimer = null;
-  var notice = '';
-  var delay = data && data.resetsAt - data.serverTime;
-  if (data && data.balanceMicros === 0 && Number.isFinite(delay) && delay > 0) {
-    notice = data.estimated ? '余额已预扣，结算后请重试。' : '本周余额已用完，下周一 00:00（北京时间）恢复发送。';
-    // Estimates may be released. Allow a retry without waiting for the Monday reset.
-    balancePauseTimer = setTimeout(function(){ updateChatPause(null); }, data.estimated ? Math.min(2000, delay) : delay);
+  $('balanceNotice').textContent = '';
+  $('sendBtn').disabled = false;
+}
+function resetBalance(){
+  ++loginEpoch;
+  ++balanceEpoch;
+  balanceStamp = null;
+  balanceNeedsCheck = false;
+  clearTimeout(balanceBoundary);
+  balanceBoundary = null;
+  stopBalance();
+  releaseChatPause();
+}
+function recheckBoundary(stamp){
+  if (stamp !== balanceStamp || stamp.checked) return;
+  releaseChatPause();
+  clearTimeout(balanceTimer);
+  if ($('userModal').open) {
+    clearBalanceMeter();
+    $('balanceStatus').textContent = '正在核对新一周余额…';
   }
-  $('balanceNotice').textContent = notice;
-  $('sendBtn').disabled = !sending && !!balancePauseTimer;
+  if (document.hidden) balanceNeedsCheck = true;
+  if (!document.hidden) {
+    stamp.checked = true;
+    // Reuse a newer GET already in flight, including one from a reopened panel.
+    if (balanceRequest && balanceRequest.seq > stamp.seq) balanceRequest.verifying = true;
+    else refreshUserBalance(false, true);
+  }
+}
+// The server sampled its clock somewhere between request start and JSON decode.
+// Use both ends of that interval. At the earliest possible rollover, drop the
+// local block and verify once. Only the Worker can admit a request.
+function updateChatPause(data, sample, verification, retry){
+  if (!data) { resetBalance(); return ''; }
+  if (!Number.isSafeInteger(data.serverTime) || !Number.isSafeInteger(data.resetsAt)
+      || data.resetsAt <= data.serverTime || !Number.isSafeInteger(data.balanceMicros)) return '';
+  if (document.hidden) { balanceNeedsCheck = true; return ''; }
+  var now = performance.now(), previous = balanceStamp;
+  if (previous && (data.resetsAt < previous.reset || (data.resetsAt === previous.reset &&
+      (data.serverTime < previous.time || (data.serverTime === previous.time && sample.seq < previous.seq))))) return '';
+  var span = data.resetsAt - data.serverTime;
+  var earliest = sample.start + span, latest = now + span;
+  if (previous && previous.reset === data.resetsAt && previous.epoch === balanceEpoch) {
+    // After the upper bound even the latest possible reset is past.
+    if (now >= previous.latest) {
+      recheckBoundary(previous);
+      return '';
+    }
+    // Intersect consistent samples. A server clock jump invalidates the
+    // offset estimate, but never the ordering by week and server timestamp.
+    if (previous.latest >= earliest && previous.earliest <= latest) {
+      latest = Math.min(latest, previous.latest);
+      earliest = Math.max(earliest, previous.earliest);
+    }
+  }
+  var uncertain = sample.epoch !== balanceEpoch ||
+    Math.abs(Date.now() - sample.wall - (now - sample.start)) > 1000;
+  if (uncertain || earliest <= now || latest <= now) {
+    // A second ambiguous sample must not start a polling loop.
+    if (verification || (previous && previous.reset === data.resetsAt && previous.checked)) {
+      releaseChatPause();
+      if ($('userModal').open) $('balanceStatus').textContent = '暂时无法确认重置时间，请稍后重新打开。';
+      return '';
+    }
+    balanceStamp = {reset:data.resetsAt,time:data.serverTime,seq:sample.seq,epoch:sample.epoch,earliest,latest};
+    recheckBoundary(balanceStamp);
+    return '';
+  }
+  var stamp = balanceStamp = {reset:data.resetsAt,time:data.serverTime,seq:sample.seq,
+    epoch:balanceEpoch,earliest,latest,wall:Date.now(),received:now};
+  clearTimeout(balanceBoundary);
+  clearTimeout(balanceTimer);
+  releaseChatPause();
+  var delay = Math.ceil(earliest - now);
+  var notice = '';
+  if (data.balanceMicros === 0) {
+    notice = data.estimated ? '余额已预扣，结算后请重试。' : '本周余额已用完，下周一 00:00（北京时间）恢复发送。';
+    balancePauseTimer = setTimeout(releaseChatPause, data.estimated ? Math.min(2000,delay) : delay);
+    $('balanceNotice').textContent = notice;
+    $('sendBtn').disabled = !sending;
+  }
+  if ($('userModal').open || (balancePauseTimer && !data.estimated)) {
+    balanceBoundary = setTimeout(function(){
+      if (balanceStamp === stamp && ($('userModal').open || (notice && !data.estimated)))
+        recheckBoundary(stamp);
+    }, delay);
+  }
+  if ($('userModal').open && !deletion && Number.isSafeInteger(data.spentMicros)) {
+    displayBalance(data, notice);
+    if (data.estimated && retry !== false && delay > 2000)
+      balanceTimer = setTimeout(function(){ refreshUserBalance(false); },2000);
+  }
   return notice;
 }
 function stopBalance(){
@@ -2091,6 +2232,8 @@ function drawBalanceMeter(remaining, limit){
   if (ratio > 0 && ratio < 0.001) percent = '<0.1%';
   if (ratio < 1 && ratio > 0.999) percent = '>99.9%';
   $('balancePanel').dataset.level = remaining === 0 ? 'empty' : ratio <= 0.2 ? 'low' : 'normal';
+  if (remaining > 0 && remaining < limit) $('balancePanel').dataset.partial = '';
+  else delete $('balancePanel').dataset.partial;
   $('balanceMeter').max = limit;
   $('balanceMeter').value = remaining;
   $('balanceFill').style.setProperty('--remaining', (ratio * 100) + '%');
@@ -2104,22 +2247,11 @@ function clearBalanceMeter(){
   $('balanceFill').style.removeProperty('--remaining');
   $('balancePercent').textContent = '';
   delete $('balancePanel').dataset.level;
+  delete $('balancePanel').dataset.partial;
+  $('balanceLimit').textContent = '';
+  $('balanceNext').textContent = $('balanceNext').dateTime = '';
 }
-async function refreshUserBalance(recheck){
-  if (!authToken || !$('userModal').open || deletion) return;
-  stopBalance();
-  var token = authToken, req = balanceRequest = new AbortController();
-  var timeout = setTimeout(function(){ req.abort(); }, 10000);
-  if ($('balanceDetails').hidden) $('balanceStatus').textContent = '正在读取余额…';
-  try {
-    var r = await fetch('/api/user/balance', { headers:authHeaders(), signal:req.signal, cache:'no-store' });
-    var data = await r.json();
-    if (req !== balanceRequest || token !== authToken) return;
-    if (r.status === 401) { showLogin(); return; }
-    if (!r.ok || !data.ok || !Number.isSafeInteger(data.balanceMicros) || !Number.isSafeInteger(data.spentMicros)
-        || !Number.isSafeInteger(data.limitMicros) || data.limitMicros <= 0 || data.spentMicros < 0
-        || data.balanceMicros !== Math.max(0, data.limitMicros - data.spentMicros)
-        || !Number.isFinite(data.resetsAt - data.serverTime) || data.resetsAt <= data.serverTime) throw Error();
+function displayBalance(data, status){
     var next = new Date(data.resetsAt);
     $('balanceNext').dateTime = next.toISOString();
     $('balanceNext').textContent = next.toLocaleDateString('zh-CN', {timeZone:'Asia/Shanghai',month:'long',day:'numeric'}) + ' 00:00';
@@ -2128,15 +2260,30 @@ async function refreshUserBalance(recheck){
     drawBalanceMeter(data.balanceMicros, data.limitMicros);
     $('balanceAmount').textContent = formatReceiptCost({ costMicros:data.balanceMicros });
     $('balanceDetails').hidden = false;
-    var status = updateChatPause(data);
+
     if (status && !data.estimated) status = '本周余额已用完，周一恢复发送。';
     $('balanceStatus').textContent = status || (data.estimated ? '含预估费用，结算后以实际用量为准。' : '');
-    // Follow the server clock. Only retry a pending settlement once.
-    var delay = data.resetsAt - data.serverTime;
-    var retry = data.estimated && recheck !== false && delay > 2000;
-    balanceTimer = setTimeout(function(){ refreshUserBalance(!retry); }, retry ? 2000 : delay);
+}
+async function refreshUserBalance(recheck, verification){
+  if (!authToken || (!verification && !$('userModal').open) || deletion || document.hidden) return;
+  stopBalance();
+  var sample = startBalanceSample();
+  var token = authToken, req = balanceRequest = new AbortController();
+  req.seq = sample.seq;
+  var timeout = setTimeout(function(){ req.abort(); }, 15000);
+  if ($('userModal').open && $('balanceDetails').hidden) $('balanceStatus').textContent = '正在读取余额…';
+  try {
+    var r = await fetch('/api/user/balance', { headers:authHeaders(), signal:req.signal, cache:'no-store' });
+    var data = await r.json();
+    if (req !== balanceRequest || token !== authToken || req.signal.aborted) return;
+    if (r.status === 401) { showLogin(); return; }
+    if (!r.ok || !data.ok || !Number.isSafeInteger(data.balanceMicros) || !Number.isSafeInteger(data.spentMicros)
+        || !Number.isSafeInteger(data.limitMicros) || data.limitMicros <= 0 || data.spentMicros < 0
+        || data.balanceMicros !== Math.max(0, data.limitMicros - data.spentMicros)
+        || !Number.isSafeInteger(data.serverTime) || !Number.isSafeInteger(data.resetsAt) || data.resetsAt <= data.serverTime) throw Error();
+    updateChatPause(data, sample, verification || req.verifying, recheck);
   } catch (err) {
-    if (req === balanceRequest && token === authToken) {
+    if (req === balanceRequest && token === authToken && $('userModal').open && (!balanceStamp || sample.seq >= balanceStamp.seq)) {
       clearBalanceMeter();
       $('balanceStatus').textContent = '余额暂时无法读取，请稍后重新打开。';
     }
@@ -2266,14 +2413,34 @@ function showUserModal(){
 }
 function closeUserModal(){
   stopBalance();
+  if (!balancePauseTimer) clearTimeout(balanceBoundary);
   $('userModal').close();
   resetDeletion();
   $('uinfoName').textContent = '';
   clearBalanceMeter();
   $('balanceStatus').textContent = '';
 }
+function resumeBalance(){
+  if (document.hidden || deletion || !authToken) return;
+  var paused = !!balancePauseTimer;
+  ++balanceEpoch;
+  releaseChatPause();
+  if (paused || $('userModal').open || balanceNeedsCheck || balanceStamp?.checked) {
+    balanceNeedsCheck = false;
+    clearTimeout(balanceBoundary);
+    if ($('userModal').open) clearBalanceMeter();
+    refreshUserBalance(true,true);
+  }
+}
 document.addEventListener('visibilitychange', function(){
-  if (!document.hidden) refreshUserBalance();
+  if (document.hidden) { ++balanceEpoch; if (balanceRequest) balanceNeedsCheck = true; stopBalance(); }
+  else resumeBalance();
+});
+window.addEventListener('pageshow', function(e){ if (e.persisted) resumeBalance(); });
+window.addEventListener('focus', function(){
+  var stamp = balanceStamp;
+  if (stamp && (performance.now() >= stamp.earliest ||
+      Math.abs(Date.now()-stamp.wall-(performance.now()-stamp.received)) > 1000)) resumeBalance();
 });
 function doLogout(){
   lastSiteLoadTime = '';
@@ -2282,6 +2449,7 @@ function doLogout(){
   activateConversation(makeConversation());
   convRecords.forEach(function(conv){ flushConversation(conv); });
   convRecords.clear(); convListCache = [];
+  $('histList').textContent = '';
   clearImage();
   $('input').value = '';
   try {
@@ -2331,10 +2499,11 @@ function activateConversation(next){
   if (next === activeConv) return;
   var prior = activeConv;
   chatTsResume = null; setChatTsVisible(false);
-  if (imageBusy) clearImage();
+  if (typeof switchComposer === 'function') switchComposer(prior,next);
   if (aborter) aborter.abort();
   if (!prior.deleted) flushConversation(prior);
   activeConv = next;
+  if (typeof showDraftQueue === 'function') showDraftQueue();
   messages = next.messages;
   renderMessages();
 }
@@ -2443,9 +2612,14 @@ function saveHistory(conv, immediate){
 }
 function renderHistList(){
   var el=document.getElementById('histList'); if(!el) return;
-  if(!convListCache.length){ el.innerHTML='<div style="text-align:center;color:var(--muted);padding:20px;font-size:14px">暂无历史对话</div>'; return; }
+  var list = convListCache.slice();
+  convRecords.forEach(function(conv,id){
+    if (!conv.deleted && conv.drafts?.length && !list.some(function(c){return c.id===id;}))
+      list.unshift({id:id,title:'[本地草稿]',t:Date.now()});
+  });
+  if(!list.length){ el.innerHTML='<div style="text-align:center;color:var(--muted);padding:20px;font-size:14px">暂无历史对话</div>'; return; }
   var h='';
-  convListCache.forEach(function(c){
+  list.forEach(function(c){
     var d=new Date(c.t); var ds=(d.getMonth()+1)+'-'+d.getDate()+' '+d.getHours()+':'+String(d.getMinutes()).padStart(2,'0');
     var t=String(c.title||'新对话').replace(/</g,'&lt;').replace(/>/g,'&gt;');
     h+='<div class="hist-item'+(c.id===activeConv.id?' active':'')+'" onclick="openConv(\''+c.id+'\')"><div class="t">'+t+'</div><div class="d"><span>'+ds+'</span><span class="del" onclick="event.stopPropagation();delConv(\''+c.id+'\')">删除</span></div></div>';
@@ -2462,7 +2636,7 @@ function useConversationList(data){
   convListCache = Array.from(fresh.values()).sort(function(a,b){ return (b.t || 0) - (a.t || 0); }).slice(0,50);
   var listed = new Set(convListCache.map(function(x){ return x.id; }));
   convRecords.forEach(function(conv,id){
-    if (conv !== activeConv && !conv.pending && !conv.flight && !listed.has(id)) convRecords.delete(id);
+    if (conv !== activeConv && !conv.pending && !conv.flight && !conv.submitting && !conv.drafts?.length && !listed.has(id)) convRecords.delete(id);
   });
   renderHistList();
 }
@@ -2486,7 +2660,7 @@ async function openConv(id){
   // 冲突后必须重新向服务端取版本和正文，不能因为还在 60 秒缓存窗口里就沿用旧 baseVersion。
   if (id === activeConv.id && !(cached && cached.conflict)) return;
   // Prefer a local version only while a save is pending or may not yet be visible in KV.
-  if (cached && !cached.deleted && !cached.conflict && (cached.pending || cached.flight || cached.publishedAt > Date.now() - 60000)) {
+  if (cached && !cached.deleted && !cached.conflict && (cached.submitting || cached.drafts?.length || cached.pending || cached.flight || cached.publishedAt > Date.now() - 60000)) {
     activateConversation(cached); return;
   }
   var req = convLoad = new AbortController();
@@ -2498,6 +2672,7 @@ async function openConv(id){
     if (!r.ok || !j.ok || !Array.isArray(j.messages)) { fbToast(j.error || '读取历史失败，请重试'); return; }
     var data = convListCache.find(function(x){return x.id===id;});
     var next = makeConversation(id, j.messages, data);
+    next.drafts = cached?.drafts;
     next.cloudVersion = typeof j.version === 'number' ? j.version : ((data && typeof data.version === 'number') ? data.version : 0);
     convRecords.set(id,next);
     activateConversation(next);

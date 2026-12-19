@@ -1186,17 +1186,21 @@ function balanceWeek(now) {
   return monday + Math.floor((now - monday) / WEEK_MS) * WEEK_MS;
 }
 
-const WEEKLY_TOTALS_SQL = `SELECT COALESCE(SUM(micros),0) AS spent,
+const WEEKLY_TOTALS_SQL = `SELECT CASE WHEN MIN(micros)<0 THEN -1 ELSE COALESCE(SUM(micros),0) END AS spent,
     COUNT(CASE WHEN status <> 'actual' THEN 1 END) AS estimates
   FROM (
     SELECT micros,status FROM account_charge
     WHERE user_name=?1 AND generation=?2 AND started>=?3 AND started<?4
     UNION ALL
     -- During cutover, a legacy pending receipt may also be imported into account_charge.
-    SELECT w.micros,w.status FROM chat_weekly_receipt w
+    -- Fail closed on a split week, conflicting amounts or an actual downgraded to an estimate.
+    SELECT CASE WHEN c.receipt IS NULL THEN w.micros ELSE -1 END,w.status
+    FROM chat_weekly_receipt w LEFT JOIN account_charge c
+      ON c.user_name=w.user_name AND c.generation=w.generation AND c.receipt=w.receipt
     WHERE w.user_name=?1 AND w.generation=?2 AND w.started>=?3 AND w.started<?4
-      AND NOT EXISTS (SELECT 1 FROM account_charge c
-        WHERE c.user_name=w.user_name AND c.generation=w.generation AND c.receipt=w.receipt)
+      AND (c.receipt IS NULL OR c.started<>w.started
+        OR (w.status='actual' AND (c.status<>'actual' OR c.micros<>w.micros))
+        OR (c.status<>'actual' AND c.micros<>w.micros))
   )`;
 
 async function weeklyBalance(db, who, now) {
@@ -1222,7 +1226,7 @@ async function reserveWeeklyCredit(db, who, started, receipt, micros, model) {
     if (result.meta.changes > 0) return null;
     // An in-flight estimate can be released before Monday. Only lock the UI on settled costs.
     const balance = await weeklyBalance(db, who, Date.now());
-    if (balance.balanceMicros > 0) return json({ ok:false, code:'weekly_balance_changed', error:'余额已更新，请重新发送' }, 409);
+    if (balance.balanceMicros > 0) return json({ ...balance, ok:false, code:'weekly_balance_changed', error:'余额已更新，请重新发送' }, 409);
     const response = json({ ...balance, ok:false, code:'weekly_balance_exhausted',
       error:balance.estimated ? '余额已预扣，待结算后可重试' : '本周余额已用完，下周一 00:00（北京时间）恢复发送' }, 429);
     response.headers.set('Cache-Control', 'private, no-store');
@@ -1814,7 +1818,9 @@ async function handleChat(request, env, ctx) {
     billed = true;
     const actual = usage === 'fail' ? null : usage;
     const amount = chatUsageCharge(model,actual,searched,pricing0,t0);
-    const pr = finishCharge(env.DB,chatWho,receipt,amount,searched);
+    // The UPDATE is guarded by status. A lost acknowledgement is safe to retry.
+    const pr = finishCharge(env.DB,chatWho,receipt,amount,searched)
+      .catch(()=>finishCharge(env.DB,chatWho,receipt,amount,searched));
     if (ctx?.waitUntil) ctx.waitUntil(pr);
     return pr;
   };
@@ -1972,16 +1978,14 @@ async function handleChat(request, env, ctx) {
         if (t.startsWith('data:') && t !== 'data: [DONE]') {
           try {
             const j = JSON.parse(t.slice(5).trim());
-            if (j.usage && j.usage.total_tokens && !usageDone) {
+            if (!usageDone && Number.isSafeInteger(j.usage?.prompt_tokens) && j.usage.prompt_tokens>=0 &&
+                Number.isSafeInteger(j.usage.completion_tokens) && j.usage.completion_tokens>=0) {
               usageDone = true;
               bill(j.usage);
-              if (Number.isSafeInteger(j.usage.prompt_tokens) && j.usage.prompt_tokens >= 0 &&
-                  Number.isSafeInteger(j.usage.completion_tokens) && j.usage.completion_tokens >= 0) {
-                const { inputTokens, costMicros } = chatUsageCharge(model, j.usage, searched, pricing0, t0);
-                receipt = { inputTokens, costMicros };
-                const totalTokens = j.usage.total_tokens;
-                if (Number.isSafeInteger(totalTokens) && totalTokens >= inputTokens) receipt.totalTokens = totalTokens;
-              }
+              const { inputTokens, costMicros } = chatUsageCharge(model, j.usage, searched, pricing0, t0);
+              receipt = { inputTokens, costMicros };
+              const totalTokens = j.usage.total_tokens;
+              if (Number.isSafeInteger(totalTokens) && totalTokens >= inputTokens) receipt.totalTokens = totalTokens;
             }
           } catch(e){}
         }

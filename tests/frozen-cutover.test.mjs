@@ -367,3 +367,69 @@ test('frozen credentials distinguish absent legacy fields from explicit null bef
   assert.deepEqual({...sql.prepare('SELECT generation,epoch FROM account_generation').get()},
     {generation:'legacy',epoch:''});
 });
+
+async function weeklyCopy(status='pending',micros=2,id='pend_uaa_a'){
+  const f=await fixture(),sql=f.db.sql;
+  sql.prepare("INSERT INTO chat_weekly_receipt VALUES('uaa','legacy',1,?,?,?)").run(id,micros,status);
+  f.freezeWeek=()=>{f.review.tables.chat_weekly_receipt=tableDigest(sql,'chat_weekly_receipt');};
+  f.freezeWeek();
+  return f;
+}
+test('matching estimate imported once, sealed weekly row remains protected',async()=>{
+  const f=await weeklyCopy(),sql=f.db.sql;
+  f.run();f.run();
+  assert.deepEqual({...sql.prepare("SELECT micros,status,started FROM account_charge WHERE receipt='pend_uaa_a'").get()},
+    {micros:2,status:'estimated',started:1});
+  sql.exec('UPDATE chat_weekly_receipt SET started=2');
+  assert.throws(f.run,/start|snapshot/);
+});
+for(const micros of [0,1,2,9000]) test('approved unbooked actual beats reservation '+micros,async()=>{
+  const f=await weeklyCopy('actual',micros),sql=f.db.sql;
+  assert.throws(f.run,/pend_uaa_a/);
+  f.review.unbookedActual={pend_uaa_a:micros};
+  Object.assign(f.review.billing.uaa,{pendingCount:1,pendingMicros:2,actualCount:1,actualMicros:micros});
+  f.run();f.run();
+  assert.deepEqual({...sql.prepare('SELECT amount,estimated FROM account_generation').get()},{amount:2+micros,estimated:1});
+  assert.equal(sql.prepare("SELECT status FROM account_charge WHERE receipt='pend_uaa_a'").get().status,'actual');
+});
+test('booked pp is not charged twice, legacy pp.c only proves reservation',async()=>{
+  const f=await weeklyCopy('actual',9,'pend_uaa_s0');
+  const usage=JSON.parse(f.values.tokens_uaa);
+  delete usage.v2.st.pend_uaa_s0;
+  usage.v2.pp={pend_uaa_s0:{c:2,t:8}};
+  usage.v2.c6=207;
+  f.review.billing.uaa.baseMicros=207;
+  f.put('tokens_uaa',JSON.stringify(usage));
+  assert.throws(f.run,/independently/);
+  Object.assign(usage.v2.pp.pend_uaa_s0,{actual:9,started:1});
+  f.put('tokens_uaa',JSON.stringify(usage));
+  f.run();
+  assert.equal(f.db.sql.prepare("SELECT count(*) n FROM account_charge WHERE receipt='pend_uaa_s0'").get().n,0);
+});
+for(const change of ["micros=1","started=3","generation='old'","user_name='new'","status='invalid'","status='estimated'","duplicate"])
+  test('weekly conflicts roll back '+change,async()=>{
+    const f=await weeklyCopy(),sql=f.db.sql;
+    sql.exec(change==='duplicate'?"INSERT INTO chat_weekly_receipt VALUES('uaa','legacy',2,'pend_uaa_a',2,'pending')":
+      'UPDATE chat_weekly_receipt SET '+change);
+    f.freezeWeek();
+    assert.throws(f.run,/Weekly reconciliation required.*pend_uaa_a/);
+    assert.equal(sql.prepare('SELECT count(*) n FROM account_inventory').get().n,0);
+    assert.equal(sql.prepare('SELECT count(*) n FROM account_generation').get().n,0);
+  });
+
+test('incomplete production replay or a mismatching promoted job blocks cutover',async()=>{
+  const f=await weeklyCopy('estimated',2,'pend_uaa_s0');
+  const sql=f.db.sql;
+  sql.exec(`CREATE TABLE weekly_job(receipt,username,generation,started,due,payload,promoted,applied);
+    INSERT INTO weekly_job VALUES('pend_uaa_s0','uaa','legacy',1,0,'{}',2,0)`);
+  assert.throws(f.run,/unfinished production settlement/);
+  sql.exec('UPDATE weekly_job SET due=NULL,payload=NULL,promoted=3');
+  assert.throws(f.run,/promoted estimate/);
+  sql.exec('UPDATE weekly_job SET promoted=2');
+  f.run();
+});
+test('KV fallback blocks even if review includes the key',async()=>{
+  const f=await weeklyCopy();
+  f.put('weekly_actual_pend_uaa_a','{}');
+  assert.throws(f.run,/KV actual awaiting D1 replay/);
+});

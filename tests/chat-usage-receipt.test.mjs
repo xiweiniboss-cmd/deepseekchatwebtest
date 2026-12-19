@@ -34,7 +34,7 @@ function session() {
       body: body === undefined ? undefined : JSON.stringify(body),
     }), env, ctx);
   }
-  return { request, data, pending,sql:env.DB.sql };
+  return { request, data, pending,sql:env.DB.sql,hooks:env.DB.hooks };
 }
 
 test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实际记账一致', async (t) => {
@@ -328,4 +328,67 @@ test('搜索期间预留余额，搜索失败后释放，余额核验故障时�
     assert.equal((await r.json()).code,'weekly_balance_unavailable');
   }
   assert.equal(calls,1);
+});
+
+test('16 competing reservations, one admitted failure releases final micro',async t=>{
+  const {request,sql,pending}=session();
+  const monday=Date.parse('2027-01-04T00:00:00+08:00');
+  t.mock.method(Date,'now',()=>monday-1);
+  await request('/api/user/balance','GET');
+  sql.prepare("INSERT INTO chat_weekly_receipt VALUES('demo','test-generation',?,'prior',999999,'actual')").run(monday-1);
+  let calls=0, release;
+  const gate=new Promise(r=>release=r);
+  t.mock.method(globalThis,'fetch',async()=>{calls++;await gate;return new Response('',{status:502});});
+  let rejected=0;
+  const tasks=Array.from({length:16},async()=>{
+    const r=await request('/api/chat','POST',{messages:[{role:'user',content:'hello'}]});
+    if(r.status===429 && ++rejected===15) release();
+    return r.status;
+  });
+  const statuses=await Promise.all(tasks);
+  await Promise.all(pending);
+  assert.equal(rejected,15);assert.equal(calls,1);assert.ok(statuses.includes(502));
+  assert.equal((await (await request('/api/user/balance','GET')).json()).balanceMicros,1);
+});
+
+test('16 admitted streams book each actual once even with duplicate SSE usage',async t=>{
+  const {request,data,pending,sql}=session();
+  t.mock.method(Date,'now',()=>Date.parse('2027-01-04T00:00:00+08:00'));
+  const event='data: {"usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}\n\n';
+  t.mock.method(globalThis,'fetch',async()=>new Response(event+event+'data: [DONE]\n\n'));
+  const responses=await Promise.all(Array.from({length:16},()=>request('/api/chat','POST',{
+    model:'deepseek-v4-pro',messages:[{role:'user',content:'test'}]})));
+  for(const r of responses){assert.equal(r.status,200);await r.text();}
+  await Promise.all(pending);
+  const weekly=await (await request('/api/user/balance','GET')).json();
+  assert.equal(weekly.spentMicros,16*450);
+  assert.equal(weekly.estimated,false);
+  assert.equal(sql.prepare('SELECT amount FROM account_generation').get().amount,16*450);
+  assert.equal(sql.prepare('SELECT count(*) n FROM account_charge').get().n,16);
+});
+
+test('transient finalization fault retries once, including zero-token usage',async t=>{
+  const {request,pending,sql,hooks}=session();
+  let tries=0;
+  hooks.beforeRun=q=>{
+    if(q.includes("UPDATE account_charge SET micros=?,searched=?") && ++tries===1) throw Error('transient');
+  };
+  t.mock.method(globalThis,'fetch',async()=>new Response('data: {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}\n\n'));
+  const r=await request('/api/chat','POST',{messages:[{role:'user',content:'test'}]});
+  await r.text();await Promise.all(pending);
+  assert.equal(tries,2);
+  assert.deepEqual({...sql.prepare('SELECT status,micros FROM account_charge').get()},{status:'actual',micros:0});
+  assert.deepEqual({...sql.prepare('SELECT amount,estimated FROM account_generation').get()},{amount:0,estimated:0});
+});
+test('legacy actual cannot be obscured by an inconsistent imported estimate',async t=>{
+  const {request,sql}=session();
+  await request('/api/user/balance','GET');
+  const now=Date.now();
+  sql.prepare("INSERT INTO chat_weekly_receipt VALUES('demo','test-generation',?,'bad',1000000,'actual')").run(now);
+  sql.prepare("INSERT INTO account_charge(user_name,generation,receipt,micros,searched,started,status) VALUES('demo','test-generation','bad',1,0,?,'estimated')").run(now);
+  let called=0;
+  t.mock.method(globalThis,'fetch',async()=>{called++;throw Error('no paid calls');});
+  assert.equal((await request('/api/user/balance','GET')).status,503);
+  assert.equal((await request('/api/chat','POST',{messages:[{role:'user',content:'test'}]})).status,503);
+  assert.equal(called,0);
 });
