@@ -1,4 +1,3 @@
-import { inventory, seedAccount } from './d1-shim.mjs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -7,15 +6,13 @@ import worker from '../_worker.js';
 // Exercise the Worker routes and their actual SQL against an isolated, empty database.
 function fixture(t, start = '2026-12-08T15:59:00Z') {
   const sql = new DatabaseSync(':memory:');
-  inventory(sql);
-  seedAccount(sql,'demo',{g:'gen-demo'});
   t.after(() => sql.close());
   let now = Date.parse(start);
   t.mock.method(Date, 'now', () => now);
   function statement(query, args = []) {
     return {
       bind: (...values) => statement(query, values),
-      run: () => sql.prepare(query).columns().length ? {results:sql.prepare(query).all(...args)} : {meta:sql.prepare(query).run(...args)},
+      run: () => sql.prepare(query).run(...args),
       all: () => ({ results: sql.prepare(query).all(...args) }),
     };
   }
@@ -35,7 +32,7 @@ function fixture(t, start = '2026-12-08T15:59:00Z') {
       },
     },
     FEEDBACK_KV: {
-      get: async key => key === 'sess4_example' ? JSON.stringify({u:'demo',g:'gen-demo',sg:''}) : key === 'user_demo' ? JSON.stringify({ g: 'gen-demo', ph:'fixture' }) : null,
+      get: async key => key === 'sess_example' ? 'demo' : key === 'user_demo' ? JSON.stringify({ g: 'gen-demo' }) : null,
       list: async () => ({ keys: [], list_complete: true }),
     },
   };
@@ -99,7 +96,7 @@ test('history write failures leave live responses intact and failed live reads s
   assert.equal((await live.json()).activeTasks, 0);
   await Promise.all(f.pending.splice(0));
   assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM chat_pressure_daily').get().n, 0);
-  f.sql.exec('DROP TABLE account_inventory');
+  f.env.FEEDBACK_KV.list = () => { throw Error('offline'); };
   f.sql.exec('UPDATE registration_count_cache SET valid_until = 0');
   assert.equal((await f.request(false)).status, 503);
   assert.equal(f.pending.length, 0);
@@ -121,7 +118,8 @@ test('scheduled samples use only signed workflow identity, live D1 measurements 
   const pair = await crypto.subtle.generateKey({ ...alg, modulusLength: 2048,
     publicExponent: new Uint8Array([1, 0, 1]) }, false, ['verify', 'sign']);
   const jwk = { ...await crypto.subtle.exportKey('jwk', pair.publicKey), kid: 'fixture', use: 'sig' };
-  t.mock.method(globalThis, 'fetch', async u => {
+  t.mock.method(globalThis, 'fetch', async (u, options) => {
+    assert.equal(options.redirect, 'manual');
     assert.equal(u, issuer + '/.well-known/jwks');
     return Response.json({ keys: [jwk] });
   });
