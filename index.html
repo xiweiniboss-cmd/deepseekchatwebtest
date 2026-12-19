@@ -241,14 +241,20 @@ body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-stick
 }
 @media (max-width:460px){ #effortWrap.fast .ds-chev{ display:none; } }
 @media (max-width:334px){ #toolRow{ gap:2px; } #toolRow .ds-chip, #webBox{ padding-inline:2px; } }
-.effort-hint{
+.effort-hint, #webCostHint{
   position:absolute; left:-1px; right:-1px; bottom:calc(100% + 8px);
   padding:9px 0; text-align:center; font-size:13px; color:var(--cl-cyan, var(--text));
   background:inherit; border:inherit; border-radius:inherit; corner-shape:inherit; box-shadow:inherit;
   pointer-events:none; opacity:0;
 }
-#effortMaxHint{ padding-inline:8px; line-height:1.65; color:#ffd080; }
+#effortMaxHint, #webCostHint{ padding-inline:8px; line-height:1.65; color:#ffd080; }
 #effortMaxHint span{ display:block; }
+#webCostHint{
+  left:0; right:auto; width:min(100%, 360px); z-index:55; text-wrap:balance;
+  background:rgba(14,16,36,.96); border:1px solid var(--cl-px-line, var(--user)); border-radius:8px; corner-shape:bevel;
+  box-shadow:0 0 0 1px var(--cl-px-outer, #06070f), 3px 3px 0 var(--cl-px-shadow, #0006);
+}
+#webCostHint:not([hidden]),
 #effortWrap.fast #thinkBox.open #effortHint,
 #effortWrap.max #thinkBox.open #effortMaxHint{ animation:effort-hint 3s ease-in-out; }
 /* 淡入 0.5 秒，停留 2 秒，淡出 0.5 秒。 */
@@ -256,7 +262,7 @@ body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-stick
   0%,100%{ opacity:0; transform:translateY(var(--hint-offset, 8px)); }
   16.6667%,83.3333%{ opacity:1; transform:translateY(0); }
 }
-@media (prefers-reduced-motion:reduce){ .effort-hint{ --hint-offset:0px; } }
+@media (prefers-reduced-motion:reduce){ .effort-hint, #webCostHint{ --hint-offset:0px; } }
 #effortRail{ --p:0; --thumb:26px; position:relative; height:26px; }
 #effortRail::before, #effortRail::after{ content:""; position:absolute; left:0; top:0; height:26px; border-radius:999px; pointer-events:none; }
 #effortRail::before{ right:0; background:rgba(255,255,255,.08); box-shadow:inset 0 1px 3px rgba(0,0,0,.45); }
@@ -410,7 +416,8 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
       <div id="effortTicks"><span>快速</span><span>低</span><span>高</span><span>最高</span></div>
     </div>
     </div>
-    <button type="button" id="webBox" role="switch" aria-checked="false"><span class="webLabel">联网搜索</span><span id="webSwitch" class="switch" aria-hidden="true"><span class="knob"></span></span></button>
+    <button type="button" id="webBox" role="switch" aria-checked="false" aria-describedby="webCostHint"><span class="webLabel">联网搜索</span><span id="webSwitch" class="switch" aria-hidden="true"><span class="knob"></span></span></button>
+    <div id="webCostHint" hidden>启用联网搜索将按deepseek官方价格进行额外收费</div>
     <div id="siteLoad" hidden>
       <button id="siteLoadToggle" class="ds-chip" type="button" aria-label="实时压力" aria-expanded="false" aria-controls="siteLoadPanel">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-7 4 14 3-7h5"/></svg>
@@ -1128,6 +1135,7 @@ $('effortSlider').oninput = function(){ setEffort(parseInt(this.value, 10)); };
 // 推理等级卡片：点按钮展开，点外面 / Esc 关闭
 function setEffortCard(open, refocus){
   var box = $('thinkBox'), btn = $('effortBtn');
+  if (open) $('webCostHint').hidden = true;
   box.classList.toggle('open', open);
   btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   if (open) { try { $('effortSlider').focus({ preventScroll: true }); } catch(e){} }
@@ -1143,10 +1151,13 @@ $('input').addEventListener('focus', function(){ if ($('thinkBox').classList.con
 document.addEventListener('keydown', function(e){
   if (e.key === 'Escape' && $('thinkBox').classList.contains('open')) { e.preventDefault(); setEffortCard(false, true); }
 });
+$('webCostHint').onanimationend = function(){ this.hidden = true; };
 $('webBox').onclick = function(){
+  if ($('thinkBox').classList.contains('open')) setEffortCard(false);
   webOn = !webOn;
   try { localStorage.setItem('ds_web', webOn ? '1' : '0'); } catch(e){}
   syncWebSwitch();
+  $('webCostHint').hidden = !webOn;
 };
 syncThinkUI();
 // 图片上传（仅 deepseek-v4-flash 支持看图）
@@ -1707,6 +1718,7 @@ function assessSitePressure(activeTasks, statsMs){
 }
 
 function setSiteLoadOpen(open){
+  if (open) $('webCostHint').hidden = true;
   siteLoadPanel.hidden = !open;
   siteLoadToggle.setAttribute('aria-expanded', String(open));
   document.body.classList.toggle('site-load-open', open);
@@ -2081,9 +2093,7 @@ async function refreshConvList(){
   try{
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
-    if(token !== authToken || seq !== listRequest) return;
-    if(j.migration === 'pending') $('histList').textContent = j.error;
-    else if(j.ok) useConversationList(j.convs || []);
+    if(token === authToken && seq === listRequest && j.ok) useConversationList(j.convs || []);
   }catch(e){}
 }
 function openHist(){ refreshConvList(); var w=$('histWrap'); if(w) w.classList.add('show'); }
@@ -2172,7 +2182,7 @@ async function loadHistory(){
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
     if (token !== authToken || seq !== navigation || listSeq !== listRequest) return;
-    if(!j.ok){ if(r.status===401) showLogin(); else if(j.migration==='pending') $('histList').textContent=j.error; return; }
+    if(!j.ok){ if(r.status===401) showLogin(); return; }
     useConversationList(j.convs || []);
     if(convListCache.length) openConv(convListCache[0].id);
     else renderMessages();
