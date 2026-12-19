@@ -155,7 +155,31 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 #userModal .card .uinfo b{ color:var(--text); font-size:16px; }
 #userModal .card button{ width:100%; border:none; border-radius:12px; padding:12px; font-size:15px; cursor:pointer; margin-top:8px; }
 #userModal .btn-out{ background:#3a2028; color:#ff8ba0; }
-#userModal .btn-close{ background:#2a2a34; color:var(--text); }
+#userModal .btn-close,#cancelDeletion{ background:#2a2a34; color:var(--text); }
+#userModal .account-actions{ display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+#userModal .card .btn-delete{
+  display:flex; align-items:center; justify-content:center; gap:8px; margin-top:14px;
+  font:inherit; font-size:15px; color:#fff2f2; border:1px solid #fa7582; border-radius:6px; corner-shape:bevel;
+  background:repeating-linear-gradient(#ffffff08 0 2px,transparent 2px 4px), linear-gradient(#b72d48,#8b172d);
+  box-shadow:inset 0 2px #ffffff16,0 2px #070817;
+}
+#userModal .btn-delete:hover:not(:disabled){ filter:brightness(1.15); }
+#userModal .card button:disabled{ opacity:.45; cursor:not-allowed; }
+#userModal .card button:focus-visible{ outline:2px solid var(--cl-cyan,#8af); outline-offset:2px; }
+#userModal #deleteConfirmation{ text-align:left; font-size:14px; line-height:1.65; }
+#deleteConfirmation .warning{ border-left:3px solid #f35d71; padding:10px 12px; margin:16px 0; background:#f24a6514; }
+#deleteConfirmation .warning b{ color:#ff99a5; }
+#deleteConfirmation code{
+  display:block; margin:4px 0 10px; color:#ffadb6; font: bold 18px/1.5 var(--cl-font-mono,monospace);
+  letter-spacing:1px; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
+}
+#deleteInput{
+  display:block; width:100%; padding:11px; border:1px solid #77608c; border-radius:5px;
+  background:#0a0b18; color:var(--text); font:16px/1.4 var(--cl-font-mono,monospace);
+}
+#deleteInput:focus{ outline:2px solid #ff8999; outline-offset:1px; }
+#deleteMessage{ margin:8px 0 4px; font-size:13px; min-height:1.65em; color:#ffc2ca; }
+#userModal #deleteConfirmation .account-actions button{ margin-top:8px; }
 #histWrap{ display:none; position:fixed; inset:0; z-index:80; }
 #histWrap.show{ display:block; }
 #histWrap .backdrop{ position:absolute; inset:0; background:rgba(0,0,0,.6); }
@@ -557,9 +581,10 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
 
   </div>
 </div>
-<dialog id="userModal" aria-labelledby="userTitle" oncancel="closeUserModal()" onclick="if(event.target===this) closeUserModal()">
+<dialog id="userModal" aria-labelledby="userTitle" oncancel="event.preventDefault(); dismissUserModal()" onclick="if(event.target===this) dismissUserModal()">
   <div class="card">
     <h3 id="userTitle">用户中心</h3>
+    <div id="accountSummary">
     <div class="uinfo"><b id="uinfoName">-</b><span>聊天记录云端同步中</span></div>
     <section class="weekly-credit" id="balancePanel" aria-label="本周额度" aria-live="polite">
       <div class="credit-head">
@@ -593,8 +618,27 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
       </div>
       <div id="balanceStatus"></div>
     </section>
-    <button class="btn-out" onclick="doLogout()">退出登录</button>
-    <button class="btn-close" autofocus onclick="closeUserModal()">关闭</button>
+    <div class="account-actions">
+      <button class="btn-out" onclick="doLogout()">退出登录</button>
+      <button class="btn-close" autofocus onclick="closeUserModal()">关闭</button>
+    </div>
+    <button class="btn-delete" id="deleteAccount" type="button" aria-controls="deleteConfirmation">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M1 4h14M6 4V2h4v2M3 4l1 10h8l1-10M6.5 6v6m3-6v6"/></svg>
+      注销账户
+    </button>
+    </div>
+    <section id="deleteConfirmation" hidden>
+      <p class="warning">你将永久注销账户 <b id="deleteName"></b>。所有设备将退出登录，聊天记录和剩余额度将无法恢复。</p>
+      <label for="deleteInput">请手动输入以下短语，注意大写和空格
+        <code id="deletePhrase">DELETE MY ACCOUNT</code>
+      </label>
+      <input id="deleteInput" type="text" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" aria-describedby="deleteMessage">
+      <div id="deleteMessage" role="status"></div>
+      <div class="account-actions">
+        <button id="cancelDeletion" type="button">取消</button>
+        <button class="btn-delete" id="confirmDeletion" type="button" disabled>确认注销</button>
+      </div>
+    </section>
   </div>
 </dialog>
 <div id="histWrap">
@@ -2062,7 +2106,7 @@ function clearBalanceMeter(){
   delete $('balancePanel').dataset.level;
 }
 async function refreshUserBalance(recheck){
-  if (!authToken || !$('userModal').open) return;
+  if (!authToken || !$('userModal').open || deletion) return;
   stopBalance();
   var token = authToken, req = balanceRequest = new AbortController();
   var timeout = setTimeout(function(){ req.abort(); }, 10000);
@@ -2101,6 +2145,120 @@ async function refreshUserBalance(recheck){
     if (req === balanceRequest) balanceRequest = null;
   }
 }
+// Keep the confirmation tied to the account that was displayed when the user opened it.
+var deletion = null;
+function resetDeletion(){
+  deletion = null;
+  $('deleteInput').value = '';
+  $('deleteInput').disabled = false;
+  $('deleteName').textContent = '';
+  $('deleteMessage').textContent = '';
+  $('confirmDeletion').disabled = true;
+  $('cancelDeletion').disabled = false;
+  $('deleteConfirmation').hidden = true;
+  $('accountSummary').hidden = false;
+  $('userTitle').textContent = '用户中心';
+}
+$('deleteAccount').onclick = function(){
+  if (deletion || !authToken || !authUser) return;
+  stopBalance();
+  deletion = {token:authToken, username:authUser, busy:false, typed:''};
+  $('userTitle').textContent = '确认注销账户';
+  $('deleteName').textContent = deletion.username;
+  $('accountSummary').hidden = true;
+  $('deleteConfirmation').hidden = false;
+  $('deleteInput').focus();
+};
+function dismissUserModal(){
+  if (!deletion) { closeUserModal(); return; }
+  if (deletion.busy) return;
+  resetDeletion();
+  $('deleteAccount').focus();
+  refreshUserBalance();
+}
+$('cancelDeletion').onclick = dismissUserModal;
+
+function blockTransfer(event){
+  event.preventDefault();
+  $('deleteMessage').textContent = '请逐字输入，不支持复制、粘贴或拖放。';
+}
+['copy','cut','paste','dragstart','drop'].forEach(function(type){
+  $('deleteConfirmation').addEventListener(type, blockTransfer);
+});
+function manualEdit(event){
+  if ((event.inputType || '').startsWith('delete')) return true;
+  if (event.inputType === 'insertCompositionText') return true; // mobile keyboards
+  return event.inputType === 'insertText' && event.data && event.data.length === 1;
+}
+$('deleteInput').addEventListener('beforeinput', function(event){
+  if (!manualEdit(event)) blockTransfer(event);
+});
+$('deleteInput').addEventListener('input', function(event){
+  if (!deletion || deletion.busy) return;
+  // Some input methods cannot cancel beforeinput. Reject bulk insertion here too.
+  if (!manualEdit(event) || this.value.length > deletion.typed.length + 1) {
+    this.value = deletion.typed;
+    blockTransfer(event);
+  } else {
+    deletion.typed = this.value;
+    $('deleteMessage').textContent = $('deletePhrase').textContent.startsWith(this.value) ? '' : '短语不匹配，请检查大小写和空格。';
+  }
+  $('confirmDeletion').disabled = this.value !== $('deletePhrase').textContent;
+});
+$('confirmDeletion').onclick = async function(){
+  var attempt = deletion;
+  var phrase = $('deleteInput').value;
+  if (!attempt || attempt.busy || this.disabled || phrase !== attempt.typed || phrase !== $('deletePhrase').textContent) return;
+  if (attempt.token !== authToken || attempt.username !== authUser) { closeUserModal(); return; }
+  try {
+    var stored = localStorage.getItem('ds_token');
+    if (stored && stored !== attempt.token) {
+      $('deleteMessage').textContent = '其他页面已切换账号，请刷新后重试。';
+      this.disabled = true;
+      return;
+    }
+  } catch {}
+  attempt.busy = true;
+  this.disabled = $('cancelDeletion').disabled = $('deleteInput').disabled = true;
+  $('deleteMessage').textContent = '正在注销账户…';
+  var controller = new AbortController();
+  var timeout = setTimeout(function(){ controller.abort(); }, 25000);
+  try {
+    var response = await fetch('/api/user/delete', {
+      method:'POST', headers:authHeaders(), signal:controller.signal,
+      body:JSON.stringify({confirmation:phrase, expectedUsername:attempt.username})
+    });
+    var result = await response.json();
+    if (attempt !== deletion || attempt.token !== authToken) return;
+    if (response.status === 401) {
+      showLogin();
+      loginErr('登录状态已失效，请重新登录。');
+      return;
+    }
+    if (!response.ok || result.ok !== true) throw new Error('注销未确认');
+    // Discard queued saves before logout instead of flushing a deleted account's drafts.
+    activeConv.deleted = true;
+    convRecords.forEach(function(conv){
+      clearTimeout(conv.timer);
+      conv.deleted = true;
+      conv.pending = null;
+    });
+    $('histList').textContent = '';
+    $('loginPass').value = $('loginUser').value = '';
+    doLogout();
+    loginErr('账户已注销。');
+    $('loginErr').style.color = 'var(--cl-cyan, #80eee3)';
+  } catch (error) {
+    if (attempt !== deletion || attempt.token !== authToken) return;
+    attempt.busy = false;
+    $('cancelDeletion').disabled = $('deleteInput').disabled = false;
+    attempt.typed = $('deleteInput').value = '';
+    $('deleteMessage').textContent = result && result.error || '未能确认注销结果，请重新登录核对。';
+    $('deleteInput').focus();
+  } finally {
+    clearTimeout(timeout);
+  }
+};
 function showUserModal(){
   $('uinfoName').textContent = authUser || '-';
   $('userModal').showModal();
@@ -2109,6 +2267,7 @@ function showUserModal(){
 function closeUserModal(){
   stopBalance();
   $('userModal').close();
+  resetDeletion();
   $('uinfoName').textContent = '';
   clearBalanceMeter();
   $('balanceStatus').textContent = '';
@@ -2125,9 +2284,14 @@ function doLogout(){
   convRecords.clear(); convListCache = [];
   clearImage();
   $('input').value = '';
+  try {
+    if (localStorage.getItem('ds_token') === authToken) {
+      localStorage.removeItem('ds_token');
+      localStorage.removeItem('ds_user');
+    }
+  } catch {}
   authToken=null; authUser=null;
   syncSiteLoad();
-  try{ localStorage.removeItem('ds_token'); localStorage.removeItem('ds_user'); }catch(e){}
   $('chat').textContent = '';
   refreshDialogRate();
   var ub=document.getElementById('userBadge'); if(ub) ub.textContent='';

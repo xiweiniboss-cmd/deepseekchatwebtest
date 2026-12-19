@@ -309,7 +309,7 @@ async function isGenerationRetired(db, username, generation) {
   return ((res && res.results) || []).length > 0;
 }
 // 公共身份验证：KV session/账号 + D1 退役状态。已配置 DB 时查询失败一律拒绝；未绑定 DB 时无法核对退役，仅靠 KV。
-async function resolveAuthIdentity(request, env) {
+async function resolveAuthIdentity(request, env, requireGeneration = false) {
   const auth = request.headers.get('Authorization') || '';
   const m = auth.match(/^Bearer\s+(\S+)$/);
   const token = m ? m[1] : new URL(request.url).searchParams.get('token');
@@ -320,6 +320,7 @@ async function resolveAuthIdentity(request, env) {
   }
   const sess = parseSessionRecord(sessRaw);
   if (!sess) return { error: json({ ok: false, error: '未登录' }, 401) };
+  if (requireGeneration && !sess.generation) return { error: json({ ok: false, error: '请重新登录' }, 401) };
   const username = sess.username;
   let userRaw;
   try { userRaw = await env.FEEDBACK_KV.get('user_' + username); } catch (e) {
@@ -328,6 +329,8 @@ async function resolveAuthIdentity(request, env) {
   if (!userRaw) return { error: json({ ok: false, error: '未登录' }, 401) };
   let user = null;
   try { user = JSON.parse(userRaw); } catch (e) { user = null; }
+  if (requireGeneration && (!user || typeof user !== 'object' || Array.isArray(user)))
+    return { error: json({ok:false,error:'账号状态暂时无法确认'},503) };
   const generation = convGenerationOf(user);
   const epoch = user && typeof user.sg === 'string' ? user.sg : '';
   if (!sessionGenerationMatches(sess.generation, generation)) return { error: json({ ok: false, error: '未登录' }, 401) };
@@ -2003,22 +2006,24 @@ async function retireConvGeneration(db, uname, generation){
     ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'
     WHERE conv_legacy_claim.generation IN (${inPh})`);
   retireStatements.push(claimStmt.bind.apply(claimStmt, [uname].concat(aliases)));
-  await db.batch(retireStatements);
-  const bodyStmt = db.prepare(`SELECT body_key FROM conv_index WHERE user_name = ? AND generation IN (${inPh}) AND body_key IS NOT NULL`);
-  const bodies = await bodyStmt.bind.apply(bodyStmt, [uname].concat(aliases)).run();
-  for (const r of ((bodies && bodies.results) || [])) {
-    if (!r.body_key) continue;
-    await db.prepare(`INSERT OR IGNORE INTO conv_body_gc (body_key, created_at, reason) VALUES (?, ?, ?)`).bind(r.body_key, now, 'account-retired').run();
-  }
+  retireStatements.push(db.prepare(`INSERT OR IGNORE INTO conv_body_gc(body_key,created_at,reason)
+    SELECT body_key,?,'account-retired' FROM conv_index WHERE user_name=? AND generation IN (${inPh}) AND body_key IS NOT NULL`)
+    .bind(now,uname,...aliases));
+  const [retired] = await db.batch(retireStatements);
+  return retired.meta.changes > 0;
 }
-async function deleteUserData(kv, uname, db, generation){
-  await retireConvGeneration(db, uname, generation);
+async function deleteUserData(kv, uname, db, generation, selfService){
+  const newlyRetired = await retireConvGeneration(db, uname, generation);
+  // Only the first self-service request may clean up the shared name keys.
+  if (selfService && !newlyRetired) return;
   const retiring = generationAliases(generation || 'legacy');
   let liveRaw = null;
   try { liveRaw = await kv.get('user_' + uname); } catch (e) {
     // 读不到当前账号时，不碰 KV 用户数据和 session，避免误删同名新账号。
+    if (selfService) throw e;
     return;
   }
+  if (selfService && !liveRaw) return;
   let liveGen = null;
   if (liveRaw) {
     try {
@@ -2031,20 +2036,10 @@ async function deleteUserData(kv, uname, db, generation){
   // 当前是无代号旧账号，但这次退役的不是 legacy/g0：也不清 KV。
   if (liveRaw && !liveGen && retiring.indexOf('legacy') < 0 && retiring.indexOf('g0') < 0) return;
 
-  try { await kv.delete('tokens_' + uname); } catch(e){}
-  try { await kv.delete('umodel_' + uname); } catch(e){}
-  const key = 'user_' + uname;
-  try {
-    if (liveRaw) await kv.delete(key);
-    if (db) {
-      await registrationDb(db);
-      for (const gen of retiring) {
-        await db.prepare('DELETE FROM registration_hold WHERE user_key = ? AND generation = ?').bind(key, gen).run();
-      }
-      await db.prepare(INVALIDATE_REGISTRATION_COUNT).run();
-    }
-  } catch(e){}
-  try { await kv.delete('convs_' + uname); } catch(e){}
+  // Finish name-scoped cleanup before releasing the username for registration.
+  for (const prefix of ['tokens_', 'umodel_', 'convs_', 'hist_']) {
+    try { await kv.delete(prefix + uname); } catch (e) { if (selfService) throw e; }
+  }
   const prefixes = ['conv_' + uname + '_', 'convdel_' + uname + '_'];
   try {
     for (const p of prefixes) {
@@ -2055,6 +2050,25 @@ async function deleteUserData(kv, uname, db, generation){
         cursor = res.list_complete ? undefined : res.cursor;
       } while (cursor);
     }
+  } catch (e) { if (selfService) throw e; }
+  const key = 'user_' + uname;
+  try {
+    if (liveRaw) {
+      const current = await kv.get(key);
+      if (!current || !generationsEquivalent(convGenerationOf(JSON.parse(current)),generation)) return;
+      await kv.delete(key);
+    }
+    if (db) {
+      await registrationDb(db);
+      for (const gen of retiring) {
+        await db.prepare('DELETE FROM registration_hold WHERE user_key = ? AND generation = ?').bind(key, gen).run();
+      }
+      await db.prepare(INVALIDATE_REGISTRATION_COUNT).run();
+    }
+  } catch(e){ if (selfService) throw e; }
+  // D1 rejects every session for this generation. Do not scan all users' sessions on a public request.
+  if (selfService) return;
+  try {
     // 只删属于这次退役代际的 session，不动同名新账号的 session。
     let cursor2 = undefined;
     do {
@@ -2077,11 +2091,39 @@ async function deleteUserData(kv, uname, db, generation){
     } while (cursor2);
   } catch(e){}
 }
+// Only the bearer session selects the account. The displayed name is a safety check.
+async function handleDeleteOwnAccount(request, env){
+  if (request.method !== 'POST') return json({ok:false,error:'方法不支持'},405);
+  if (!adminSameOrigin(request)) return json({ok:false,error:'仅限本站操作'},403);
+  const bearer = /^Bearer\s+(\S+)$/.exec(request.headers.get('Authorization') || '');
+  if (!bearer) return json({ok:false,error:'请先登录'},401);
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') || ''))
+    return json({ok:false,error:'仅支持 JSON'},415);
+  let body;
+  try { body = await request.json(); } catch { return json({ok:false,error:'请求格式错误'},400); }
+  if (!body || body.confirmation !== 'DELETE MY ACCOUNT' || typeof body.expectedUsername !== 'string' ||
+      !validUsername(body.expectedUsername) || Object.keys(body).length !== 2)
+    return json({ok:false,error:'请完整输入确认短语'},400);
+  if (!env.DB || !env.FEEDBACK_KV) return json({ok:false,error:'账号服务暂时不可用'},503);
+  try {
+    const who = await resolveAuthIdentity(request, env, true);
+    if (who.error) return who.error;
+    if (who.username !== body.expectedUsername.toLowerCase())
+      return json({ok:false,error:'当前登录账号已变化，请重新登录'},409);
+    const result = await deleteAccounts(env, [who.username], who);
+    if (!result.ok) return result;
+    // Retirement already invalidates all sessions, including stale KV replicas.
+    try { await env.FEEDBACK_KV.delete('sess_' + bearer[1]); } catch {}
+    return json({ok:true});
+  } catch {
+    return json({ok:false,error:'暂时无法确认注销结果，请稍后重新登录核对'},503);
+  }
+}
+
 async function handleAdminDeleteUser(request, env){
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
   let body;
   try { body = await request.json(); } catch { return json({ ok: false, error: '格式错误' }, 400); }
-  const kv = env.FEEDBACK_KV;
   let unames = [];
   if (Array.isArray(body.users)) {
     for (const u of body.users.slice(0,100)) {
@@ -2095,18 +2137,30 @@ async function handleAdminDeleteUser(request, env){
   }
   unames = Array.from(new Set(unames));
   if (!unames.length) return json({ ok: true, deleted: 0 });
+  try { return await deleteAccounts(env, unames); }
+  catch { return json({ok:false,error:'暂时无法核对账号和费用，请稍后重试'},503); }
+}
+
+async function deleteAccounts(env, unames, self){
+  const kv = env.FEEDBACK_KV;
   // 1) 列出每人的代号和预记账，写删除标记（记下已并入合计的预记账，对话收尾时只补差额）；标记写失败整批不删
   const pricing = await getPricing(env);
   const info = [];
   for (const u of unames) {
-    let g = 'g0';
-    try { const ur = await kv.get('user_' + u); if (ur) g = genOf(ur); } catch(e){}
-    let pl = [], done = [];
-    try { pl = await listPending(kv, 'pend_' + u + '_'); } catch(e){}
-    // 已经记过账的编号：st（按估算转正过）、pp（按实际记过）。这些预记账的钱已经在 tokens_ 里，不再加估算
-    try { const tr = await kv.get('tokens_' + u); if (tr) { const to = JSON.parse(tr); if (to && to.v2) done = Object.keys(to.v2.st || {}).concat(Object.keys(to.v2.pp || {})); } } catch(e){}
+    const raw = await kv.get('user_' + u);
+    const g = genOf(raw);
+    if (self && (!raw || u !== self.username || !generationsEquivalent(g, self.generation) ||
+        await isGenerationRetired(env.DB, u, self.generation))) {
+      return json({ok:false,error:'账号状态已变化，请重新登录'},401);
+    }
+    let pl = await listPending(kv, 'pend_' + u + '_');
+    if (self) pl = pl.filter(q => generationsEquivalent(q.g, g));
+    const tokenRaw = await kv.get('tokens_' + u);
+    const usage = tokenRaw && JSON.parse(tokenRaw);
+    if (self && usage?.g && !generationsEquivalent(usage.g,g)) throw Error('账单代际不匹配');
+    const done = usage?.v2 ? Object.keys(usage.v2.st || {}).concat(Object.keys(usage.v2.pp || {})) : [];
     pl = pl.filter(function(q){ return done.indexOf(q.name) < 0; }).concat(pl.filter(function(q){ return done.indexOf(q.name) >= 0; }).map(function(q){ return Object.assign({}, q, { done: true }); }));
-    info.push({ u: u, g: g, pl: pl, done: done });
+    info.push({ u, g, pl, done });
   }
   const marked = [];
   const unmark = async function(){ for (const k of marked) { try { await kv.delete(k); } catch(e){} } };
@@ -2118,11 +2172,18 @@ async function handleAdminDeleteUser(request, env){
   // 2) 汇总这批用户的消耗（含预记账），一次写入合计；写失败就整批不删
   const pendNames = [];
   for (const x of info) {
-    let userSum = 0, userN = 0;
-    try { const tr = await kv.get('tokens_' + x.u); if (tr) { userSum += Math.round(calcCost(JSON.parse(tr), pricing).cost * 1e6); userN++; } } catch(e){}
-    for (const q of x.pl) { if (!q.done) { userSum += q.c6; pendNames.push(q.name); } else { pendNames.push(q.name); } }
-    // 按用户+代际幂等入账，避免删号重试把已删合计加两次。
     try {
+      // Re-read after marking so that a just-settled request is counted only once.
+      const raw = await kv.get('tokens_' + x.u);
+      const usage = raw && JSON.parse(raw);
+      if (self && usage?.g && !generationsEquivalent(usage.g,x.g)) throw Error('账单代际不匹配');
+      let userSum = usage ? Math.round(calcCost(usage,pricing).cost * 1e6) : 0;
+      const userN = usage ? 1 : 0;
+      for (const q of x.pl) {
+        if (!q.done && usage?.v2?.st?.[q.name] == null && usage?.v2?.pp?.[q.name] == null) userSum += q.c6;
+        pendNames.push(q.name);
+      }
+      // 按用户和代际幂等入账，避免删号重试把已删合计加两次。
       if (userSum || userN) await addDeletedCost(kv, userSum, userN, { stKey: 'adel_' + x.u + '_' + x.g });
     } catch(e){
       await unmark();
@@ -2134,7 +2195,7 @@ async function handleAdminDeleteUser(request, env){
     try {
       // 对话索引用 convGenerationOf 语义退役：无代号账号同时覆盖 g0/legacy。
       const retireGen = (x.g === 'g0') ? 'legacy' : x.g;
-      await deleteUserData(kv, x.u, env.DB, retireGen);
+      await deleteUserData(kv, x.u, env.DB, retireGen, !!self);
     }
     catch (e) { return json({ ok: false, error: '账号对话索引退役失败，没有确认删除，请稍后重试' }, 503); }
   }
@@ -4726,6 +4787,11 @@ async function routeRequest(request, env, ctx) {
     if (url.pathname === '/api/chat-load/sample') return handlePressureSample(request, env);
     if (url.pathname === '/api/chat-load/history' && request.method === 'GET') return handlePressureHistory(request, env);
     if (url.pathname === '/api/user/balance' && request.method === 'GET') return handleWeeklyBalance(request, env);
+    if (url.pathname === '/api/user/delete') {
+      const response = await handleDeleteOwnAccount(request, env);
+      response.headers.set('Cache-Control','private, no-store');
+      return response;
+    }
     if (url.pathname === '/api/auth' && request.method === 'POST') return handleAuth(request, env);
     if (url.pathname === '/api/convs' && request.method === 'GET') return handleConvsList(request, env);
     if (url.pathname === '/api/conv' && request.method === 'GET') return handleConvGet(request, env);
