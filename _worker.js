@@ -1457,7 +1457,9 @@ function pressureLevel(score) {
 }
 
 async function recordPressureSample(binding, now, activeTasks, statsMs) {
-  if (!Number.isInteger(activeTasks) || activeTasks < 0 || !Number.isFinite(statsMs) || statsMs < 0) return;
+  if (!Number.isInteger(activeTasks) || activeTasks < 0 || !Number.isFinite(statsMs) || statsMs < 0) {
+    throw new Error('无效的压力样本');
+  }
   // 与前端 assessSitePressure 保持一致，任一信号达到阈值就升档。
   const taskScore = 100 * activeTasks / 20;
   const statsScore = 100 * statsMs / 1000;
@@ -1476,6 +1478,71 @@ async function recordPressureSample(binding, now, activeTasks, statsMs) {
         Number(level === 'high'), Math.floor(now / 60000)),
     db.prepare('DELETE FROM chat_pressure_daily WHERE day < ?').bind(pressureDay(now, -30)),
   ]);
+}
+
+// Pages 没有定时触发器。只允许本仓库 main 上的采样工作流请求测量。
+const PRESSURE_ISSUER = 'https://token.actions.githubusercontent.com';
+const PRESSURE_AUDIENCE = 'https://deepseekchatkele.pages.dev/api/chat-load/sample';
+const PRESSURE_WORKFLOW = 'xiweiniboss-cmd/deepseekchatwebtest/.github/workflows/pressure-sample.yml@refs/heads/main';
+let pressureKeys;
+
+function pressureTokenBytes(value) {
+  return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+}
+
+async function isPressureScheduler(request) {
+  const auth = request.headers.get('Authorization') || '';
+  if (auth.length > 8192 || request.url !== PRESSURE_AUDIENCE) return false;
+  const match = /^Bearer ([\w-]+)\.([\w-]+)\.([\w-]+)$/.exec(auth);
+  if (!match) return false;
+  let header, claims, signature;
+  try {
+    const decode = s => JSON.parse(new TextDecoder().decode(pressureTokenBytes(s)));
+    header = decode(match[1]);
+    claims = decode(match[2]);
+    signature = pressureTokenBytes(match[3]);
+  } catch { return false; }
+  const now = Math.floor(Date.now() / 1000);
+  if (header?.alg !== 'RS256' || typeof header.kid !== 'string' || header.crit ||
+      claims?.iss !== PRESSURE_ISSUER || claims.aud !== PRESSURE_AUDIENCE ||
+      claims.repository_id !== '1408316394' || claims.workflow_ref !== PRESSURE_WORKFLOW ||
+      claims.ref !== 'refs/heads/main' || !['schedule', 'workflow_dispatch', 'push'].includes(claims.event_name) ||
+      !Number.isFinite(claims.exp) || claims.exp <= now ||
+      !Number.isFinite(claims.nbf) || claims.nbf > now + 15 ||
+      !Number.isFinite(claims.iat) || claims.iat > now + 15 || claims.iat < now - 300) return false;
+
+  // 公钥只取自 GitHub 固定地址，短暂缓存以支持密钥轮换。
+  if (!pressureKeys || pressureKeys.until <= now) {
+    const response = await fetch(PRESSURE_ISSUER + '/.well-known/jwks', { redirect: 'error' });
+    if (!response.ok) throw new Error('GitHub 公钥暂不可用');
+    const { keys } = await response.json();
+    if (!Array.isArray(keys) || !keys.length) throw new Error('GitHub 公钥列表为空');
+    pressureKeys = { keys, until: now + 60 };
+  }
+  const jwk = pressureKeys.keys.find(k => k.kid === header.kid && k.kty === 'RSA' &&
+    k.alg === 'RS256' && k.use === 'sig');
+  if (!jwk) return false;
+  const alg = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+  const key = await crypto.subtle.importKey('jwk', jwk, alg, false, ['verify']);
+  return crypto.subtle.verify(alg, key, signature, new TextEncoder().encode(match[1] + '.' + match[2]));
+}
+
+async function handlePressureSample(request, env) {
+  if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
+  try {
+    if (!await isPressureScheduler(request)) return new Response(null, { status: 401 });
+    // 不写入在线用户，不查询注册人数。只测量 D1 往返耗时和仍有效的任务。
+    const db = await chatLoadDb(env.DB, true);
+    const now = Date.now();
+    const { results } = await db.prepare(
+      "SELECT COUNT(*) AS activeTasks FROM chat_load WHERE kind = 'task' AND expires_at > ?"
+    ).bind(now).all();
+    await recordPressureSample(db, now, results[0].activeTasks, Math.max(0, Date.now() - now));
+    return new Response(null, { status: 204 });
+  } catch {
+    console.warn('定时压力采样失败');
+    return new Response(null, { status: 503 });
+  }
 }
 
 async function handlePressureHistory(request, env) {
@@ -3814,6 +3881,7 @@ async function routeRequest(request, env, ctx) {
     }
     if (url.pathname === '/api/chat' && request.method === 'POST') return handleChat(request, env, ctx);
     if (url.pathname === '/api/chat-load' && request.method === 'POST') return handleChatLoad(request, env, ctx);
+    if (url.pathname === '/api/chat-load/sample') return handlePressureSample(request, env);
     if (url.pathname === '/api/chat-load/history' && request.method === 'GET') return handlePressureHistory(request, env);
     if (url.pathname === '/api/auth' && request.method === 'POST') return handleAuth(request, env);
     if (url.pathname === '/api/convs' && request.method === 'GET') return handleConvsList(request, env);

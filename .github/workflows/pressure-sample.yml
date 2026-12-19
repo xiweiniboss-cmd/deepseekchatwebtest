@@ -1,0 +1,35 @@
+name: Sample site pressure
+on:
+  schedule:
+    - cron: '2-59/5 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/pressure-sample.yml']
+
+permissions:
+  id-token: write
+
+jobs:
+  sample:
+    if: github.repository_id == '1408316394' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Trigger a measurement on the production Worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint='https://deepseekchatkele.pages.dev/api/chat-load/sample'
+          token=$(curl -fsS --max-time 10 --retry 2 \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            -G --data-urlencode "audience=$endpoint" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er '.value')
+          echo "::add-mask::$token"
+          for delay in 0 10 25 45; do
+            sleep "$delay"
+            status=$(curl -sS --max-time 12 -o /dev/null -w '%{http_code}' \
+              -H "Authorization: Bearer $token" -X POST "$endpoint") || status=000
+            if [[ "$status" == 204 ]]; then exit 0; fi
+            echo "Pressure sample HTTP $status"
+          done
+          exit 1

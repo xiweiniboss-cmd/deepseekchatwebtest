@@ -112,3 +112,65 @@ test('chat-load returns the server statistics timestamp in milliseconds', async 
   assert.equal((await response.json()).updatedAt, Date.parse('2026-12-09T08:59:42.789Z'));
   await Promise.all(f.pending);
 });
+
+test('scheduled samples use only signed workflow identity, live D1 measurements and the existing minute deduplication', async t => {
+  const f = fixture(t, '2026-12-19T15:59:00Z');
+  const url = 'https://deepseekchatkele.pages.dev/api/chat-load/sample';
+  const issuer = 'https://token.actions.githubusercontent.com';
+  const alg = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+  const pair = await crypto.subtle.generateKey({ ...alg, modulusLength: 2048,
+    publicExponent: new Uint8Array([1, 0, 1]) }, false, ['verify', 'sign']);
+  const jwk = { ...await crypto.subtle.exportKey('jwk', pair.publicKey), kid: 'fixture', use: 'sig' };
+  t.mock.method(globalThis, 'fetch', async u => {
+    assert.equal(u, issuer + '/.well-known/jwks');
+    return Response.json({ keys: [jwk] });
+  });
+  async function token(overrides = {}) {
+    const timestamp = Math.floor(Date.now() / 1000);
+    const encode = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const data = encode({ alg: 'RS256', kid: jwk.kid }) + '.' + encode({
+      iss: issuer, aud: url, iat: timestamp, exp: timestamp + 300, nbf: timestamp,
+      repository_id: '1408316394', ref: 'refs/heads/main', event_name: 'schedule',
+      workflow_ref: 'xiweiniboss-cmd/deepseekchatwebtest/.github/workflows/pressure-sample.yml@refs/heads/main',
+      ...overrides,
+    });
+    const signature = await crypto.subtle.sign(alg, pair.privateKey, Buffer.from(data));
+    return data + '.' + Buffer.from(signature).toString('base64url');
+  }
+  // No KV, user session, or waitUntil in this request.
+  const sample = (bearer, method = 'POST') => worker.fetch(new Request(url, {
+    method, headers: bearer ? { Authorization: 'Bearer ' + bearer } : {},
+  }), { DB: f.env.DB });
+  assert.equal((await sample(null, 'GET')).status, 405);
+  assert.equal((await sample(null)).status, 401);
+  for (const invalid of [{ aud: 'other' }, { iss: 'other' }, { exp: 0 }, { nbf: Date.now() },
+    { workflow_ref: 'other' }, { repository_id: '0' }, { ref: 'refs/heads/other' }, { event_name: 'pull_request' }]) {
+    assert.equal((await sample(await token(invalid))).status, 401);
+  }
+  const signed = await token();
+  const badSig = signed.slice(0, signed.lastIndexOf('.') + 1) + Buffer.alloc(256).toString('base64url');
+  assert.equal((await sample(badSig)).status, 401);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE name='chat_pressure_daily'").get().n, 0);
+
+  assert.equal((await sample(signed)).status, 204);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM chat_load').get().n, 0);
+  assert.equal((await f.request(false)).status, 200);
+  await Promise.all(f.pending.splice(0));
+  const rows = () => f.sql.prepare('SELECT day, samples, score_sum FROM chat_pressure_daily ORDER BY day').all()
+    .map(r => [r.day, r.samples, r.score_sum]);
+  assert.deepEqual(rows(), [['2026-12-19', 1, 0]]);
+
+  f.advance(300000);
+  assert.equal((await sample(signed)).status, 401);
+  const insert = f.sql.prepare("INSERT INTO chat_load VALUES ('task', ?, 'demo', ?)");
+  for (let i = 0; i < 10; i++) insert.run(i, Date.now() + 60000);
+  insert.run(10, Date.now()); // expired
+  const current = await token();
+  f.sql.exec("CREATE TRIGGER fail_sampling BEFORE INSERT ON chat_pressure_daily BEGIN SELECT RAISE(ABORT, 'test'); END");
+  assert.equal((await sample(current)).status, 503);
+  assert.equal(rows().length, 1);
+  f.sql.exec('DROP TRIGGER fail_sampling');
+  assert.equal((await sample(current)).status, 204);
+  assert.equal((await sample(current)).status, 204);
+  assert.deepEqual(rows(), [['2026-12-19', 1, 0], ['2026-12-20', 1, 50]]);
+});
