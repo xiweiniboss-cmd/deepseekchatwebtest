@@ -320,6 +320,7 @@ export const ACCOUNT_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS account_staging (generation TEXT PRIMARY KEY, user_name TEXT NOT NULL, expires_at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS account_staging_expiry ON account_staging(expires_at)`,
   `CREATE TABLE IF NOT EXISTS account_cleanup_key (user_name TEXT NOT NULL, generation TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(user_name,generation,key))`,
+  `CREATE INDEX IF NOT EXISTS account_charge_week ON account_charge(user_name,generation,started)`,
   `CREATE INDEX IF NOT EXISTS account_charge_pending ON account_charge(started) WHERE status='pending'`,
 ];
 function credentialKey(name, generation) {
@@ -647,6 +648,12 @@ export const CONVERSATION_TABLES = [
 
 async function ensureConvDbNow(db) {
   if (convDbReady.has(db)) return;
+  // Preserve this week’s pre-cutover receipts without changing the lifetime ledger.
+  await db.prepare(`CREATE TABLE IF NOT EXISTS chat_weekly_receipt (
+      user_name TEXT NOT NULL, generation TEXT NOT NULL, started INTEGER NOT NULL,
+      receipt TEXT NOT NULL, micros INTEGER NOT NULL, status TEXT NOT NULL,
+      PRIMARY KEY (user_name, generation, started, receipt)
+    )`).run();
   for (const query of [...ACCOUNT_SCHEMA, ...CONVERSATION_TABLES]) await db.prepare(query).run();
   try { await db.prepare(`ALTER TABLE conv_migration ADD COLUMN next_list_at INTEGER NOT NULL DEFAULT 0`).run(); } catch (e) {}
   try { await db.prepare(`ALTER TABLE conv_index ADD COLUMN last_save_hash TEXT`).run(); } catch (e) {}
@@ -1170,6 +1177,52 @@ async function finishCharge(db, who, receipt, charge, searched) {
     WHERE user_name=? AND generation=? AND receipt=? AND status<>'actual'`)
     .bind(charge.costMicros,Number(searched),charge.inputTokens,charge.outputTokens,charge.hit,charge.miss,Number(charge.peak),who.username,who.generation,receipt).run();
 }
+// Each request belongs to its start week, even if the final usage arrives on Monday.
+// Amounts are integer millionths of a yuan, exactly as in the chat receipts.
+const WEEKLY_CREDIT = 1000000;
+const WEEK_MS = 7 * 86400000;
+function balanceWeek(now) {
+  const monday = Date.UTC(1970, 0, 5, -8); // 00:00 Asia/Shanghai
+  return monday + Math.floor((now - monday) / WEEK_MS) * WEEK_MS;
+}
+
+async function handleWeeklyBalance(request, env) {
+  let response;
+  try {
+    // Don't accept session tokens in URLs for personal billing data.
+    const who = /^Bearer\s+\S+$/.test(request.headers.get('Authorization') || '')
+      ? await resolveAuthIdentity(request, env)
+      : { error: json({ ok:false, error:'未登录' }, 401) };
+    if (who.error) response = who.error;
+    else {
+      const now = Date.now();
+      const start = balanceWeek(now);
+      const resetsAt = start + WEEK_MS;
+      const { results } = await env.DB.prepare(`SELECT COALESCE(SUM(micros),0) AS spent,
+          COUNT(CASE WHEN status <> 'actual' THEN 1 END) AS estimates
+        FROM (
+          SELECT micros,status FROM account_charge
+          WHERE user_name=?1 AND generation=?2 AND started>=?3 AND started<?4
+          UNION ALL
+          -- During cutover, a legacy pending receipt may also be imported into account_charge.
+          SELECT w.micros,w.status FROM chat_weekly_receipt w
+          WHERE w.user_name=?1 AND w.generation=?2 AND w.started>=?3 AND w.started<?4
+            AND NOT EXISTS (SELECT 1 FROM account_charge c
+              WHERE c.user_name=w.user_name AND c.generation=w.generation AND c.receipt=w.receipt)
+        )`)
+        .bind(who.username, who.generation, start, resetsAt).run();
+      const { spent, estimates } = results[0];
+      if (!Number.isSafeInteger(spent) || spent < 0) throw Error('Invalid receipt total');
+      response = json({ ok:true, serverTime:now, resetsAt, limitMicros:WEEKLY_CREDIT,
+        spentMicros:spent, balanceMicros:Math.max(0, WEEKLY_CREDIT - spent), estimated:estimates > 0 });
+    }
+  } catch {
+    response = json({ ok:false, error:'余额暂时无法读取，请稍后重试' }, 503);
+  }
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
+}
+
 async function handleAdminPricing(request, env){
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
   if (request.method === 'GET') return json({ ok: true, pricing: await getPricing(env) });
@@ -3925,6 +3978,7 @@ async function routeRequest(request, env, ctx) {
     if (url.pathname === '/api/chat-load' && request.method === 'POST') return handleChatLoad(request, env, ctx);
     if (url.pathname === '/api/chat-load/sample') return handlePressureSample(request, env);
     if (url.pathname === '/api/chat-load/history' && request.method === 'GET') return handlePressureHistory(request, env);
+    if (url.pathname === '/api/user/balance' && request.method === 'GET') return handleWeeklyBalance(request, env);
     if (url.pathname === '/api/auth' && request.method === 'POST') return handleAuth(request, env);
     if (url.pathname === '/api/convs' && request.method === 'GET') return handleConvsList(request, env);
     if (url.pathname === '/api/conv' && request.method === 'GET') return handleConvGet(request, env);

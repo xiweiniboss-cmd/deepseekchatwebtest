@@ -86,12 +86,18 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 #loginBox .l-reg{ background:#2a2a34; color:var(--text); }
 #loginErr{ display:none; color:#ff8ba0; font-size:13px; margin-top:10px; }
 #userBadge{ cursor:pointer; }
-#userModal{ display:none; position:fixed; inset:0; z-index:90; align-items:center; justify-content:center; }
-#userModal.show{ display:flex; }
-#userModal .backdrop{ position:absolute; inset:0; background:rgba(0,0,0,.6); }
-#userModal .card{ position:relative; background:var(--card); border:1px solid #2c2c36; border-radius:18px; padding:24px; width:280px; text-align:center; }
+/* The native modal layer stays above the movable pet and its feedback invite. */
+#userModal{ padding:0; border:0; margin:auto; max-width:none; max-height:none; background:transparent; color:var(--text); }
+#userModal::backdrop{ background:rgba(6,7,15,.72); }
+#userModal .card{ position:relative; background:var(--card); border:1px solid #2c2c36; border-radius:18px; padding:20px; width:min(346px, calc(100vw - 28px)); max-height:90dvh; overflow:auto; text-align:center; }
 #userModal .card h3{ margin:0 0 12px; font-size:17px; }
-#userModal .card .uinfo{ font-size:14px; color:var(--muted); line-height:2; margin-bottom:16px; }
+#userModal .card .uinfo{ display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:12px; color:var(--muted); margin:16px 0 10px; }
+#userModal .weekly-credit{ margin-bottom:8px; padding:15px; text-align:left; border-radius:8px; background:rgba(125,110,255,.08); border:1px solid var(--cl-px-line,#38384a); font-variant-numeric:tabular-nums; font-size:13px; line-height:1.6; }
+#userModal .weekly-credit strong{ display:block; font-size:27px; line-height:1.4; margin:3px 0 9px; color:var(--cl-cyan,#80eee3); }
+#userModal .weekly-credit .usage{ display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px; font-size:12px; }
+#userModal .weekly-credit .reset{ border-top:1px solid #ffffff20; padding-top:9px; margin-top:10px; font-size:12px; color:var(--muted); }
+#userModal #balanceStatus:not(:empty){ font-size:12px; color:var(--muted); margin-top:6px; }
+#userModal .weekly-credit progress{ display:block; width:100%; height:6px; accent-color:var(--cl-cyan,#80eee3); margin-bottom:10px; }
 #userModal .card .uinfo b{ color:var(--text); font-size:16px; }
 #userModal .card button{ width:100%; border:none; border-radius:12px; padding:12px; font-size:15px; cursor:pointer; margin-top:8px; }
 #userModal .btn-out{ background:#3a2028; color:#ff8ba0; }
@@ -392,7 +398,7 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
       <button id="noticeBtn" class="hbtn" title="查看公告">📢</button>
       <button id="histBtn" class="hbtn" title="历史对话">🕐</button>
       <button id="newBtn" class="hbtn" title="新对话">＋</button>
-      <span id="userBadge" title="查看登录信息"></span>
+      <button type="button" id="userBadge" title="用户中心" aria-haspopup="dialog" aria-controls="userModal"></button>
     </div>
   </div>
 </header>
@@ -496,15 +502,24 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
 
   </div>
 </div>
-<div id="userModal">
-  <div class="backdrop" onclick="closeUserModal()"></div>
+<dialog id="userModal" aria-labelledby="userTitle" oncancel="closeUserModal()" onclick="if(event.target===this) closeUserModal()">
   <div class="card">
-    <h3>👤 登录信息</h3>
-    <div class="uinfo">用户名<br><b id="uinfoName">-</b><br><span style="font-size:12px">聊天记录云端同步中</span></div>
+    <h3 id="userTitle">用户中心</h3>
+    <div class="uinfo"><b id="uinfoName">-</b><span>聊天记录云端同步中</span></div>
+    <section class="weekly-credit" aria-label="本周额度" aria-live="polite">
+      本周可用余额
+      <strong id="balanceAmount">—</strong>
+      <div id="balanceDetails" hidden>
+        <progress id="balanceMeter" aria-label="本周剩余额度"></progress>
+        <div class="usage"><span>已用 <b id="balanceSpent"></b></span><span>每周额度 <b id="balanceLimit"></b></span></div>
+        <div class="reset">每周一 00:00（北京时间）重置，不累加<br>下次重置 <time id="balanceNext"></time></div>
+      </div>
+      <div id="balanceStatus"></div>
+    </section>
     <button class="btn-out" onclick="doLogout()">退出登录</button>
-    <button class="btn-close" onclick="closeUserModal()">关闭</button>
+    <button class="btn-close" autofocus onclick="closeUserModal()">关闭</button>
   </div>
-</div>
+</dialog>
 <div id="histWrap">
   <div class="backdrop" onclick="closeHist()"></div>
   <div class="drawer">
@@ -1627,6 +1642,7 @@ async function doSend(sendOpts){
   if (chatTsHasKey) setChatTsVisible(false);
   chatTsResume = null;
   if (!owner.deleted && authToken === requestToken) saveHistory(owner, activeConv !== owner);
+  if (authToken === requestToken) refreshUserBalance();
   if (activeConv !== owner) refreshDialogRate();
   var pet = window.__dshClosurePet;
   if (receipt && activeConv === owner && authToken && pet && pet.phase === 'running' && typeof pet.showBubble === 'function') {
@@ -1867,7 +1883,7 @@ function syncSiteLoad(){
   if (authToken && !document.hidden) pollSiteLoad();
 }
 document.addEventListener('visibilitychange', syncSiteLoad);
-function showLogin(){ var w=document.getElementById('loginWrap'); if(w) w.classList.remove('hide'); ensureLoginTs().catch(function(){}); }
+function showLogin(){ closeUserModal(); var w=document.getElementById('loginWrap'); if(w) w.classList.remove('hide'); ensureLoginTs().catch(function(){}); }
 function hideLogin(){ var w=document.getElementById('loginWrap'); if(w) w.classList.add('hide'); }
 function loginErr(m){ var e=document.getElementById('loginErr'); if(e){ e.textContent=m; e.style.display='block'; } }
 async function doAuth(action){
@@ -1897,11 +1913,68 @@ async function doAuth(action){
     loadHistory();
   }catch(err){ loginErr('网络错误: '+(err&&err.message||'')); var e2=document.getElementById('loginErr'); if(e2) e2.style.color='#ff8ba0'; }
 }
-function showUserModal(){
-  var n=document.getElementById('uinfoName'); if(n) n.textContent=authUser||'-';
-  var m=document.getElementById('userModal'); if(m) m.classList.add('show');
+var balanceRequest = null, balanceTimer = null;
+function stopBalance(){
+  clearTimeout(balanceTimer);
+  if (balanceRequest) balanceRequest.abort();
+  balanceRequest = null;
 }
-function closeUserModal(){ var m=document.getElementById('userModal'); if(m) m.classList.remove('show'); }
+async function refreshUserBalance(recheck){
+  if (!authToken || !$('userModal').open) return;
+  stopBalance();
+  var token = authToken, req = balanceRequest = new AbortController();
+  var timeout = setTimeout(function(){ req.abort(); }, 10000);
+  $('balanceAmount').textContent = '—';
+  $('balanceDetails').hidden = true;
+  $('balanceStatus').textContent = '正在读取余额…';
+  try {
+    var r = await fetch('/api/user/balance', { headers:authHeaders(), signal:req.signal, cache:'no-store' });
+    var data = await r.json();
+    if (req !== balanceRequest || token !== authToken) return;
+    if (r.status === 401) { showLogin(); return; }
+    if (!r.ok || !data.ok || !Number.isSafeInteger(data.balanceMicros) || !Number.isSafeInteger(data.spentMicros)
+        || !Number.isSafeInteger(data.limitMicros) || data.limitMicros <= 0 || data.spentMicros < 0
+        || data.balanceMicros !== Math.max(0, data.limitMicros - data.spentMicros)
+        || !Number.isFinite(data.resetsAt - data.serverTime) || data.resetsAt <= data.serverTime) throw Error();
+    var next = new Date(data.resetsAt);
+    $('balanceNext').dateTime = next.toISOString();
+    $('balanceNext').textContent = next.toLocaleDateString('zh-CN', {timeZone:'Asia/Shanghai',month:'long',day:'numeric'}) + ' 00:00';
+    $('balanceSpent').textContent = formatReceiptCost({ costMicros:data.spentMicros });
+    $('balanceLimit').textContent = formatReceiptCost({ costMicros:data.limitMicros });
+    $('balanceMeter').max = data.limitMicros;
+    $('balanceMeter').value = data.balanceMicros;
+    $('balanceAmount').textContent = formatReceiptCost({ costMicros:data.balanceMicros });
+    $('balanceDetails').hidden = false;
+    $('balanceStatus').textContent = data.estimated ? '含预估费用，结算后以实际用量为准。' : '';
+    // Follow the server clock. Only retry a pending settlement once.
+    var delay = data.resetsAt - data.serverTime;
+    var retry = data.estimated && recheck !== false && delay > 2000;
+    balanceTimer = setTimeout(function(){ refreshUserBalance(!retry); }, retry ? 2000 : delay);
+  } catch (err) {
+    if (req === balanceRequest && token === authToken) $('balanceStatus').textContent = '余额暂时无法读取，请稍后重新打开。';
+  } finally {
+    clearTimeout(timeout);
+    if (req === balanceRequest) balanceRequest = null;
+  }
+}
+function showUserModal(){
+  $('uinfoName').textContent = authUser || '-';
+  $('userModal').showModal();
+  refreshUserBalance();
+}
+function closeUserModal(){
+  stopBalance();
+  $('userModal').close();
+  $('uinfoName').textContent = '';
+  $('balanceSpent').textContent = '';
+  $('balanceMeter').removeAttribute('value');
+  $('balanceDetails').hidden = true;
+  $('balanceAmount').textContent = '—';
+  $('balanceStatus').textContent = '';
+}
+document.addEventListener('visibilitychange', function(){
+  if (!document.hidden) refreshUserBalance();
+});
 function doLogout(){
   lastSiteLoadTime = '';
   closeUserModal();
