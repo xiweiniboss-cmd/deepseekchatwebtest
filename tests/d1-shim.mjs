@@ -10,7 +10,9 @@ export function makeD1() {
       bind: (...values) => prepare(query, values),
       async run() {
         if (hooks.beforeRun) await hooks.beforeRun(query, args);
-        const trimmed = String(query).trim().toLowerCase();
+        return this.runSync();
+      },
+      runSync() {
         const stmt = sql.prepare(query);
         if (stmt.columns().length) {
           reads += 1;
@@ -38,7 +40,9 @@ export function makeD1() {
       sql.exec('BEGIN');
       try {
         const results = [];
-        for (const s of statements) results.push(await s.run());
+        // D1 executes a batch atomically, without yielding to another batch
+        // between statements. Preserve async race injection for hook tests.
+        for (const s of statements) results.push(hooks.beforeRun ? await s.run() : s.runSync());
         sql.exec('COMMIT');
         return results;
       } catch (error) {
