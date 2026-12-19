@@ -10,6 +10,7 @@ const { chromium, devices } = require(process.env.COLA_PLAYWRIGHT || 'playwright
 const json = (r, j) => { r.writeHead(200, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(j)); };
 const server = http.createServer((q, r) => {
   const u = new URL(q.url, 'http://x');
+  if (u.pathname === '/api/chat-load') return json(r, { ok: true, registered: 1, online: 1, working: 0, activeTasks: 0, statsMs: 1, updatedAt: Date.now() });
   if (u.pathname.startsWith('/api/')) return json(r, u.pathname === '/api/convs' ? { ok: true, convs: [] } : { ok: true, siteKey: '', period: 'peak', serverTime: 0, nextChangeAt: 8 * 3600000 });
   const f = path.join(root, u.pathname === '/' ? 'index.html' : decodeURIComponent(u.pathname));
   if (!fs.existsSync(f) || !fs.statSync(f).isFile()) { r.writeHead(404); return r.end(); }
@@ -25,6 +26,27 @@ await ctx.addInitScript(() => { localStorage.setItem('ds_token', 't'); localStor
 const page = await ctx.newPage();
 const errors = []; page.on('pageerror', e => errors.push(e.message));
 await page.goto(origin + '/'); await page.waitForTimeout(3500);
+
+// Keep the whole search switch tappable even with the pressure reading visible.
+const search = page.getByRole('switch', { name: '联网搜索' });
+await page.waitForSelector('#siteLoadToggleLevel');
+await page.evaluate(() => document.fonts.ready);
+for (const width of [320, 360, 375, 440, 441, 390]) {
+  await page.setViewportSize({ width, height: 844 });
+  const box = await search.boundingBox();
+  const track = await page.locator('#webSwitch').boundingBox();
+  const pressure = await page.locator('#siteLoadToggle').boundingBox();
+  assert.ok(box.height >= 44 && track.width >= 44 && track.height >= 26);
+  assert.equal(pressure.y, box.y, 'toolbar wrapped at ' + width);
+  assert.ok(pressure.x + pressure.width <= width);
+}
+await search.locator('.webLabel').tap();
+assert.equal(await search.getAttribute('aria-checked'), 'true');
+assert.equal(await page.evaluate(() => localStorage.getItem('ds_web')), '1');
+await page.tap('#webSwitch');
+assert.equal(await search.getAttribute('aria-checked'), 'false');
+assert.equal(await page.evaluate(() => localStorage.getItem('ds_web')), '0');
+
 const cdp = await ctx.newCDPSession(page);
 const tap = async (x, y) => { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await page.waitForTimeout(30); await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); };
 const center = async sel => { const b = await page.locator(sel).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
