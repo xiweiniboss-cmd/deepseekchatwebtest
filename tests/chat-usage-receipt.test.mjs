@@ -1,5 +1,5 @@
 import { siteAssets } from './site-assets.mjs';
-import { makeD1, seedAccount } from './d1-shim.mjs';
+import { makeD1 } from './d1-shim.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -10,8 +10,8 @@ const origin = 'https://deepseekchatkele.pages.dev';
 
 function session() {
   const data = new Map([
-    ['sess4_testtoken', JSON.stringify({u:'demo',g:'test-generation',sg:''})],
-    ['user_demo', JSON.stringify({ g:'test-generation',ph:'fixture' })],
+    ['sess_testtoken', 'demo'],
+    ['user_demo', JSON.stringify({ g:'test-generation' })],
     ['pricing2', JSON.stringify({ pro_hit:0.5, pro_miss:4, pro_out:10, peak_mult:2, search:7 })],
   ]);
   const env = {
@@ -24,7 +24,6 @@ function session() {
     },
     DB: makeD1(),
   };
-  seedAccount(env.DB.sql,'demo',{g:'test-generation'},{verified:true});
   const pending = [];
   const ctx = { waitUntil: promise => pending.push(promise) };
   function request(path, method, body) {
@@ -34,11 +33,11 @@ function session() {
       body: body === undefined ? undefined : JSON.stringify(body),
     }), env, ctx);
   }
-  return { request, data, pending,sql:env.DB.sql };
+  return { request, data, pending, sql:env.DB.sql };
 }
 
 test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实际记账一致', async (t) => {
-  const { request, data, pending,sql } = session();
+  const { request, data, pending } = session();
   t.mock.method(Date, 'now', () => Date.parse('2026-12-08T02:00:00Z'));
   const answer = 'data: {"choices":[{"delta":{"content":"示例回复"}}]}\n\n';
   const usage = 'data: {"usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":400},"completion_tokens":50,"total_tokens":1050}}\n\n';
@@ -69,10 +68,10 @@ test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实�
   const receipt = JSON.parse(receipts[0].slice(6)).cola_receipt;
   assert.deepEqual(receipt, { inputTokens:1000, costMicros:13200, totalTokens:1050 });
   await Promise.all(pending);
-  const ledger = sql.prepare('SELECT * FROM account_charge').get();
-  assert.equal(ledger.micros,receipt.costMicros);
-  assert.equal(ledger.searched,1);
-  assert.deepEqual([ledger.model,ledger.peak,ledger.hit,ledger.miss,ledger.output_tokens],['deepseek-v4-pro',1,400,600,50]);
+  const ledger = JSON.parse(data.get('tokens_demo'));
+  assert.equal(ledger.v2.c6, receipt.costMicros);
+  assert.equal(ledger.v2.search, 1);
+  assert.deepEqual(ledger.v2.pro.pk, { hit:400, miss:600, out:50, n:1 });
   assert.equal([...data.keys()].some(key => key.startsWith('pend_')), false);
   const balance = await (await request('/api/user/balance','GET')).json();
   assert.equal(balance.spentMicros,receipt.costMicros);
@@ -99,7 +98,7 @@ test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实�
 });
 
 test('上游缺少用量时不发送精确账单，继续保留预记账', async (t) => {
-  const { request, data, pending,sql } = session();
+  const { request, data, pending } = session();
   t.mock.method(globalThis, 'fetch', async () => new Response(
     'data: {"choices":[{"delta":{"content":"示例回复"}}]}\n\ndata: [DONE]\n\n',
   ));
@@ -108,7 +107,7 @@ test('上游缺少用量时不发送精确账单，继续保留预记账', async
   assert.doesNotMatch(await response.text(), /cola_receipt/);
   await Promise.all(pending);
   assert.equal(data.has('tokens_demo'), false);
-  assert.equal(sql.prepare("SELECT count(*) n FROM account_charge WHERE status='pending'").get().n,1);
+  assert.equal([...data.keys()].filter(key => key.startsWith('pend_')).length, 1);
 });
 
 test('周额度按北京时间周一零点重置，隔离同名旧账号和其他用户，超额不出现负数', async t => {
@@ -124,8 +123,8 @@ test('周额度按北京时间周一零点重置，隔离同名旧账号和其�
   };
   assert.deepEqual(await balance(), {ok:true, serverTime:now, resetsAt:monday, limitMicros:1000000,
     spentMicros:0, balanceMicros:1000000, estimated:false});
-  const add = sql.prepare(`INSERT INTO account_charge (user_name,generation,started,receipt,micros,status,searched)
-    VALUES (?,?,?,?,?,?,0)`);
+  const add = sql.prepare(`INSERT INTO chat_weekly_receipt (user_name,generation,started,receipt,micros,status)
+    VALUES (?,?,?,?,?,?)`);
   add.run('someone','test-generation',now,'a',750000,'actual');
   add.run('demo','previous',now,'b',400000,'actual');
   add.run('demo','test-generation',now,'c',12345,'pending');
@@ -133,7 +132,7 @@ test('周额度按北京时间周一零点重置，隔离同名旧账号和其�
   const pending = await balance();
   assert.equal(pending.balanceMicros,987654);
   assert.equal(pending.estimated,true);
-  sql.exec("UPDATE account_charge SET micros=1070000, status='actual' WHERE receipt='c'");
+  sql.exec("UPDATE chat_weekly_receipt SET micros=1070000, status='actual' WHERE receipt='c'");
   const over = await balance();
   assert.equal(over.balanceMicros,0);
   assert.equal(over.spentMicros,1070001);
@@ -147,7 +146,7 @@ test('周额度按北京时间周一零点重置，隔离同名旧账号和其�
   assert.equal((await balance()).balanceMicros,999225);
   now += 1;
   assert.equal((await balance()).balanceMicros,999225);
-  data.delete('sess4_testtoken');
+  data.delete('sess_testtoken');
   assert.equal((await request('/api/user/balance','GET')).status,401);
 });
 
@@ -188,19 +187,6 @@ test('并发请求分别结算，周日的迟到用量不会计入下周', async
   assert.equal(current.estimated,false);
   now -= 100;
   assert.equal((await read()).spentMicros,900);
-});
-
-test('切换前的本周费用保留，已移入新账本的同一收据只算一次', async () => {
-  const { request, sql } = session();
-  await request('/api/user/balance','GET');
-  const now = Date.now();
-  const add = sql.prepare("INSERT INTO chat_weekly_receipt VALUES('demo','test-generation',?,?,?,'pending')");
-  add.run(now,'old',100);
-  add.run(now,'imported',200);
-  sql.prepare(`INSERT INTO account_charge(user_name,generation,receipt,micros,searched,started,status)
-    VALUES('demo','test-generation','imported',300,0,?,'actual')`).run(now);
-  const result = await (await request('/api/user/balance','GET')).json();
-  assert.equal(result.spentMicros,400);
 });
 
 test('上游明确失败时释放预估费用，已完成的联网搜索只收一次', async t => {
