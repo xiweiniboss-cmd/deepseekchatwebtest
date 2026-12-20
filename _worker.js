@@ -1214,16 +1214,25 @@ async function weeklyBalance(db, who, now) {
     spentMicros:spent, balanceMicros:Math.max(0, WEEKLY_CREDIT - spent), estimated:estimates > 0 };
 }
 
-// A single D1 statement checks the current week and reserves the estimated cost.
+// Keep both keys indexed, including the g0/legacy alias. Only admission checks retirement.
+const CHARGEABLE_GENERATION = `a.user_name=?1 AND a.generation=?2 AND a.state='active'
+  AND NOT EXISTS (SELECT 1 FROM conv_retired_generation r WHERE r.user_name=a.user_name
+    AND r.generation IN (?2,CASE ?2 WHEN 'legacy' THEN 'g0' WHEN 'g0' THEN 'legacy' ELSE ?2 END))`;
+
+// A single D1 statement checks the generation and current week before reserving the estimated cost.
 // A stream admitted with a positive balance can finish even if its final cost exceeds it.
 async function reserveWeeklyCredit(db, who, started, receipt, micros, model) {
   const start = balanceWeek(started);
   try {
     const result = await db.prepare(`INSERT INTO account_charge(user_name,generation,started,receipt,micros,status,searched,model)
       SELECT ?1,?2,?5,?6,?7,'pending',0,?8 FROM (${WEEKLY_TOTALS_SQL})
+      JOIN account_generation a ON ${CHARGEABLE_GENERATION}
       WHERE spent >= 0 AND spent < ?9`)
       .bind(who.username, who.generation, start, start + WEEK_MS, started, receipt, micros, model, WEEKLY_CREDIT).run();
     if (result.meta.changes > 0) return null;
+    const active = await db.prepare(`SELECT 1 FROM account_generation a WHERE ${CHARGEABLE_GENERATION}`)
+      .bind(who.username, who.generation).run();
+    if (!active.results.length) return json({ ok:false, error:'请重新登录' }, 401);
     // An in-flight estimate can be released before Monday. Only lock the UI on settled costs.
     const balance = await weeklyBalance(db, who, Date.now());
     if (balance.balanceMicros > 0) return json({ ...balance, ok:false, code:'weekly_balance_changed', error:'余额已更新，请重新发送' }, 409);

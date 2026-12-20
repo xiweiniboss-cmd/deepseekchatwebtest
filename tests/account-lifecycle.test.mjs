@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {reviewFor} from './frozen-account-fixture.mjs';
 import worker, {CONVERSATION_TABLES} from '../_worker.js';
 import { siteAssets } from './site-assets.mjs';
-import { makeD1 } from './d1-shim.mjs';
+import { makeD1, seedAccount } from './d1-shim.mjs';
 import { importInventory } from '../scripts/import-account-inventory.mjs';
 
 function barrier() {
@@ -190,6 +190,111 @@ test('distinct isolates contend over a held registration while login and old cle
   b.resume();
   assert.equal((await job).status,200);
   assert.equal((await f.auth('login','456','alice','',other)).status,200);
+});
+
+const sendChat = (f,token,websearch) => f.call('/api/chat',
+  {websearch,messages:[{role:'user',content:'hello'}]}, {authorization:'Bearer '+token});
+const chatReply = () => new Response(
+  'data: {"usage":{"prompt_tokens":30,"completion_tokens":9,"total_tokens":39}}\n\ndata: [DONE]\n\n');
+
+for (const websearch of [false,true]) {
+  test((websearch?'search':'chat')+' rejects an account retired between authentication and first reservation',async t=>{
+    const f=await fixture(), b=barrier(), {sql,hooks}=f.DB;
+    f.env.DEEPSEEK_API_KEY='local-fixture';
+    const old=await (await f.auth('register','123')).json(), generation=f.account().generation;
+    const upstream=t.mock.method(globalThis,'fetch',async url=>
+      url.endsWith('/tools/search') ? Response.json({results:[]}) : chatReply());
+    hooks.beforeRun=q=>{if(q.includes('INSERT INTO account_charge')) return b.pause();};
+    t.after(b.resume);
+    const job=sendChat(f,old.token,websearch);
+    await b.reached;
+    assert.equal((await f.call('/api/user/delete',{confirmation:'DELETE MY ACCOUNT',expectedUsername:'alice'},
+      {authorization:'Bearer '+old.token})).status,200);
+    const next=await (await f.auth('register','456')).json();
+    assert.notEqual(f.account().generation,generation);
+    delete hooks.beforeRun;
+    b.resume();
+    const denied=await job;
+    await denied.text(); await Promise.all(f.pending);
+    const charges=()=>sql.prepare('SELECT generation FROM account_charge').all().map(r=>r.generation);
+    assert.deepEqual({status:denied.status,receipts:charges().length,calls:upstream.mock.callCount()},
+      {status:401,receipts:0,calls:0});
+    // A tombstone with the same generation under a different name must not block the new account.
+    sql.prepare("INSERT INTO conv_retired_generation VALUES('betty',?,0)").run(f.account().generation);
+    const allowed=await sendChat(f,next.token,websearch);
+    assert.equal(allowed.status,200);
+    await allowed.text(); await Promise.all(f.pending);
+    assert.deepEqual(charges(),[f.account().generation]);
+    assert.equal(upstream.mock.callCount(),websearch?2:1);
+  });
+}
+
+for (const [g,state,tombstone] of [
+  ['gen','missing'],['gen','cleaning'],['gen','retired'],
+  ['gen','active','gen'],['legacy','active','g0'],['g0','active','legacy']
+]) {
+  test(`first reservation rejects ${g} with ${tombstone ? tombstone+' tombstone' : state+' state alone'}`,async t=>{
+    const f=await fixture(), {sql,hooks}=f.DB;
+    f.env.DEEPSEEK_API_KEY='local-fixture';
+    seedAccount(sql,'alice',{g},{verified:true});
+    seedAccount(sql,'betty',{g},{verified:true});
+    f.kv.data.set('user_alice',JSON.stringify({g,ph:'fixture'}));
+    f.kv.data.set('sess4_test',JSON.stringify({u:'alice',g,sg:''}));
+    const upstream=t.mock.method(globalThis,'fetch',chatReply);
+    let reached=false;
+    hooks.beforeRun=q=>{
+      if(!q.includes('INSERT INTO account_charge')) return;
+      reached=true;
+      if(tombstone) sql.prepare("INSERT INTO conv_retired_generation VALUES('alice',?,0)").run(tombstone);
+      else if(state==='missing') sql.exec("DELETE FROM account_generation WHERE user_name='alice'");
+      else sql.prepare("UPDATE account_generation SET state=? WHERE user_name='alice'").run(state);
+    };
+    const response=await sendChat(f,'test',false);
+    await response.text(); await Promise.all(f.pending);
+    assert.ok(reached);
+    assert.equal(response.status,401);
+    assert.equal(sql.prepare('SELECT count(*) n FROM account_charge').get().n,0);
+    assert.equal(upstream.mock.callCount(),0);
+  });
+}
+
+test('admitted search settles once on the retired generation across Beijing Monday despite lost acknowledgement',async t=>{
+  const monday=Date.parse('2027-01-04T00:00:00+08:00');
+  let now=monday-1, attempts=0;
+  t.mock.method(Date,'now',()=>now);
+  const f=await fixture(), b=barrier(), {sql,hooks}=f.DB;
+  f.env.DEEPSEEK_API_KEY='local-fixture';
+  const old=await (await f.auth('register','123')).json(), generation=f.account().generation;
+  t.mock.method(globalThis,'fetch',async url=>{
+    if(url.endsWith('/tools/search')) return Response.json({results:[]});
+    await b.pause();
+    return chatReply();
+  });
+  t.after(b.resume);
+  const job=sendChat(f,old.token,true);
+  await b.reached;
+  assert.equal(sql.prepare('SELECT status FROM account_charge').get().status,'pending');
+  assert.equal((await f.del(generation)).status,200);
+  const next=await (await f.auth('register','456')).json();
+  now=monday;
+  hooks.beforeRun=(q,args)=>{
+    if(q.includes("UPDATE account_charge SET micros=?,searched=?") && ++attempts===1) {
+      sql.prepare(q).run(...args);
+      throw Error('commit succeeded, reply lost');
+    }
+  };
+  b.resume();
+  const response=await job;
+  assert.equal(response.status,200);
+  await response.text(); await Promise.all(f.pending);
+  assert.equal(attempts,2);
+  assert.deepEqual(sql.prepare('SELECT generation,started,status,micros,searched FROM account_charge').all().map(r=>({...r})),
+    [{generation,started:monday-1,status:'actual',micros:5066,searched:1}]);
+  const retired=sql.prepare('SELECT * FROM account_generation WHERE generation=?').get(generation);
+  assert.deepEqual([retired.state,retired.amount,retired.searches,retired.estimated],['retired',5066,1,0]);
+  assert.equal(f.account().amount,0);
+  const balance=await (await f.call('/api/user/balance',null,{authorization:'Bearer '+next.token})).json();
+  assert.equal(balance.balanceMicros,1000000);
 });
 
 test('stream and precharge settle on the retired account after replacement',async t=>{
