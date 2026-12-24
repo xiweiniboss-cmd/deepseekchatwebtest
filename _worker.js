@@ -2112,6 +2112,11 @@ async function recoverWeekly(env,pricing) {
 const WEEKLY_CREDIT = 1000000;
 const CHRISTMAS_START = Date.parse('2026-12-24T00:00:00+08:00');
 const CHRISTMAS_END = Date.parse('2027-01-01T00:00:00+08:00');
+// Ignore pre-gift charges, including late settlements, without moving Monday's reset.
+const CHRISTMAS_RESET = Date.parse('2026-12-24T11:27:08+08:00');
+function creditStart(monday, now) {
+  return now >= CHRISTMAS_RESET ? Math.max(monday, CHRISTMAS_RESET) : monday;
+}
 function weeklyLimit(now) {
   return now >= CHRISTMAS_START && now < CHRISTMAS_END ? 10 * WEEKLY_CREDIT : WEEKLY_CREDIT;
 }
@@ -2130,7 +2135,7 @@ async function weeklyBalance(db, who, now) {
   const start = balanceWeek(now);
   const resetsAt = start + WEEK_MS;
   const { results } = await db.prepare(WEEKLY_TOTALS_SQL)
-    .bind(who.username, who.generation, start, resetsAt).run();
+    .bind(who.username, who.generation, creditStart(start, now), resetsAt).run();
   const { spent, estimates } = results[0];
   if (!Number.isSafeInteger(spent) || spent < 0) throw Error('Invalid receipt total');
   const limitMicros = weeklyLimit(now);
@@ -2149,7 +2154,7 @@ async function reserveWeeklyCredit(db, who, started, receipt, micros) {
       WHERE spent >= 0 AND spent < ?8
         AND NOT EXISTS (SELECT 1 FROM conv_retired_generation WHERE user_name=?1
           AND generation IN (?2,CASE ?2 WHEN 'legacy' THEN 'g0' WHEN 'g0' THEN 'legacy' ELSE ?2 END))`)
-      .bind(who.username, who.generation, start, start + WEEK_MS, started, receipt, micros, weeklyLimit(started)).run();
+      .bind(who.username, who.generation, creditStart(start, started), start + WEEK_MS, started, receipt, micros, weeklyLimit(started)).run();
     if (result.meta.changes > 0) return null;
     if (await isGenerationRetired(db,who.username,who.generation)) return json({ok:false,error:'请重新登录'},401);
     // An in-flight estimate can be released before Monday. Only lock the UI on settled costs.

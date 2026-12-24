@@ -56,7 +56,7 @@ async function page(options={}){
  });
  await ctx.addInitScript(({login,sprite,saveData})=>{
    if(login){localStorage.setItem('ds_token','fixture-token');localStorage.setItem('ds_user','tester');}
-   localStorage.setItem('ds_notice_ver','V2.0');
+   localStorage.setItem('ds_notice_ver','V2.0-christmas-2026');
    if(sprite) window.__dshForceSafariAlpha=true;
    if(saveData) Object.defineProperty(navigator,'connection',{value:{saveData:true,effectiveType:'4g'}});
  },{login:!options.loginForm,sprite:!!options.sprite,saveData:!!options.saveData});
