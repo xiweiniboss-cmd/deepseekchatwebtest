@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {setImmediate as tick} from 'node:timers/promises';
 
-const page=readFileSync(new URL('../index.html',import.meta.url),'utf8');
+const page=process.env.COMPARE_MAIN==='1' ? execFileSync('git',['show','e90a7dd:index.html'],{encoding:'utf8'}) : readFileSync(new URL('../index.html',import.meta.url),'utf8');
 function section(start,end) {
   const i=page.indexOf(start), j=page.indexOf(end,i+1);
   assert.ok(i>=0 && j>i);
@@ -165,4 +166,29 @@ test('late authentication cannot override the most recent successful login',asyn
   await a;
   assert.equal(f.s.authToken,'new');
   assert.equal(f.storage.get('ds_user'),'bob');
+});
+
+test('a failed or interrupted login refreshes its one-use challenge before retry',async()=>{
+  const f=fixture();
+  f.s.doLogout();
+  const tokens=['first','second','third'];
+  f.s.ensureLoginTs=async()=>true;
+  f.s.loginTsId=3;
+  f.s.window.turnstile=f.s.turnstile={getResponse:()=>tokens[0],reset(id){assert.equal(id,3);tokens.shift();}};
+  f.$('loginUser').value='Alice';
+  f.$('loginPass').value='123';
+  const sent=[];
+  f.s.fetch=async(path,opts)=>{
+    sent.push(JSON.parse(opts.body).turnstile);
+    if (sent.length===1) return Response.json({ok:false,error:'暂时无法确认账号状态，请稍后重试'},{status:503});
+    if (sent.length===2) throw Error('network');
+    return Response.json({ok:true,username:'Alice',token:'new'});
+  };
+  await f.s.doAuth('login');
+  assert.match(f.$('loginErr').textContent,/暂时无法确认账号状态/);
+  await f.s.doAuth('login');
+  assert.match(f.$('loginErr').textContent,/网络错误/);
+  await f.s.doAuth('login');
+  assert.deepEqual(sent,['first','second','third']);
+  assert.equal(f.s.authToken,'new');
 });
