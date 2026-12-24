@@ -109,13 +109,14 @@ try {
   async function open(){
     await page.click('#userBadge');
     await page.waitForSelector('#resetCardPanel');
+    // The hold button is the only control even with cards at full balance.
+    assert.deepEqual(await page.locator('#resetCardPanel button').evaluateAll(nodes=>nodes.map(n=>n.id)),['useResetCard']);
   }
   const button=page.locator('#useResetCard'), modal=page.locator('#userModal');
   const holdFraction=()=>button.evaluate(el=>Number(el.style.getPropertyValue('--hold')));
   await open();
   assert.equal((await page.innerText('#resetCardPanel')).trim(),'暂无重置卡');
   assert.ok(await button.isHidden());
-  assert.ok(await page.isHidden('#previewCardAudio'));
   assert.ok(await button.isDisabled());
   await shot(modal,'no-cards');
   await page.click('#userModal .btn-close');
@@ -259,17 +260,7 @@ try {
   assert.equal(await page.innerText('#balancePercent'),'100%');
   assert.ok(await page.isHidden('.credit-stars svg:first-child'));
   assert.equal(await page.innerText('#balanceStatus'),'');
-  await page.click('#userModal .btn-close');
-  // The sound preview works at full balance and cannot redeem a card.
-  await open();
-  const preview=page.locator('#previewCardAudio'), calls=actions.length;
-  assert.ok(await preview.isEnabled());
-  await preview.click();
-  await page.waitForFunction(()=>window.sounds.at(-1)[0]==='start' && window.sounds.at(-1)[1]==='charge');
-  await preview.click();
-  await page.waitForFunction(()=>window.sounds.at(-1)[0]==='stop');
-  assert.equal(await preview.getAttribute('aria-pressed'),'false');
-  assert.equal(actions.length,calls);
+  assert.ok(await button.isDisabled());
   assert.equal(fixture.sql.prepare('SELECT used FROM chat_reset_card').get().used,1);
   assert.equal((await sounds()).filter(e=>e[0]==='start' && e[1]==='ding').length,1);
   await page.click('#userModal .btn-close');
@@ -294,7 +285,6 @@ try {
   assert.ok(await button.isDisabled());
   const fallback=(await sounds()).filter(e=>e[0]==='start').slice(-2);
   assert.deepEqual(fallback.map(e=>e.slice(1,3)),[['charge','running'],['ding','running']]);
-  assert.ok(await preview.isHidden());
   assert.equal(await page.getAttribute('#balanceNext','datetime'),reset);
   assert.deepEqual(errors,[]);
   console.log('keyboard, restored chat and no browser errors passed');
