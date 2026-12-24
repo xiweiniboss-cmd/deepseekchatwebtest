@@ -255,6 +255,25 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 #resetCardPanel[data-empty] #useResetCard{ display:none; }
 #resetCardTitle{ font-size:15px; }
 #resetCardCount{ margin-left:auto; padding:1px 8px; background:#17122f; border:1px solid #64478c; color:#e4cdff; border-radius:5px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+#userModal #previewCardAudio{
+  display:inline-flex; align-items:center; justify-content:center; gap:4px; flex:none;
+  width:auto; min-height:30px; margin:-3px 0; padding:3px 7px; touch-action:manipulation;
+  border-radius:5px; corner-shape:bevel; border:1px solid #725899; background:#352755;
+  color:#e9d9ff; font:inherit; font-size:12px; line-height:1;
+}
+#userModal #previewCardAudio[aria-pressed=true]{ color:#c4fff6; border-color:#7dd9cc; background:#203c47; }
+#userModal #previewCardAudio:disabled{ opacity:.55; }
+#userModal #resetCardPanel[data-empty] :is(#previewCardAudio,#cardAudioStatus){ display:none; }
+#cardAudioStatus:not(:empty){ font-size:12px; margin-top:7px; color:#ffdc8c; }
+@media(max-width:375px){
+  #resetCardPanel .reset-card-head{ column-gap:5px; }
+  #resetCardPanel:not([data-empty]) .reset-card-head > svg{ width:24px; }
+  #resetCardCount{ padding-inline:5px; }
+  #userModal #previewCardAudio{ padding-inline:5px; }
+}
+@media(max-width:340px){
+  #resetCardPanel:not([data-empty]) .reset-card-head > svg{ display:none; }
+}
 #resetCardHelp{ margin-top:6px; color:#c6bcdf; font-size:12px; }
 #userModal #useResetCard{
   position:relative; display:block; min-height:44px; padding:10px 4px; isolation:isolate; overflow:hidden;
@@ -800,12 +819,19 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
           <path fill="#fff6ff" d="M8 7h2v2h2V7h6v2h2v3h-2V9h-6v2h2v2H8zm2 7h2v1h5v-1h2v2h-2v1h-5v-1h-2z"/>
         </svg>
         <strong id="resetCardTitle">额度重置卡</strong>
+        <button type="button" id="previewCardAudio" aria-label="试听音效，不消耗重置卡" aria-pressed="false" title="试听音效，不消耗重置卡">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" shape-rendering="crispEdges">
+            <path d="M1 6h3V5h1V4h1V3h2v10H6v-1H5v-1H4v-1H1zM10 5h1v1h1v4h-1v1h-1V9h1V7h-1zM12 3h1v1h1v2h1v4h-1v2h-1v1h-1v-2h1V5h-1z"/>
+          </svg>
+          <span id="previewCardLabel" aria-hidden="true">试听</span>
+        </button>
         <span id="resetCardCount"></span>
       </div>
       <div id="resetCardHelp">使用 1 张恢复至 100%，重置时间不变</div>
       <button type="button" id="useResetCard" aria-label="长按 5 秒使用重置卡" aria-describedby="resetCardCount resetCardHelp resetCardStatus" disabled>
         <span id="resetCardLabel" aria-hidden="true">长按 5 秒使用重置卡</span>
       </button>
+      <div id="cardAudioStatus" role="status"></div>
       <div id="resetCardStatus" role="status"></div>
     </section>
     <div class="account-actions">
@@ -2513,10 +2539,10 @@ async function refreshUserBalance(recheck, verification){
 }
 var cardBalance = null, cardHold = null;
 var CARD_HOLD_MS = 5000;
-// Only the reset-card controls use these two local recordings. Keep audio
-// independent of the request path, including when sound is blocked or offline.
+// Reuse the same media element for the hold and the later server-confirmed
+// chime. On iOS this keeps both on the media route unlocked by the gesture.
 var cardAudio = (function(){
-  var ctx, clips = {}, playing, sequence = 0;
+  var ctx, media, active, clips = {}, previousSession, restoreTimer;
   function unlock(){
     try {
       var Ctx = window.AudioContext || window.webkitAudioContext;
@@ -2525,63 +2551,166 @@ var cardAudio = (function(){
       if (ctx.state !== 'running') return ctx.resume().catch(function(){});
     } catch {}
   }
-  function load(name){
-    if (!clips[name]) {
-      clips[name] = fetch('/sounds/reset-' + name + '-v1.mp3')
-        .then(function(r){ if (!r.ok) throw Error(); return r.arrayBuffer(); })
-        .then(function(bytes){ return ctx.decodeAudioData(bytes); })
-        .catch(function(){ delete clips[name]; return null; });
-    }
-    return clips[name];
+  function clip(name){
+    if (clips[name]) return clips[name];
+    var file = clips[name] = {src:'/sounds/reset-' + name + '-v2.mp3'};
+    // Local blob URLs also work in Safari when a host ignores byte ranges.
+    file.ready = Promise.resolve().then(function(){ return fetch(file.src); }).then(function(r){
+      if (!r.ok) throw Error();
+      return r.arrayBuffer();
+    }).then(function(bytes){
+      try { file.url = URL.createObjectURL(new Blob([bytes],{type:'audio/mpeg'})); } catch {}
+      return bytes;
+    }).catch(function(){ delete clips[name]; return null; });
+    return file;
+  }
+  function decode(file){
+    if (!file.decoded) file.decoded = file.ready.then(function(bytes){
+      if (!bytes) return null;
+      return ctx.decodeAudioData(bytes.slice(0));
+    }).catch(function(){ delete file.decoded; return null; });
+    return file.decoded;
   }
   function prepare(){
-    if (ctx) { load('charge'); load('ding'); }
+    for (var name of ['charge','ding']) {
+      var file = clip(name);
+      if (ctx) decode(file);
+    }
+  }
+  function previewState(on){
+    var btn = $('previewCardAudio');
+    btn.setAttribute('aria-pressed',String(on));
+    btn.setAttribute('aria-label',on ? '停止试听' : '试听音效，不消耗重置卡');
+    $('previewCardLabel').textContent = on ? '停止' : '试听';
   }
   function stop(){
-    ++sequence; // Discard any pending decode or resume from a cancelled press.
-    if (!playing) return;
-    var p = playing;
-    playing = null;
-    try {
-      var t = ctx.currentTime;
-      p.gain.gain.setValueAtTime(1,t);
-      p.gain.gain.linearRampToValueAtTime(0,t+.018);
-      p.source.stop(t+.02);
-    } catch {}
+    if (!active) return;
+    var p = active;
+    active = null;
+    p.cancel?.();
+    if (p.preview) previewState(false);
+    if (previousSession != null) restoreTimer = setTimeout(function(){
+      try {
+        if (navigator.audioSession.type === 'playback') navigator.audioSession.type = previousSession;
+      } catch {}
+      previousSession = null;
+    },350);
   }
-  async function play(name,start){
+  function play(name,start,preview){
     stop();
-    var ticket = sequence;
+    if (document.hidden || !$('userModal').open || deletion) return;
+    var p = active = {preview};
+    if (preview) previewState(true);
+    $('cardAudioStatus').textContent = '';
+    clearTimeout(restoreTimer);
     try {
-      var ready = unlock();
-      if (!ctx) return;
-      var [buffer] = await Promise.all([load(name),ready]);
-      if (!buffer || ticket !== sequence || ctx.state !== 'running' ||
-          document.hidden || !$('userModal').open || deletion) return;
-      // On a cold cache, join the charging sound at the current hold position.
-      var elapsed = (performance.now()-start)/1000;
-      if (elapsed >= buffer.duration || (name === 'ding' && elapsed > .5)) return;
-      var source = ctx.createBufferSource(), gain = ctx.createGain();
-      source.buffer = buffer;
-      source.connect(gain);
-      gain.connect(ctx.destination);
-      source.onended = function(){
-        source.disconnect();
-        gain.disconnect();
-        if (playing?.source === source) playing = null;
-      };
-      source.start(0,name === 'charge' ? elapsed : 0);
-      playing = {source,gain};
+      var session = navigator.audioSession;
+      if (session && session.type === 'auto') {
+        previousSession = session.type;
+        session.type = 'playback';
+      }
     } catch {}
+    var ready = unlock(), file = clip(name);
+    var appleTouch = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    function ended(){
+      if (active !== p) return;
+      stop();
+      if (preview && name === 'charge') play('ding',performance.now(),true);
+    }
+    // An unavailable decoder, a suspended context or a rejected play() must
+    // not leave a silent hold. Only one route may play for each attempt.
+    async function attempt(native,last){
+      var cancelled = false, cleanup;
+      var timeout = setTimeout(failed,last ? 1800 : 550);
+      function cancel(){
+        cancelled = true;
+        clearTimeout(timeout);
+        try { cleanup?.(); } catch {}
+      }
+      p.cancel = cancel;
+      function failed(){
+        if (cancelled || active !== p) return;
+        if (!last) {
+          cancel();
+          return attempt(!native,true);
+        }
+        stop();
+        $('cardAudioStatus').textContent = '音效未能播放，请检查网络和浏览器的声音权限。';
+      }
+      try {
+        if (native) {
+          if (!media) {
+            media = new Audio();
+            media.preload = 'auto';
+            media.setAttribute('playsinline','');
+          }
+          var src = file.url || file.src;
+          if (media.error || media.getAttribute('src') !== src) media.src = src;
+          else if (media.currentTime) media.currentTime = 0;
+          // A delayed fallback should reach the top of the glide with the gauge.
+          if (name === 'charge' && !preview) {
+            var catchUp = function(){
+              var offset = (performance.now()-start)/1000;
+              if (!cancelled && offset > .12 && offset < media.duration) {
+                try { media.currentTime = offset; } catch {}
+              }
+            };
+            if (media.readyState) catchUp();
+            else media.onloadedmetadata = catchUp;
+          }
+          media.onended = ended;
+          media.onerror = failed;
+          media.onplaying = function(){ clearTimeout(timeout); };
+          cleanup = function(){
+            media.onended = media.onerror = media.onplaying = media.onloadedmetadata = null;
+            media.pause();
+          };
+          // The first play must be synchronous with pointerdown or click.
+          await media.play();
+        } else {
+          if (!ctx) return failed();
+          var [buffer] = await Promise.all([decode(file),ready]);
+          if (cancelled || active !== p) return;
+          if (!buffer || ctx.state !== 'running') return failed();
+          var elapsed = name === 'charge' && !preview ? (performance.now()-start)/1000 : 0;
+          if (elapsed >= buffer.duration) return stop();
+          var source = ctx.createBufferSource(), gain = ctx.createGain();
+          source.buffer = buffer;
+          source.connect(gain);
+          gain.connect(ctx.destination);
+          source.onended = function(){
+            source.disconnect();
+            gain.disconnect();
+            cleanup = null;
+            ended();
+          };
+          cleanup = function(){
+            source.onended = function(){ source.disconnect(); gain.disconnect(); };
+            var t = ctx.currentTime;
+            gain.gain.setValueAtTime(1,t);
+            gain.gain.linearRampToValueAtTime(0,t+.018);
+            source.stop(t+.02);
+          };
+          source.start(0,elapsed);
+          clearTimeout(timeout);
+        }
+      } catch { failed(); }
+    }
+    attempt(appleTouch || !ctx,!ctx);
+  }
+  function preview(){
+    if (cardHold || !cardBalance?.resetCards) return;
+    if (active?.preview) stop();
+    else play('charge',performance.now(),true);
   }
   function suspend(){
     stop();
-    // Allow the stop fade to finish before freezing the audio clock.
     if (ctx) setTimeout(function(){
       if (!$('userModal').open && ctx.state === 'running') ctx.suspend().catch(function(){});
     },50);
   }
-  return {unlock,prepare,play,stop,suspend};
+  return {unlock,prepare,play,stop,suspend,preview};
 })();
 function silenceCard(){
   if (cardHold) cardHold.silent = true;
@@ -2613,6 +2742,7 @@ function drawResetCard(){
   else panel.dataset.empty = '';
   $('resetCardTitle').textContent = data.resetCards ? '额度重置卡' : '暂无重置卡';
   $('resetCardCount').textContent = data.resetCards ? '剩余 ' + data.resetCards + ' 张' : '';
+  $('previewCardAudio').disabled = !data.resetCards || !!cardHold;
   btn.disabled = !data.resetCards || full || !!cardHold?.submitting;
   if (cardHold) return;
   delete btn.dataset.submitting;
@@ -2621,7 +2751,8 @@ function drawResetCard(){
 }
 function setCardBalance(data){
   delete $('balancePanel').dataset.refilled;
-  if (data?.resetCards > 0 && data.balanceMicros < data.limitMicros) cardAudio.prepare();
+  if (data?.resetCards > 0) cardAudio.prepare();
+  else $('cardAudioStatus').textContent = '';
   cardBalance = Number.isSafeInteger(data?.resetCards) && data.resetCards >= 0 ? data : null;
   if (!cardBalance?.resetCards) cardMessage('');
   if (cardHold && (!cardBalance?.resetCards || data.balanceMicros === data.limitMicros ||
@@ -2715,6 +2846,7 @@ function beginCardHold(e){
   if (h.pointer != null) {
     try { btn.setPointerCapture(h.pointer); } catch { cancelCardHold(); return; }
   }
+  $('previewCardAudio').disabled = true;
   cardAudio.play('charge',h.start);
   h.ready = cardRequest(h,'begin').then(function(data){
     if (!data.holdId) throw Error();
@@ -2736,6 +2868,7 @@ function beginCardHold(e){
 }
 function bindResetCard(){
   var btn = $('useResetCard');
+  $('previewCardAudio').addEventListener('click',cardAudio.preview);
   // The account button's click is a user activation on iOS, before the hold.
   $('userBadge').addEventListener('click',cardAudio.unlock);
   $('userModal').addEventListener('close',function(){
@@ -3170,10 +3303,8 @@ async function refreshConvList(){
   try{
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
-    if(token !== authToken || seq !== listRequest) return;
-    if (r.status === 401) { showLogin(); return; }
-    if(j.migration === 'pending') $('histList').textContent = j.error;
-    else if(j.ok) useConversationList(j.convs || []);
+    if (token === authToken && seq === listRequest && r.status === 401) { showLogin(); return; }
+    if(token === authToken && seq === listRequest && j.ok) useConversationList(j.convs || []);
   }catch(e){}
 }
 function openHist(){ refreshConvList(); var w=$('histWrap'); if(w) w.classList.add('show'); }
@@ -3264,7 +3395,7 @@ async function loadHistory(){
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
     if (token !== authToken || seq !== navigation || listSeq !== listRequest) return;
-    if(!j.ok){ if(r.status===401) showLogin(); else if(j.migration==='pending') $('histList').textContent=j.error; return; }
+    if(!j.ok){ if(r.status===401) showLogin(); return; }
     useConversationList(j.convs || []);
     if(convListCache.length) openConv(convListCache[0].id);
     else if (!$('chat').querySelector('.ds-welcome')) renderMessages();
