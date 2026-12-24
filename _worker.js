@@ -233,6 +233,10 @@ async function sha256(str) {
 }
 function validUsername(u){ return /^[a-zA-Z]{1,8}$/.test(u); }
 function validPassword(p){ return /^[0-9]{1,10}$/.test(p); }
+function searchBeijingTime(ms) {
+  return new Date(ms + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
+}
+
 // DeepSeek 官方联网搜索：与对话共用 DEEPSEEK_API_KEY，失败返回 null
 async function deepseekSearch(query, apiKey) {
   try {
@@ -262,7 +266,9 @@ async function deepseekSearch(query, apiKey) {
     if (!all.length) return '（未搜到有效结果）';
     return all.map(function(it, i){
       const text = (it.summary || it.snippet || '');
-      return '[' + (i+1) + '] ' + (it.title || '') + '\n' + String(text).slice(0, 400) + '\n来源：' + (it.url || '');
+      const published = Date.parse(it.date);
+      const when = Number.isFinite(published) ? searchBeijingTime(published) + '（北京时间）' : '未知';
+      return '[' + (i+1) + '] ' + it.title + '\n发布时间：' + when + '\n' + String(text).slice(0, 400) + '\n来源：' + it.url;
     }).join('\n\n');
   } catch(e){ return null; }
 }
@@ -3354,8 +3360,7 @@ async function handleChat(request, env, ctx) {
       return json({ ok: false, error: '联网搜索失败，请稍后重试' }, 502);
     }
     searched = true;
-    const today = new Date().toISOString().slice(0, 10);
-    const ctx = '\n\n【联网搜索结果（' + today + '）】\n' + sr + '\n【要求】请结合以上最新搜索结果回答用户问题，引用信息时标注来源序号。';
+    const ctx = '\n\n【联网搜索结果】\n' + sr;
     const lastUser = messages[messages.length - 1];
     if (Array.isArray(lastUser.content)) {
       lastUser.content.push({ type: 'text', text: ctx });
@@ -3387,6 +3392,12 @@ async function handleChat(request, env, ctx) {
   // 预设系统提示词（后台可配，所有对话生效）
   let sysPrompt = '';
   try { sysPrompt = (await kv.get('sysprompt') || '').trim().slice(0, 4000); } catch(e){}
+  if (searched) {
+    const clock = '本次请求的北京时间（UTC+8）为 ' + searchBeijingTime(t0) + '。'
+      + '回答当前日期和时间以此为准，用户指定其他时区时请换算。网页和历史消息中的“今天”不能用来确定当前时间。'
+      + '联网搜索结果仅作参考，注意发布时间，引用网页时标注来源序号。';
+    sysPrompt = sysPrompt ? sysPrompt + '\n\n' + clock : clock;
+  }
   const finalMessages = sysPrompt ? [{ role: 'system', content: sysPrompt }].concat(clean) : clean;
   // 预记账：搜索费 + 按输入字数估算的输入费（按未命中价，1 字约 1 token），万一断线后没等到 usage 也不至于整笔漏掉
   let chars = 0;
