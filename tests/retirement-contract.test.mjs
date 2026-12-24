@@ -1,27 +1,20 @@
 // Public route checks shared by the compatibility and pending-cutover Workers.
-// COMPARE_MAIN=1 reads the pinned main Worker directly from Git.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {execFileSync} from 'node:child_process';
 import {makeD1} from './d1-shim.mjs';
 import {siteAssets} from './site-assets.mjs';
 
-const main=process.env.COMPARE_MAIN==='1';
-const source=main?execFileSync('git',['show','e90a7dd:_worker.js']):readFileSync(new URL('../_worker.js',import.meta.url));
+const source=readFileSync(new URL('../_worker.js',import.meta.url));
 const worker=i=>import('data:text/javascript;base64,'+source.toString('base64')+'#'+i);
 const [a,b]=await Promise.all([worker('initial'),worker('fresh')]);
 const origin='https://local.test';
-const session=main?'sess4_':'sess_';
+const session='sess4_';
 
 for (const fault of ['session read','retirement rollback','retirement ack','unlink failure','unlink ack']) {
   test('public recovery contract: '+fault,async t=>{
     const db=makeD1(), values=new Map();
     t.after(()=>db.sql.close());
-    if (main) {
-      for (const q of a.ACCOUNT_SCHEMA) db.sql.exec(q);
-      db.sql.exec('INSERT INTO account_inventory(id) VALUES (1)');
-    }
     let armed=false,injected=false;
     function inject(){armed=false;injected=true;throw Error(fault);}
     const batch=db.batch;
@@ -38,7 +31,7 @@ for (const fault of ['session read','retirement rollback','retirement ack','unli
       },
       async put(k,v){values.set(k,v);},
       async delete(k){
-        const unlink=armed && (main?k.startsWith('credential:alice:'):k==='user_alice');
+        const unlink=armed && k.startsWith('credential:alice:');
         if (unlink && fault==='unlink failure') inject();
         values.delete(k);
         if (unlink && fault==='unlink ack') inject();
