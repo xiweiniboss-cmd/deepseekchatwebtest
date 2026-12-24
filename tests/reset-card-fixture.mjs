@@ -1,6 +1,6 @@
 import worker from '../_worker.js';
 import { siteAssets } from './site-assets.mjs';
-import { makeD1, seedAccount } from './d1-shim.mjs';
+import { makeD1 } from './d1-shim.mjs';
 
 // Both the browser and API suites use a fresh local account database and KV.
 export function cardFixture() {
@@ -16,11 +16,10 @@ export function cardFixture() {
   };
   function account(name,g){
     const user = {g,ph:'fixture'};
-    seedAccount(sql,name,user,{verified:true});
     data.set('user_'+name,JSON.stringify(user));
     const session = JSON.stringify({u:name,g,sg:''});
-    data.set('sess4_'+name,session);
-    data.set('sess4_'+name+'other',session);
+    data.set('sess_'+name,session);
+    data.set('sess_'+name+'other',session);
   }
   account('demo','test-generation');
   account('alice','alice-generation');
