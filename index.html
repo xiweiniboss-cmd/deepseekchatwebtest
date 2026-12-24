@@ -199,6 +199,45 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 #userModal .weekly-credit .reset{ border-top:1px dashed #615283; padding-top:9px; margin-top:12px; font-size:12px; color:#c4b6dd; }
 #userModal #balanceStatus:not(:empty){ font-size:12px; color:var(--muted); margin-top:6px; }
 #userModal .weekly-credit[data-level="empty"] #balanceStatus{ color:var(--charge); }
+/* A successful card use lights up the end of the actual balance bar. */
+.credit-stars{ display:none; pointer-events:none; position:absolute; top:50%; right:4px; z-index:1; }
+#balancePanel[data-refilled] .credit-stars{ display:block; }
+.credit-stars svg{
+  position:absolute; width:var(--size); height:var(--size); overflow:visible;
+  transform:translate(calc(-50% + var(--x)),calc(-50% + var(--y))) rotate(var(--tilt));
+  filter:drop-shadow(0 0 3px #ffbf3380);
+}
+.credit-stars svg:nth-child(1){ --size:20px; --x:-3px; --y:-16px; --tilt:10deg; --delay:.32s; }
+.credit-stars svg:nth-child(2){ --size:14px; --x:-19px; --y:-4px; --tilt:-15deg; --delay:.25s; }
+.credit-stars svg:nth-child(3){ --size:15px; --x:0px; --y:10px; --tilt:12deg; --delay:.4s; }
+#userModal #balancePanel[data-refilled] #balanceStatus{
+  display:flex; align-items:center; gap:10px; margin-top:9px;
+  color:#ffe483; text-shadow:0 0 8px #ffbb4250; font-size:14px; font-weight:bold;
+}
+#balancePanel[data-refilled] #balanceStatus::before,#balancePanel[data-refilled] #balanceStatus::after{
+  content:""; height:1px; flex:1; background:linear-gradient(90deg,transparent,#ffdc73aa);
+}
+#balancePanel[data-refilled] #balanceStatus::after{ transform:scaleX(-1); }
+@media (max-height:610px){
+  #balancePanel[data-refilled] + #resetCardPanel #resetCardHelp{ display:none; }
+}
+@media (prefers-reduced-motion:no-preference){
+  #userModal #balancePanel[data-refilled] #balanceFill{ transition:width .44s cubic-bezier(.27,.68,.24,1); }
+  #balancePanel[data-refilled] .refill-light{
+    position:absolute; inset:0; z-index:1;
+    background:linear-gradient(105deg,transparent 26%,#ffe88777 41%,#ffffefed 50%,#ffde7199 58%,transparent 70%);
+    animation:refill-sweep .48s ease-out both;
+  }
+  #balancePanel[data-refilled] .credit-stars svg{ animation:refill-star .65s var(--delay) ease-out backwards; }
+  #balancePanel[data-refilled] #balanceStatus{ animation:refill-confirm .26s .2s ease-out backwards; }
+}
+@keyframes refill-sweep{ from{ transform:translateX(-85%); } to{ transform:translateX(85%); } }
+@keyframes refill-star{
+  from{ opacity:0; transform:translate(-50%,-50%) scale(.1) rotate(-50deg); }
+  38%{ opacity:1; transform:translate(calc(-50% + var(--x)),calc(-50% + var(--y))) scale(1.32) rotate(18deg); }
+  65%{ transform:translate(calc(-50% + var(--x)),calc(-50% + var(--y))) scale(.9) rotate(-5deg); }
+}
+@keyframes refill-confirm{ from{ opacity:0; transform:translateY(4px); } }
 #userModal .card .uinfo b{ color:var(--text); font-size:16px; }
 #userModal .card button{ width:100%; border:none; border-radius:12px; padding:12px; font-size:15px; cursor:pointer; margin-top:8px; }
 #userModal .btn-out{ background:#3a2028; color:#ff8ba0; }
@@ -240,7 +279,7 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 @media (forced-colors:active){
   #userModal #useResetCard::before{ background:Highlight; forced-color-adjust:none; }
 }
-@media (max-height:710px){
+@media (max-height:750px){
   #userModal .card{ padding-block:10px; max-height:96dvh; }
   #userModal .card h3{ margin-bottom:5px; }
   #userModal .card .uinfo{ margin:5px 0 7px; }
@@ -729,7 +768,19 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
         <div class="credit-gauge">
           <div class="credit-frame">
             <progress id="balanceMeter" aria-label="本周剩余额度"></progress>
-            <span class="credit-cells" aria-hidden="true"><span id="balanceFill"></span></span>
+            <span class="credit-cells" aria-hidden="true"><span id="balanceFill"><span class="refill-light"></span></span></span>
+            <span class="credit-stars" aria-hidden="true">
+              <svg viewBox="0 0 18 18" shape-rendering="crispEdges">
+                <g id="creditStar">
+                  <path fill="#491e4c" d="M8 0h2v2h1v2h1v1h6v4h-2v2h-2v3h1v4h-3v-1h-2v-1H8v1H6v1H3v-4h1v-3H2V9H0V5h6V4h1V2h1z"/>
+                  <path fill="#ffb422" d="M8 2h2v2h1v2h6v2h-2v2h-2v4h1v2h-2v-1h-2v-1H8v1H6v1H4v-2h1v-4H3V8H1V6h6V4h1z"/>
+                  <path fill="#ffe95e" d="M8 2h2v2h1v2h5v1h-2v2h-2v4h-2v-1H8v1H6v1H5v-4H3V8H1V6h6V4h1z"/>
+                  <path fill="#fffdd5" d="M8 3h1v3H8v1H6v1H3V7h4V6h1z"/>
+                </g>
+              </svg>
+              <svg viewBox="0 0 18 18" shape-rendering="crispEdges"><use href="#creditStar"/></svg>
+              <svg viewBox="0 0 18 18" shape-rendering="crispEdges"><use href="#creditStar"/></svg>
+            </span>
           </div>
           <span id="balancePercent" aria-hidden="true"></span>
         </div>
@@ -2371,7 +2422,7 @@ function updateChatPause(data, sample, verification, retry){
   return notice;
 }
 function stopBalance(keepHold){
-  if (!keepHold) cancelCardHold();
+  if (!keepHold) { cancelCardHold(); silenceCard(); }
   clearTimeout(balanceTimer);
   if (balanceRequest) balanceRequest.abort();
   balanceRequest = null;
@@ -2455,6 +2506,91 @@ async function refreshUserBalance(recheck, verification){
 }
 var cardBalance = null, cardHold = null;
 var CARD_HOLD_MS = 5000;
+// Only the reset-card controls use these two local recordings. Keep audio
+// independent of the request path, including when sound is blocked or offline.
+var cardAudio = (function(){
+  var ctx, clips = {}, playing, sequence = 0;
+  function unlock(){
+    try {
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!ctx || ctx.state === 'closed') ctx = new Ctx();
+      if (ctx.state !== 'running') return ctx.resume().catch(function(){});
+    } catch {}
+  }
+  function load(name){
+    if (!clips[name]) {
+      clips[name] = fetch('/sounds/reset-' + name + '-v1.mp3')
+        .then(function(r){ if (!r.ok) throw Error(); return r.arrayBuffer(); })
+        .then(function(bytes){ return ctx.decodeAudioData(bytes); })
+        .catch(function(){ delete clips[name]; return null; });
+    }
+    return clips[name];
+  }
+  function prepare(){
+    if (ctx) { load('charge'); load('ding'); }
+  }
+  function stop(){
+    ++sequence; // Discard any pending decode or resume from a cancelled press.
+    if (!playing) return;
+    var p = playing;
+    playing = null;
+    try {
+      var t = ctx.currentTime;
+      p.gain.gain.setValueAtTime(1,t);
+      p.gain.gain.linearRampToValueAtTime(0,t+.018);
+      p.source.stop(t+.02);
+    } catch {}
+  }
+  async function play(name,start){
+    stop();
+    var ticket = sequence;
+    try {
+      var ready = unlock();
+      if (!ctx) return;
+      var [buffer] = await Promise.all([load(name),ready]);
+      if (!buffer || ticket !== sequence || ctx.state !== 'running' ||
+          document.hidden || !$('userModal').open || deletion) return;
+      // On a cold cache, join the charging sound at the current hold position.
+      var elapsed = (performance.now()-start)/1000;
+      if (elapsed >= buffer.duration || (name === 'ding' && elapsed > .5)) return;
+      var source = ctx.createBufferSource(), gain = ctx.createGain();
+      source.buffer = buffer;
+      source.connect(gain);
+      gain.connect(ctx.destination);
+      source.onended = function(){
+        source.disconnect();
+        gain.disconnect();
+        if (playing?.source === source) playing = null;
+      };
+      source.start(0,name === 'charge' ? elapsed : 0);
+      playing = {source,gain};
+    } catch {}
+  }
+  function suspend(){
+    stop();
+    // Allow the stop fade to finish before freezing the audio clock.
+    if (ctx) setTimeout(function(){
+      if (!$('userModal').open && ctx.state === 'running') ctx.suspend().catch(function(){});
+    },50);
+  }
+  return {unlock,prepare,play,stop,suspend};
+})();
+function silenceCard(){
+  if (cardHold) cardHold.silent = true;
+  cardAudio.stop();
+}
+function confirmCard(result,h){
+  if (h.silent || document.hidden || !$('userModal').open || deletion || cardBalance !== result) return;
+  cardAudio.play('ding',performance.now());
+  // A newer charge may already have arrived. Never claim a stale 100%.
+  if (result.balanceMicros === result.limitMicros) {
+    $('balancePanel').dataset.refilled = '';
+    $('balanceStatus').textContent = '额度已恢复100%！';
+  } else if (!$('balanceStatus').textContent) {
+    $('balanceStatus').textContent = '已使用 1 张重置卡。';
+  }
+}
 function cardMessage(text, error){
   var el = $('resetCardStatus');
   el.textContent = text;
@@ -2477,6 +2613,8 @@ function drawResetCard(){
   $('resetCardLabel').textContent = full ? '额度已满 · 无需使用' : '长按 5 秒使用重置卡';
 }
 function setCardBalance(data){
+  delete $('balancePanel').dataset.refilled;
+  if (data?.resetCards > 0 && data.balanceMicros < data.limitMicros) cardAudio.prepare();
   cardBalance = Number.isSafeInteger(data?.resetCards) && data.resetCards >= 0 ? data : null;
   if (!cardBalance?.resetCards) cardMessage('');
   if (cardHold && (!cardBalance?.resetCards || data.balanceMicros === data.limitMicros ||
@@ -2486,6 +2624,7 @@ function setCardBalance(data){
 function clearCardHold(){
   if (!cardHold) return;
   var hold = cardHold;
+  cardAudio.stop();
   cardHold = null;
   cancelAnimationFrame(hold.frame);
   hold.controller.abort();
@@ -2526,6 +2665,7 @@ async function finishCardHold(h){
   if (!currentCardHold(h) || h.submitting) return;
   if (document.hidden || !$('userModal').open || deletion) return cancelCardHold();
   h.submitting = true;
+  cardAudio.stop();
   cancelAnimationFrame(h.frame);
   var btn = $('useResetCard');
   btn.style.setProperty('--hold',1);
@@ -2550,11 +2690,7 @@ async function finishCardHold(h){
       clearCardHold();
       stopBalance();
       updateChatPause(result,sample);
-      if ($('userModal').open && !deletion && cardBalance) {
-        var confirmation = '已使用 1 张重置卡，额度已恢复。';
-        if (cardBalance.resetCards) cardMessage(confirmation);
-        else if (!$('balanceStatus').textContent) $('balanceStatus').textContent = confirmation;
-      }
+      confirmCard(result,h);
       try { localStorage.setItem('ds_balance_changed',String(Date.now())); } catch {}
       return;
     }
@@ -2572,6 +2708,7 @@ function beginCardHold(e){
   if (h.pointer != null) {
     try { btn.setPointerCapture(h.pointer); } catch { cancelCardHold(); return; }
   }
+  cardAudio.play('charge',h.start);
   h.ready = cardRequest(h,'begin').then(function(data){
     if (!data.holdId) throw Error();
     h.holdId = data.holdId;
@@ -2592,6 +2729,11 @@ function beginCardHold(e){
 }
 function bindResetCard(){
   var btn = $('useResetCard');
+  // The account button's click is a user activation on iOS, before the hold.
+  $('userBadge').addEventListener('click',cardAudio.unlock);
+  $('userModal').addEventListener('close',function(){
+    if (!$('userModal').open) cardAudio.suspend();
+  });
   function release(){
     var h = cardHold;
     if (!h || h.submitting) return;
@@ -2621,8 +2763,9 @@ function bindResetCard(){
   });
   btn.addEventListener('keyup',function(e){ if (cardHold?.key === e.key) release(); });
   btn.addEventListener('blur',cancelCardHold);
-  window.addEventListener('blur',cancelCardHold);
-  window.addEventListener('pagehide',cancelCardHold);
+  function interrupt(){ cancelCardHold(); silenceCard(); }
+  window.addEventListener('blur',interrupt);
+  window.addEventListener('pagehide',interrupt);
   window.addEventListener('storage',function(e){
     if (e.key !== 'ds_balance_changed' || !authToken) return;
     cancelCardHold();
