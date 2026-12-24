@@ -22,6 +22,20 @@ context.on('page',p=>p.on('pageerror',err=>{errors.push(err.message); console.er
 context.setDefaultTimeout(8000);
 await context.addInitScript(()=>{
   if (location.origin !== 'https://cola.example') return;
+  // Observe playback after native decoding and user activation, without
+  // replacing the AudioContext or any buffers with mocks.
+  window.sounds = [];
+  const proto = AudioBufferSourceNode.prototype;
+  for (const op of ['start','stop']) {
+    const original = proto[op];
+    proto[op] = function(...args) {
+      const result = original.apply(this,args);
+      const seconds = this.buffer?.duration || 0;
+      if (Math.abs(seconds-5)<.12 || Math.abs(seconds-1.2)<.12)
+        window.sounds.push([op,seconds>4?'charge':'ding',this.context.state,performance.now()]);
+      return result;
+    };
+  }
   localStorage.ds_token='demo';
   localStorage.ds_user='demo';
   localStorage.ds_notice_ver='V2.0-christmas-2026';
@@ -71,7 +85,8 @@ try {
   await admin.click('#bCanU');
   assert.equal(fixture.sql.prepare('SELECT count(*) n FROM chat_reset_card').get().n,0);
 
-  fixture.charge(420000);
+  const quota = await (await fixture.handle(new Request(origin+'/api/user/balance',{headers:{authorization:'Bearer demo'}}))).json();
+  fixture.charge(Math.round(quota.limitMicros*.72));
   const page = await context.newPage();
   await page.goto(origin+'/');
   await page.evaluate(()=>document.fonts.ready);
@@ -104,6 +119,7 @@ try {
   assert.match(await admin.innerText('.ucard[data-u="alice"] .card-stock'),/剩余 0 张/);
   await shot(admin.locator('.ucard[data-u="demo"]'),'admin-user');
   console.log('admin grants and cancellation passed');
+  await admin.close();
 
   await page.bringToFront();
   await open();
@@ -122,14 +138,19 @@ try {
     }
   }
   await page.waitForTimeout(700);
+  assert.ok(await page.isHidden('.credit-stars svg:first-child'));
+  const sounds=()=>page.evaluate(()=>window.sounds);
+  assert.deepEqual(await sounds(),[]);
   await shot(modal,'ready');
   const box=await button.boundingBox(), x=box.x+box.width/2, y=box.y+box.height/2;
   await page.mouse.move(x,y);
   await page.mouse.down();
   await page.waitForTimeout(470);
   assert.ok((await holdFraction())>0);
+  assert.deepEqual((await sounds()).map(e=>e.slice(0,3)),[['start','charge','running']]);
   await page.mouse.up();
   assert.equal(await holdFraction(),0);
+  assert.deepEqual((await sounds()).at(-1).slice(0,2),['stop','charge']);
   await page.mouse.down();
   await page.mouse.move(x,box.y-12);
   await page.mouse.up();
@@ -142,6 +163,22 @@ try {
   assert.ok(!actions.includes('use'));
   assert.equal(fixture.sql.prepare('SELECT used FROM chat_reset_card').get().used,0);
 
+  assert.ok(!(await sounds()).some(e=>e[1]==='ding'));
+  assert.ok(await page.isHidden('.credit-stars svg:first-child'));
+  await page.evaluate(()=>{
+    const bar=document.querySelector('#balanceFill'), panel=document.querySelector('#balancePanel');
+    const ratio=()=>bar.getBoundingClientRect().width/bar.parentElement.getBoundingClientRect().width;
+    window.widths=[ratio()];
+    new MutationObserver(()=>{
+      if (!panel.hasAttribute('data-refilled')) return;
+      window.confirmedAt=performance.now();
+      function sample(){
+        widths.push(ratio());
+        if (widths.at(-1)<.999 && performance.now()-confirmedAt<2800) requestAnimationFrame(sample);
+      }
+      sample();
+    }).observe(panel,{attributes:true,attributeFilter:['data-refilled']});
+  });
   // Chromium's native touch dispatch checks Safari-sized layouts and pointer capture.
   const cdp = !wk && await context.newCDPSession(page);
   const down=()=>cdp?cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y,id:1}]}):page.mouse.down();
@@ -177,10 +214,31 @@ try {
   assert.ok(await button.isDisabled());
   assert.equal(fixture.sql.prepare('SELECT used FROM chat_reset_card').get().used,1);
   await page.waitForTimeout(750);
+  assert.equal(await page.innerText('#balanceStatus'),'额度已恢复100%！');
+  assert.equal(await page.locator('.credit-stars svg:visible').count(),3);
+  await page.waitForFunction(()=>window.widths.at(-1)>.999);
+  const {widths,confirmedAt}=await page.evaluate(()=>({widths:window.widths,confirmedAt:window.confirmedAt}));
+  assert.ok(widths[0]<.3 && widths.at(-1)>.99 && widths.some(n=>n>.3 && n<.99),JSON.stringify(widths));
+  assert.ok(widths.every((n,i)=>!i || widths[i-1]<=n+.001));
+  const dings=(await sounds()).filter(([op,name])=>op==='start' && name==='ding');
+  assert.equal(dings.length,1);
+  assert.ok(dings[0][3]>=confirmedAt-10 && dings[0][3]<confirmedAt+500);
+  console.log('verified rising sound, release, confirmation chime, three stars and rightward fill',widths.length);
   await shot(modal,'restored');
+  await page.setViewportSize({width:320,height:568});
+  assert.ok(await modal.evaluate(el=>el.firstElementChild.scrollHeight<=el.firstElementChild.clientHeight+1));
+  await shot(modal,'restored-small');
+  await page.setViewportSize({width:1366,height:720});
+  assert.ok(await modal.evaluate(el=>el.firstElementChild.scrollHeight<=el.firstElementChild.clientHeight+1));
   console.log('hold progress, touch or mouse, cancellation and quota passed',fraction);
   await page.click('#userModal .btn-close');
   await page.setViewportSize({width:1280,height:850});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await open();
+  assert.equal(await page.innerText('#balancePercent'),'100%');
+  assert.ok(await page.isHidden('.credit-stars svg:first-child'));
+  assert.equal(await page.innerText('#balanceStatus'),'');
+  await page.click('#userModal .btn-close');
   fixture.charge(11000000);
   await open();
   assert.equal(await page.innerText('#balancePercent'),'0%');
@@ -191,7 +249,10 @@ try {
   await page.keyboard.up('Enter');
   assert.equal((await page.innerText('#resetCardPanel')).trim(),'暂无重置卡');
   assert.ok(await button.isHidden());
-  assert.match(await page.innerText('#balanceStatus'),/额度已恢复/);
+  assert.equal(await page.innerText('#balanceStatus'),'额度已恢复100%！');
+  assert.equal(await page.locator('.credit-stars svg:visible').count(),3);
+  assert.equal(await page.locator('#balancePanel').evaluate(el=>el.getAnimations({subtree:true}).length),0);
+  await page.waitForFunction(()=>window.sounds.filter(e=>e[0]==='start' && e[1]==='ding').length===2);
   assert.equal(await page.innerText('#balancePercent'),'100%');
   assert.ok(await page.isEnabled('#sendBtn'));
   assert.ok(await button.isDisabled());
