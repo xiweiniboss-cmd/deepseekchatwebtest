@@ -469,37 +469,26 @@ body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-stick
 .code-file.generating .code-file-badge{ animation:cf-pulse 1.4s ease-in-out infinite; }
 @keyframes cf-pulse{ 50%{ opacity:.55; } }
 /* ===== 新对话欢迎区：鲸鱼标志 + 打字机（仅空对话显示） ===== */
-.ds-welcome{ margin:auto 0; min-height:0; padding:clamp(4px,3vh,24px) 12px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; text-align:center; pointer-events:none; user-select:none; -webkit-user-select:none; animation:ds-wl-in .45s ease both; }
+.ds-welcome{ margin:auto 0; padding:24px 12px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; text-align:center; pointer-events:none; user-select:none; -webkit-user-select:none; animation:ds-wl-in .45s ease both; }
 .ds-welcome .ds-wl-logo{
-  display:block; width:min(100%, 68vw, 308px); height:auto; min-height:0; overflow:visible;
-  font:bold 17px/1 "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-  fill:#4d6bfe; stroke:#4d6bfe; stroke-width:.35; text-shadow:0 0 5px #4d6bfeaa, 0 0 2px #4d6bfe7d;
+  display:block; flex:none; width:64px; aspect-ratio:27 / 20.1;
+  overflow:hidden; contain:paint;
 }
-.ds-welcome .ds-wl-logo .ds-zero{ fill:#fff; stroke:none; font-size:16px; text-shadow:0 0 4px #fff3; }
+.ds-wl-logo svg{ display:block; width:100%; height:100%; overflow:hidden; }
 @media (prefers-reduced-motion:no-preference){
-  .ds-wl-logo text{ animation:ds-bit-hop 420ms ease-in-out calc(240ms + var(--row) * 46ms) 1; }
-  body:has(> #noticeWrap.show, > #loginWrap:not(.hide)) .ds-wl-logo text{ animation-play-state:paused; }
+  .ds-wl-logo g{ animation:ds-bit-hop 380ms ease-in-out calc(240ms + var(--row) * 76ms) 1; }
+  body:has(> #noticeWrap.show, > #loginWrap:not(.hide)) .ds-wl-logo g{ animation-play-state:paused; }
 }
 @keyframes ds-bit-hop{
   0%,100%{ transform:translateY(0); }
-  36%{ transform:translateY(-5px); }
-  72%{ transform:translateY(1px); }
+  36%{ transform:translateY(-3.5px); }
+  72%{ transform:translateY(.6px); }
 }
-.ds-welcome .ds-wl-line{ flex:none; height:34px; line-height:34px; font-size:22px; font-weight:600; letter-spacing:.5px; color:var(--text); text-shadow:0 2px 14px rgba(0,0,0,.6); white-space:nowrap; display:flex; align-items:center; justify-content:center; }
+.ds-welcome .ds-wl-line{ height:34px; line-height:34px; font-size:22px; font-weight:600; letter-spacing:.5px; color:var(--text); text-shadow:0 2px 14px rgba(0,0,0,.6); white-space:nowrap; display:flex; align-items:center; justify-content:center; }
 .ds-welcome .ds-wl-caret{ display:inline-block; width:2px; height:1.05em; margin-left:3px; border-radius:1px; background:var(--acc); animation:ds-wl-blink 1s steps(1,end) infinite; }
 @keyframes ds-wl-blink{ 50%{ opacity:0; } }
 @keyframes ds-wl-in{ from{ opacity:0; transform:translateY(6px); } to{ opacity:1; transform:none; } }
-@media (max-width:480px){ .ds-welcome{ gap:14px; } .ds-welcome .ds-wl-line{ font-size:19px; height:30px; line-height:30px; } }
-/* On short phones leave room for the pet above the composer. */
-@media (max-width:600px) and (min-height:480px){
-  .ds-welcome{ padding-block:8px clamp(8px, calc(396px + min(112vw, 490px) - 100vh), 160px); }
-}
-@media (max-width:360px) and (max-height:650px){
-  body:has(#dsh-closure-pet) .ds-welcome .ds-wl-line{ margin-inline-end:32vw; font-size:16px; }
-}
-@media (max-height:479px){
-  .ds-welcome{ padding-block:4px; gap:6px; }
-}
+@media (max-width:480px){ .ds-welcome{ gap:14px; } .ds-welcome .ds-wl-logo{ width:54px; } .ds-welcome .ds-wl-line{ font-size:19px; height:30px; line-height:30px; } }
 @media (prefers-reduced-motion: reduce){ .ds-welcome{ animation:none; } .ds-welcome .ds-wl-caret{ display:none; } }
 html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-position:center}
 html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rgba(10,11,22,.83)) center/cover no-repeat,var(--cola-wallpaper) var(--cola-wallpaper-position)/cover no-repeat #0a0b16 !important;}
@@ -2889,45 +2878,37 @@ var WELCOME_CFG = {
   startDelayMs: 450,
   phrases: ['让我们开始吧','一起探索...','来聊点别的？','今天天气怎么样？','畅所欲问','什么是宇宙？','我是谁？']
 };
-// Sampled from https://fe-static.deepseek.com/chat/favicon.svg (44 × 22 cells).
-// Each row moves once. Spaces keep the background transparent.
+// Sampled from https://fe-static.deepseek.com/chat/favicon.svg. Spaces are transparent.
+// Fixed digit outlines keep the tiny glyphs independent of mobile font metrics.
 var WHALE_SVG = (function(){
   var rows = [
-    '                     11       1',
-    '          1111111111111      111',
-    '      1111111111111111       11111        11',
-    '    1111111111111111111      1111111 1111111',
-    '   1111111111111111111111     1111111111111',
-    '  111111111111111111111111     111111111111',
-    ' 111111111111111111111111111    111111111',
-    ' 1111111111111111111111111111    11111',
-    '1110000000111111111111111111111111111',
-    '1110000000000111111111100001111111111',
-    '111000000000000111111110100011111111',
-    '111100000000000001111111100001111111',
-    '111100000000000000111111110001111111',
-    ' 1111000000000000001111111111111111',
-    ' 111100000000000000011111111111111',
-    '  1111000000000000000111111111111',
-    '   11111000000110000001111111111',
-    '    111110000001111000001111111',
-    '     11111100001111110000111111111',
-    '       1111111111111111100111111111',
-    '         11111111111111111',
-    '            11111111111'
+    '        11   1',
+    '  11111111   111  11',
+    ' 11111111111  111111',
+    '1111111111111  111',
+    '10000011111011111',
+    '10000001111001111',
+    '1100000001111111',
+    ' 11000000011111',
+    ' 1110001000111',
+    '   1111111011111',
+    '     111111'
   ];
-  var svg = '<svg class="ds-wl-logo" viewBox="0 0 440 330" aria-hidden="true" focusable="false">';
+  var zero = 'm1 -2q0 -3 4 -3t4 3v4q0 3 -4 3t-4 -3zm2.6 0v4q0 1 1.4 1t1.4 -1v-4q0 -1 -1.4 -1t-1.4 1Z';
+  var one = 'm1 -3 3.4 -2h2.2v7.5h2.4v2.5h-8v-2.5h2.8v-4.5l-1.8 1Z';
+  var svg = '<span class="ds-wl-logo" aria-hidden="true"><svg viewBox="0 0 200 149" fill-rule="evenodd" focusable="false">';
   rows.forEach(function(row, i){
-    svg += '<text y="' + (i * 15 + 13) + '" style="--row:' + i + '">';
-    // Keep each run aligned when the browser substitutes a different monospace font.
-    for (var run of row.matchAll(/1+|0+/g)){
-      var bits = run[0], col = run.index;
-      svg += '<tspan x="' + col * 10 + '" textLength="' + bits.length * 10 + '" lengthAdjust="spacingAndGlyphs"' +
-        (bits[0] === '0' ? ' class="ds-zero"' : '') + '>' + bits + '</tspan>';
+    var blue = '', white = '';
+    for (var col = 0; col < row.length; col++) {
+      var at = 'M' + col * 10 + ' ' + (9 + i * 13.3);
+      if (row[col] === '1') blue += at + one;
+      if (row[col] === '0') white += at + zero;
     }
-    svg += '</text>';
+    svg += '<g style="--row:' + i + '"><path fill="#4d6bfe" d="' + blue + '"/>';
+    if (white) svg += '<path fill="#fff" d="' + white + '"/>';
+    svg += '</g>';
   });
-  return svg + '</svg>';
+  return svg + '</svg></span>';
 })();
 function welcomeHtml(){ return '<div class="hint ds-welcome" aria-hidden="true"></div>'; }
 var welcomeTw = (function(){
