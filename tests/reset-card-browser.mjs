@@ -25,6 +25,20 @@ await context.addInitScript(()=>{
   // Observe playback after native decoding and user activation, without
   // replacing the AudioContext or any buffers with mocks.
   window.sounds = [];
+  const play = HTMLMediaElement.prototype.play, seen = new WeakSet();
+  HTMLMediaElement.prototype.play = function(...args){
+    if (this instanceof HTMLAudioElement && (this.src.startsWith('blob:') || this.src.includes('/sounds/reset-'))) {
+      if (window.blockCardMedia) return Promise.reject(new DOMException('Test media restriction','NotAllowedError'));
+      if (!seen.has(this)) {
+        seen.add(this);
+        for (const event of ['playing','pause']) this.addEventListener(event,()=>{
+          if (this.muted || !this.volume || !Number.isFinite(this.duration)) return;
+          window.sounds.push([event==='playing'?'start':'stop',this.duration>4?'charge':'ding','media',performance.now()]);
+        });
+      }
+    }
+    return play.apply(this,args);
+  };
   const proto = AudioBufferSourceNode.prototype;
   for (const op of ['start','stop']) {
     const original = proto[op];
@@ -42,6 +56,8 @@ await context.addInitScript(()=>{
 });
 await context.route('**/*',async route=>{
   const req=route.request(), url=new URL(req.url()), p=url.pathname;
+  // WebKit also intercepts the browser's local Blob media requests.
+  if (url.protocol==='blob:' && url.origin===origin) return route.continue();
   if (url.origin!==origin) return route.abort();
   if (['/admin','/api/admin/login','/api/admin/users','/api/admin/reset-cards','/api/user/reset-card','/api/user/balance'].includes(p)){
     if (p==='/api/user/reset-card') actions.push(req.postDataJSON().action);
@@ -99,6 +115,7 @@ try {
   await open();
   assert.equal((await page.innerText('#resetCardPanel')).trim(),'暂无重置卡');
   assert.ok(await button.isHidden());
+  assert.ok(await page.isHidden('#previewCardAudio'));
   assert.ok(await button.isDisabled());
   await shot(modal,'no-cards');
   await page.click('#userModal .btn-close');
@@ -147,9 +164,11 @@ try {
   await page.mouse.down();
   await page.waitForTimeout(470);
   assert.ok((await holdFraction())>0);
-  assert.deepEqual((await sounds()).map(e=>e.slice(0,3)),[['start','charge','running']]);
+  await page.waitForFunction(()=>window.sounds.length>0);
+  assert.deepEqual((await sounds()).map(e=>e.slice(0,3)),[['start','charge','media']]);
   await page.mouse.up();
   assert.equal(await holdFraction(),0);
+  await page.waitForFunction(()=>window.sounds.at(-1)[0]==='stop');
   assert.deepEqual((await sounds()).at(-1).slice(0,2),['stop','charge']);
   await page.mouse.down();
   await page.mouse.move(x,box.y-12);
@@ -222,6 +241,8 @@ try {
   assert.ok(widths.every((n,i)=>!i || widths[i-1]<=n+.001));
   const dings=(await sounds()).filter(([op,name])=>op==='start' && name==='ding');
   assert.equal(dings.length,1);
+  assert.equal(dings[0][2],'media');
+  assert.equal(await page.innerText('#cardAudioStatus'),'');
   assert.ok(dings[0][3]>=confirmedAt-10 && dings[0][3]<confirmedAt+500);
   console.log('verified rising sound, release, confirmation chime, three stars and rightward fill',widths.length);
   await shot(modal,'restored');
@@ -239,6 +260,21 @@ try {
   assert.ok(await page.isHidden('.credit-stars svg:first-child'));
   assert.equal(await page.innerText('#balanceStatus'),'');
   await page.click('#userModal .btn-close');
+  // The sound preview works at full balance and cannot redeem a card.
+  await open();
+  const preview=page.locator('#previewCardAudio'), calls=actions.length;
+  assert.ok(await preview.isEnabled());
+  await preview.click();
+  await page.waitForFunction(()=>window.sounds.at(-1)[0]==='start' && window.sounds.at(-1)[1]==='charge');
+  await preview.click();
+  await page.waitForFunction(()=>window.sounds.at(-1)[0]==='stop');
+  assert.equal(await preview.getAttribute('aria-pressed'),'false');
+  assert.equal(actions.length,calls);
+  assert.equal(fixture.sql.prepare('SELECT used FROM chat_reset_card').get().used,1);
+  assert.equal((await sounds()).filter(e=>e[0]==='start' && e[1]==='ding').length,1);
+  await page.click('#userModal .btn-close');
+  // Exercise the Web Audio fallback for the second redemption.
+  await page.evaluate(()=>{ window.blockCardMedia=true; });
   fixture.charge(11000000);
   await open();
   assert.equal(await page.innerText('#balancePercent'),'0%');
@@ -256,6 +292,9 @@ try {
   assert.equal(await page.innerText('#balancePercent'),'100%');
   assert.ok(await page.isEnabled('#sendBtn'));
   assert.ok(await button.isDisabled());
+  const fallback=(await sounds()).filter(e=>e[0]==='start').slice(-2);
+  assert.deepEqual(fallback.map(e=>e.slice(1,3)),[['charge','running'],['ding','running']]);
+  assert.ok(await preview.isHidden());
   assert.equal(await page.getAttribute('#balanceNext','datetime'),reset);
   assert.deepEqual(errors,[]);
   console.log('keyboard, restored chat and no browser errors passed');
