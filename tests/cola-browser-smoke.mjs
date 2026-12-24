@@ -68,6 +68,25 @@ const until=async fn=>{for(let i=0;i<100;i++){if(fn())return;await new Promise(r
 const fence=String.fromCharCode(96).repeat(3);
 try {
  const {pg,ctx,errors}=await page();
+ // The new-chat mark uses literal binary digits and a single top-to-bottom wave.
+ await pg.locator('#newBtn').click();
+ const logo=pg.locator('#chat .ds-wl-logo');
+ await logo.waitFor();
+ const binary=await logo.evaluate(svg=>{
+   const rows=[...svg.querySelectorAll('text')], digits=[...svg.querySelectorAll('tspan')];
+   const styles=rows.map(row=>getComputedStyle(row));
+   const delays=styles.map(style=>parseFloat(style.animationDelay));
+   return {
+     colors:[...new Set(digits.map(d=>d.textContent[0]+' '+getComputedStyle(d).fill))].sort(),
+     binary:digits.every(d=>/^(0+|1+)$/.test(d.textContent)),
+     once:styles.every(s=>s.animationName==='ds-bit-hop' && s.animationIterationCount==='1'),
+     ordered:rows.length>1 && delays.every((delay,i)=>!i || delay>delays[i-1])
+   };
+ });
+ assert.deepEqual(binary,{colors:['0 rgb(255, 255, 255)','1 rgb(77, 107, 254)'],binary:true,once:true,ordered:true});
+ await pg.emulateMedia({reducedMotion:'reduce'});
+ assert(await logo.evaluate(svg=>!svg.getAnimations({subtree:true}).length));
+ await pg.emulateMedia({reducedMotion:'no-preference'});
  // The user center reads the authenticated server balance only while open.
  assert(!seen.some(([,url])=>url==='/api/user/balance'));
  let reads = 0;
@@ -206,6 +225,7 @@ try {
  assert(im);assert.equal(requests.length,0);
  await send('Conversation A');
  await until(()=>streams.length===1);
+ assert.equal(await logo.count(),0);
  streams[0].add('开头\n'+fence+'js\nconst a=1;\n'+fence+'\n尾巴');
  await pg.waitForSelector('.code-file');
  await pg.evaluate(()=>{window.firstCard=document.querySelector('.code-file');firstCard.querySelector('.cf-btn[data-cf-act="toggle"]').click();});
@@ -230,6 +250,7 @@ try {
  },fence);
  assert.deepEqual(renderParity,[]);
  await pg.evaluate(()=>newConversation());
+ await logo.waitFor();
  await until(()=>saves.find(s=>s.messages[0].content==='Conversation A'&&s.messages.length===2));
  await send('Conversation B');await until(()=>streams.length===2);
  streams[1].add('保存这段部分回复');
@@ -245,6 +266,7 @@ try {
  conversations.set('quickb',[{role:'user',content:'新返回'}]);
  await pg.evaluate(()=>{openConv('slowaa');openConv('quickb');});
  await pg.waitForFunction(()=>document.getElementById('chat').textContent.includes('新返回'));
+ assert.equal(await logo.count(),0);
  release();await pg.waitForTimeout(120);
  assert(!(await pg.locator('#chat').textContent()).includes('旧返回'));
  // A pending estimate can be released earlier than the reset.
