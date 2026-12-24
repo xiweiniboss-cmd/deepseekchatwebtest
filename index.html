@@ -2294,14 +2294,21 @@ async function doAuth(action){
     var needsChallenge = await ensureLoginTs();
     if (!current()) return;
     var tsToken='';
-  try { if (loginTsId !== null && window.turnstile) tsToken = turnstile.getResponse(loginTsId); } catch(e){}
-  if (needsChallenge && !tsToken) { loginErr('请先完成人机验证'); e.style.color='#ff8ba0'; return; }
-  var r=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json','X-Device-Id':getDeviceId()},body:JSON.stringify({action:action,username:u,password:p,turnstile:tsToken})});
-    var txt=await r.text(), j={};
+    try { if (loginTsId !== null && window.turnstile) tsToken = turnstile.getResponse(loginTsId); } catch(e){}
+    if (needsChallenge && !tsToken) { loginErr('请先完成人机验证'); e.style.color='#ff8ba0'; return; }
+    var txt, j={};
+    try {
+      var r=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json','X-Device-Id':getDeviceId()},body:JSON.stringify({action:action,username:u,password:p,turnstile:tsToken})});
+      txt=await r.text();
+    } finally {
+      // Turnstile 凭证只可提交一次。即使后续登录失败或断网，重试也要用新凭证。
+      if (tsToken && current()) {
+        try { window.turnstile.reset(loginTsId); } catch(e){}
+      }
+    }
     if (!current()) return;
     try{ j=JSON.parse(txt); }catch(je){ loginErr('服务器返回异常: '+txt.slice(0,80)); e.style.color='#ff8ba0'; return; }
     if(!j.ok){ loginErr(j.error||'失败'); e.style.color='#ff8ba0'; return; }
-    try { if (loginTsId !== null && window.turnstile) turnstile.reset(loginTsId); } catch(e){}
     if (authToken) doLogout();
     resetBalance();
     authToken=j.token; authUser=j.username;

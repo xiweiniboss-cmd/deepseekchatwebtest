@@ -166,3 +166,28 @@ test('late authentication cannot override the most recent successful login',asyn
   assert.equal(f.s.authToken,'new');
   assert.equal(f.storage.get('ds_user'),'bob');
 });
+
+test('a failed or interrupted login refreshes its one-use challenge before retry',async()=>{
+  const f=fixture();
+  f.s.doLogout();
+  const tokens=['first','second','third'];
+  f.s.ensureLoginTs=async()=>true;
+  f.s.loginTsId=3;
+  f.s.window.turnstile=f.s.turnstile={getResponse:()=>tokens[0],reset(id){assert.equal(id,3);tokens.shift();}};
+  f.$('loginUser').value='Alice';
+  f.$('loginPass').value='123';
+  const sent=[];
+  f.s.fetch=async(path,opts)=>{
+    sent.push(JSON.parse(opts.body).turnstile);
+    if (sent.length===1) return Response.json({ok:false,error:'暂时无法确认账号状态，请稍后重试'},{status:503});
+    if (sent.length===2) throw Error('network');
+    return Response.json({ok:true,username:'Alice',token:'new'});
+  };
+  await f.s.doAuth('login');
+  assert.match(f.$('loginErr').textContent,/暂时无法确认账号状态/);
+  await f.s.doAuth('login');
+  assert.match(f.$('loginErr').textContent,/网络错误/);
+  await f.s.doAuth('login');
+  assert.deepEqual(sent,['first','second','third']);
+  assert.equal(f.s.authToken,'new');
+});
