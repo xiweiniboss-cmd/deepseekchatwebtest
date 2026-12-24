@@ -299,16 +299,31 @@ function sessionGenerationMatches(sessGeneration, accountGeneration) {
   if (sessGeneration === accountGeneration) return true;
   return isLegacyGenerationAlias(sessGeneration) && isLegacyGenerationAlias(accountGeneration);
 }
+// Only repeat a read after a connection loss or D1 restart. Never resubmit
+// the Turnstile token, create a second session, or retry a write here.
+async function readAccountState(query) {
+  const read = () => query.all ? query.all() : query.run();
+  let result;
+  try { result = await read(); }
+  catch (error) {
+    if (!/network connection lost|replica disconnected from primary|D1 DB reset because|D1 DB storage caused object to be reset|transient issue on remote node/i.test(error?.message || ''))
+      throw error;
+    result = await read();
+  }
+  if (result?.success === false || !Array.isArray(result?.results)) throw Error('Unconfirmed D1 read');
+  return result.results;
+}
 async function isGenerationRetired(db, username, generation) {
   const aliases = generationAliases(generation);
   const placeholders = aliases.map(function () { return '?'; }).join(',');
-  const stmt = db.prepare(
-    `SELECT 1 AS ok FROM conv_retired_generation WHERE user_name = ? AND generation IN (${placeholders}) LIMIT 1`
-  );
-  const query=stmt.bind(username,...aliases);
-  const res=await (query.all ? query.all() : query.run());
-  if (res?.success===false || !Array.isArray(res?.results)) throw Error('Unconfirmed retirement status');
-  return res.results.length > 0;
+  // Require a positive answer in both cases. An empty or malformed D1
+  // response must never grant a login or reinstate a retired session.
+  const sql = `SELECT EXISTS (SELECT 1 FROM conv_retired_generation
+    WHERE user_name = ? AND generation IN (${placeholders})) AS retired`;
+  const rows = await readAccountState(db.prepare(sql).bind(username, ...aliases));
+  const retired = rows[0]?.retired;
+  if (rows.length !== 1 || (retired !== 0 && retired !== 1)) throw Error('Unconfirmed retirement status');
+  return retired === 1;
 }
 // 公共身份验证：KV session/账号 + D1 退役状态。无法核对退役时拒绝访问。
 async function resolveAuthIdentity(request, env, requireGeneration = false) {
@@ -534,7 +549,9 @@ async function handleAuth(request, env) {
   const token = randToken();
   if (env.DB) {
     try {
-      await ensureConvDb(env.DB);
+      // Existing accounts only need the authoritative retirement lookup.
+      // Never run conversation, ledger or card migrations to sign in. New
+      // registrations already initialize the schema before reserving a name.
       if (await isGenerationRetired(env.DB, username.toLowerCase(), sessionGeneration)) {
         return json({ ok: false, error: '用户不存在，请先注册' }, 400);
       }
@@ -715,7 +732,7 @@ async function ensureConvDb(db) {
         return;
       } catch (e) {
         last = e;
-        if (!/transaction/i.test(String(e && e.message || e))) throw e;
+        if (!/transaction|duplicate column name: (?:next_list_at|last_save_hash)/i.test(String(e && e.message || e))) throw e;
       }
     }
     throw last;
@@ -724,31 +741,31 @@ async function ensureConvDb(db) {
   return pending;
 }
 
-async function ensureConvDbNow(db) {
-  if (convDbReady.has(db)) return;
-  const schemaStatements = [
-    db.prepare(`CREATE TABLE IF NOT EXISTS chat_weekly_receipt (
+// Keep the schema declarations and the cold-start check in one place.
+function conversationSchema() {
+  return [
+    `CREATE TABLE IF NOT EXISTS chat_weekly_receipt (
       user_name TEXT NOT NULL, generation TEXT NOT NULL, started INTEGER NOT NULL,
       receipt TEXT NOT NULL, micros INTEGER NOT NULL, status TEXT NOT NULL,
       PRIMARY KEY (user_name, generation, started, receipt)
-    )`),
-    db.prepare(RESET_CARD_SCHEMA),
-    ...WEEKLY_JOBS.map(sql=>db.prepare(sql)),
-    db.prepare(REGISTRATION_HOLD),
-    db.prepare(`CREATE TABLE IF NOT EXISTS retirement_cleanup (
+    )`,
+    RESET_CARD_SCHEMA,
+    ...WEEKLY_JOBS,
+    REGISTRATION_HOLD,
+    `CREATE TABLE IF NOT EXISTS retirement_cleanup (
       user_name TEXT NOT NULL, generation TEXT NOT NULL, receipts TEXT NOT NULL,
       page_keys TEXT NOT NULL DEFAULT '[]', done INTEGER NOT NULL DEFAULT 0, unlink INTEGER NOT NULL DEFAULT 0,
       holder TEXT, expires INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY(user_name,generation)
-    )`),
-    db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS retirement_pending ON retirement_cleanup(user_name) WHERE done=0'),
-    db.prepare(`CREATE TRIGGER IF NOT EXISTS retirement_hold_guard BEFORE INSERT ON retirement_cleanup
+    )`,
+    'CREATE UNIQUE INDEX IF NOT EXISTS retirement_pending ON retirement_cleanup(user_name) WHERE done=0',
+    `CREATE TRIGGER IF NOT EXISTS retirement_hold_guard BEFORE INSERT ON retirement_cleanup
       WHEN EXISTS(SELECT 1 FROM registration_hold WHERE user_key='user_'||NEW.user_name
         AND generation<>NEW.generation AND NOT (generation='g0' AND NEW.generation='legacy'))
-      BEGIN SELECT RAISE(ABORT,'different registration generation'); END`),
-    ...DELETED_LEDGER.map(sql=>db.prepare(sql)),
-    db.prepare(`CREATE INDEX IF NOT EXISTS weekly_receipt_age ON chat_weekly_receipt(started)`),
-    db.prepare(`CREATE TABLE IF NOT EXISTS conv_index (
+      BEGIN SELECT RAISE(ABORT,'different registration generation'); END`,
+    ...DELETED_LEDGER,
+    `CREATE INDEX IF NOT EXISTS weekly_receipt_age ON chat_weekly_receipt(started)`,
+    `CREATE TABLE IF NOT EXISTS conv_index (
       user_name TEXT NOT NULL,
       generation TEXT NOT NULL,
       conv_id TEXT NOT NULL,
@@ -764,8 +781,8 @@ async function ensureConvDbNow(db) {
       last_save_id TEXT,
       last_save_hash TEXT,
       PRIMARY KEY (user_name, generation, conv_id)
-    )`),
-    db.prepare(`CREATE TABLE IF NOT EXISTS conv_migration (
+    )`,
+    `CREATE TABLE IF NOT EXISTS conv_migration (
       user_name TEXT NOT NULL,
       generation TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending',
@@ -773,39 +790,58 @@ async function ensureConvDbNow(db) {
       updated_at INTEGER NOT NULL,
       next_list_at INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (user_name, generation)
-    )`),
-    db.prepare(`CREATE TABLE IF NOT EXISTS conv_kv_budget (
+    )`,
+    `CREATE TABLE IF NOT EXISTS conv_kv_budget (
       day TEXT NOT NULL,
       scope TEXT NOT NULL,
       used INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (day, scope)
-    )`),
+    )`,
 
-    db.prepare(`CREATE TABLE IF NOT EXISTS conv_legacy_claim (
+    `CREATE TABLE IF NOT EXISTS conv_legacy_claim (
       user_name TEXT PRIMARY KEY,
       generation TEXT NOT NULL
-    )`),
-    db.prepare(`CREATE TABLE IF NOT EXISTS conv_body_gc (
+    )`,
+    `CREATE TABLE IF NOT EXISTS conv_body_gc (
       body_key TEXT PRIMARY KEY,
       created_at INTEGER NOT NULL,
       reason TEXT NOT NULL
-    )`),
-    db.prepare(`CREATE TABLE IF NOT EXISTS conv_retired_generation (
+    )`,
+    `CREATE TABLE IF NOT EXISTS conv_retired_generation (
       user_name TEXT NOT NULL,
       generation TEXT NOT NULL,
       retired_at INTEGER NOT NULL,
       PRIMARY KEY (user_name, generation)
-    )`),
+    )`,
+    `CREATE INDEX IF NOT EXISTS conv_index_list ON conv_index (user_name, generation, deleted, quarantined, overflow, updated_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS conv_index_body ON conv_index (body_key)`,
+    `CREATE INDEX IF NOT EXISTS conv_body_gc_age ON conv_body_gc (created_at)`,
   ];
-  for (const statement of schemaStatements) await statement.run();
-  try { await db.prepare(`ALTER TABLE conv_migration ADD COLUMN next_list_at INTEGER NOT NULL DEFAULT 0`).run(); } catch (e) {}
-  try { await db.prepare(`ALTER TABLE conv_index ADD COLUMN last_save_hash TEXT`).run(); } catch (e) {}
-  const indexStatements = [
-    db.prepare(`CREATE INDEX IF NOT EXISTS conv_index_list ON conv_index (user_name, generation, deleted, quarantined, overflow, updated_at DESC)`),
-    db.prepare(`CREATE INDEX IF NOT EXISTS conv_index_body ON conv_index (body_key)`),
-    db.prepare(`CREATE INDEX IF NOT EXISTS conv_body_gc_age ON conv_body_gc (created_at)`),
-  ];
-  for (const statement of indexStatements) await statement.run();
+}
+
+async function ensureConvDbNow(db) {
+  if (convDbReady.has(db)) return;
+  // A fresh isolate usually sees a fully initialized database. Inspect it in
+  // one read, without issuing dozens of DDL requests (or duplicate ALTERs).
+  const check = db.prepare(`SELECT type, name FROM sqlite_master
+    WHERE type IN ('table','index','trigger') AND name NOT LIKE 'sqlite_%'
+    UNION ALL SELECT 'column', 'conv_migration.next_list_at' FROM pragma_table_info('conv_migration') WHERE name='next_list_at'
+    UNION ALL SELECT 'column', 'conv_index.last_save_hash' FROM pragma_table_info('conv_index') WHERE name='last_save_hash'`);
+  const rows = await readAccountState(check);
+  const existing = new Map(rows.map(row => [row.name, row.type]));
+  const missing = conversationSchema().filter(sql => {
+    const [,type,name] = /^CREATE (?:UNIQUE )?(TABLE|INDEX|TRIGGER) IF NOT EXISTS (\w+)/.exec(sql);
+    return existing.get(name) !== type.toLowerCase();
+  });
+  if (existing.has('conv_migration') && !existing.has('conv_migration.next_list_at'))
+    missing.push('ALTER TABLE conv_migration ADD COLUMN next_list_at INTEGER NOT NULL DEFAULT 0');
+  if (existing.has('conv_index') && !existing.has('conv_index.last_save_hash'))
+    missing.push('ALTER TABLE conv_index ADD COLUMN last_save_hash TEXT');
+  if (missing.length) {
+    const applied = await db.batch(missing.map(sql => db.prepare(sql)));
+    if (applied.length !== missing.length || applied.some(r => r?.success === false))
+      throw Error('Database initialization failed');
+  }
   convDbReady.add(db);
 }
 
