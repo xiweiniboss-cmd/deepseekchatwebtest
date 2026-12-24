@@ -82,7 +82,8 @@ try {
   const button=page.locator('#useResetCard'), modal=page.locator('#userModal');
   const holdFraction=()=>button.evaluate(el=>Number(el.style.getPropertyValue('--hold')));
   await open();
-  assert.match(await page.innerText('#resetCardCount'),/剩余 0 张/);
+  assert.equal((await page.innerText('#resetCardPanel')).trim(),'暂无重置卡');
+  assert.ok(await button.isHidden());
   assert.ok(await button.isDisabled());
   await shot(modal,'no-cards');
   await page.click('#userModal .btn-close');
@@ -108,6 +109,8 @@ try {
   await open();
   const reset = await page.getAttribute('#balanceNext','datetime');
   assert.match(await page.innerText('#resetCardCount'),/剩余 2 张/);
+  assert.ok(await button.isVisible());
+  assert.ok(await page.isVisible('#resetCardHelp'));
   assert.ok(await button.isEnabled());
   for (const [width,height] of [[320,568],[375,812],[390,844]]){
     await page.setViewportSize({width,height});
@@ -184,8 +187,11 @@ try {
   assert.ok(await page.isDisabled('#sendBtn'));
   await button.focus();
   await page.keyboard.down('Enter');
-  await page.waitForFunction(()=>document.querySelector('#resetCardCount').textContent.includes('0 张'));
+  await page.waitForSelector('#resetCardPanel[data-empty]');
   await page.keyboard.up('Enter');
+  assert.equal((await page.innerText('#resetCardPanel')).trim(),'暂无重置卡');
+  assert.ok(await button.isHidden());
+  assert.match(await page.innerText('#balanceStatus'),/额度已恢复/);
   assert.equal(await page.innerText('#balancePercent'),'100%');
   assert.ok(await page.isEnabled('#sendBtn'));
   assert.ok(await button.isDisabled());
