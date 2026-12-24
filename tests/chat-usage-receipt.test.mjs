@@ -403,6 +403,16 @@ test('圣诞周额度按北京时间生效，跨周刷新，元旦零点降额�
   add.run(now,'before',1000000);
   now++;
   assert.equal((await balance()).balanceMicros,9000000);
+  now=Date.parse('2026-12-24T11:27:08+08:00')-1;
+  add.run(now,'old',9000000);
+  assert.equal((await balance()).balanceMicros,0);
+  now++;
+  add.run(now-1,'late',100);
+  const gift=await balance();
+  assert.equal(gift.balanceMicros,10000000);
+  assert.equal(gift.resetsAt,Date.parse('2026-12-28T00:00:00+08:00'));
+  add.run(now,'after-reset',333000);
+  assert.equal((await balance()).balanceMicros,9667000);
   now=Date.parse('2026-12-28T00:00:00+08:00');
   assert.equal((await balance()).balanceMicros,10000000);
   now=end-1;

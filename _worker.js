@@ -1182,6 +1182,11 @@ async function finishCharge(db, who, receipt, charge, searched) {
 const WEEKLY_CREDIT = 1000000;
 const CHRISTMAS_START = Date.parse('2026-12-24T00:00:00+08:00');
 const CHRISTMAS_END = Date.parse('2027-01-01T00:00:00+08:00');
+// Ignore pre-gift charges, including late settlements, without moving Monday's reset.
+const CHRISTMAS_RESET = Date.parse('2026-12-24T11:27:08+08:00');
+function creditStart(monday, now) {
+  return now >= CHRISTMAS_RESET ? Math.max(monday, CHRISTMAS_RESET) : monday;
+}
 function weeklyLimit(now) {
   return now >= CHRISTMAS_START && now < CHRISTMAS_END ? 10 * WEEKLY_CREDIT : WEEKLY_CREDIT;
 }
@@ -1212,7 +1217,7 @@ async function weeklyBalance(db, who, now) {
   const start = balanceWeek(now);
   const resetsAt = start + WEEK_MS;
   const { results } = await db.prepare(WEEKLY_TOTALS_SQL)
-    .bind(who.username, who.generation, start, resetsAt).run();
+    .bind(who.username, who.generation, creditStart(start, now), resetsAt).run();
   const { spent, estimates } = results[0];
   if (!Number.isSafeInteger(spent) || spent < 0) throw Error('Invalid receipt total');
   const limitMicros = weeklyLimit(now);
@@ -1235,7 +1240,7 @@ async function reserveWeeklyCredit(db, who, started, receipt, micros, model) {
       SELECT ?1,?2,?5,?6,?7,'pending',0,?8 FROM (${WEEKLY_TOTALS_SQL})
       JOIN account_generation a ON ${CHARGEABLE_GENERATION}
       WHERE spent >= 0 AND spent < ?9`)
-      .bind(who.username, who.generation, start, start + WEEK_MS, started, receipt, micros, model, weeklyLimit(started)).run();
+      .bind(who.username, who.generation, creditStart(start, started), start + WEEK_MS, started, receipt, micros, model, weeklyLimit(started)).run();
     if (result.meta.changes > 0) return null;
     const active = await db.prepare(`SELECT 1 FROM account_generation a WHERE ${CHARGEABLE_GENERATION}`)
       .bind(who.username, who.generation).run();
