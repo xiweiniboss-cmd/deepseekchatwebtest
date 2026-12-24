@@ -144,6 +144,42 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
     animation:credit-sweep 3.4s ease-in-out infinite;
   }
 }
+#christmasCredit{
+  display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px; margin:0 0 10px;
+  font-size:12px; color:#dfd0ff;
+}
+#christmasCredit[hidden]{ display:none; }
+#christmasCredit strong{
+  background:#49247d; color:#fff; border:1px solid #b992ff; padding:2px 7px;
+  border-radius:5px; letter-spacing:.04em;
+}
+#userModal #balancePanel[data-christmas]:not([data-level="empty"]){
+  --charge:#d9bcff; --charge-light:#fff; --charge-dark:#8850db;
+}
+#userModal #balancePanel[data-christmas] .credit-cells::after{ opacity:.18; }
+#balancePanel[data-christmas] #balanceFill{
+  background:linear-gradient(105deg,#6d28d9,#ad69ff 30%,#e1c5ff 46%,#a45aff 58%,#6d28d9) 0 0 / 142px 100%;
+  box-shadow:inset 0 2px #ffffff60,inset 0 -3px #390b754d;
+}
+#userModal #balancePanel[data-christmas] #balanceFill::before{ content:none; }
+#balancePanel[data-christmas] #balanceFill::after{
+  content:""; position:absolute; inset:0 -180px 0 0;
+  background:
+    radial-gradient(circle at 8px 6px,white 1px,transparent 1.6px) 0 0 / 45px 100%,
+    radial-gradient(circle at 24px 15px,#f5edff 1.4px,transparent 2px) 0 0 / 60px 100%,
+    radial-gradient(circle at 14px 12px,#6021bb 1.4px,transparent 2px) 0 0 / 36px 100%,
+    radial-gradient(circle at 38px 5px,#dfbaff 1.6px,transparent 2.3px) 0 0 / 90px 100%;
+}
+@media (prefers-reduced-motion:no-preference){
+  #balancePanel[data-christmas] #balanceFill{ animation:christmas-flow 3.8s linear infinite; }
+  #balancePanel[data-christmas] #balanceFill::after{ animation:christmas-drift 6s linear infinite; }
+}
+@keyframes christmas-flow{ to{ background-position:142px 0; } }
+@keyframes christmas-drift{
+  0%{ transform:translate(-180px,0); }
+  50%{ transform:translate(-90px,-3px); }
+  100%{ transform:translate(0,0); }
+}
 @keyframes credit-hover{ 50%{ transform:translateY(-3px); } }
 @keyframes credit-sweep{ 0%,18%{ transform:translateX(-100%); } 68%,100%{ transform:translateX(100%); } }
 @media (forced-colors:active){
@@ -616,6 +652,7 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
           </div>
           <span id="balancePercent" aria-hidden="true"></span>
         </div>
+        <div id="christmasCredit" hidden><strong>圣诞节10x</strong> <time datetime="2027-01-01T00:00:00+08:00">截止至2027.1.1</time></div>
         <div class="usage"><span>已用 <b id="balanceSpent"></b></span><span>每周额度 <b id="balanceLimit"></b></span></div>
         <div class="reset">每周一 00:00（北京时间）重置，不累加<br>下次重置 <time id="balanceNext"></time></div>
       </div>
@@ -2153,7 +2190,7 @@ function recheckBoundary(stamp){
   clearTimeout(balanceTimer);
   if ($('userModal').open) {
     clearBalanceMeter();
-    $('balanceStatus').textContent = '正在核对新一周余额…';
+    $('balanceStatus').textContent = '正在核对最新余额…';
   }
   if (document.hidden) balanceNeedsCheck = true;
   if (!document.hidden) {
@@ -2171,12 +2208,15 @@ function updateChatPause(data, sample, verification, retry){
   if (!Number.isSafeInteger(data.serverTime) || !Number.isSafeInteger(data.resetsAt)
       || data.resetsAt <= data.serverTime || !Number.isSafeInteger(data.balanceMicros)) return '';
   if (document.hidden) { balanceNeedsCheck = true; return ''; }
+  // The offer expires midweek. Revalidate then without moving the Monday reset.
+  var boundary = data.christmasEndsAt > data.serverTime
+    ? Math.min(data.resetsAt, data.christmasEndsAt) : data.resetsAt;
   var now = performance.now(), previous = balanceStamp;
-  if (previous && (data.resetsAt < previous.reset || (data.resetsAt === previous.reset &&
+  if (previous && (boundary < previous.reset || (boundary === previous.reset &&
       (data.serverTime < previous.time || (data.serverTime === previous.time && sample.seq < previous.seq))))) return '';
-  var span = data.resetsAt - data.serverTime;
+  var span = boundary - data.serverTime;
   var earliest = sample.start + span, latest = now + span;
-  if (previous && previous.reset === data.resetsAt && previous.epoch === balanceEpoch) {
+  if (previous && previous.reset === boundary && previous.epoch === balanceEpoch) {
     // After the upper bound even the latest possible reset is past.
     if (now >= previous.latest) {
       recheckBoundary(previous);
@@ -2193,16 +2233,16 @@ function updateChatPause(data, sample, verification, retry){
     Math.abs(Date.now() - sample.wall - (now - sample.start)) > 1000;
   if (uncertain || earliest <= now || latest <= now) {
     // A second ambiguous sample must not start a polling loop.
-    if (verification || (previous && previous.reset === data.resetsAt && previous.checked)) {
+    if (verification || (previous && previous.reset === boundary && previous.checked)) {
       releaseChatPause();
       if ($('userModal').open) $('balanceStatus').textContent = '暂时无法确认重置时间，请稍后重新打开。';
       return '';
     }
-    balanceStamp = {reset:data.resetsAt,time:data.serverTime,seq:sample.seq,epoch:sample.epoch,earliest,latest};
+    balanceStamp = {reset:boundary,time:data.serverTime,seq:sample.seq,epoch:sample.epoch,earliest,latest};
     recheckBoundary(balanceStamp);
     return '';
   }
-  var stamp = balanceStamp = {reset:data.resetsAt,time:data.serverTime,seq:sample.seq,
+  var stamp = balanceStamp = {reset:boundary,time:data.serverTime,seq:sample.seq,
     epoch:balanceEpoch,earliest,latest,wall:Date.now(),received:now};
   clearTimeout(balanceBoundary);
   clearTimeout(balanceTimer);
@@ -2247,7 +2287,13 @@ function drawBalanceMeter(remaining, limit){
   $('balanceFill').style.setProperty('--remaining', (ratio * 100) + '%');
   $('balancePercent').textContent = percent;
 }
+function setChristmasCredit(active){
+  $('christmasCredit').hidden = !active;
+  if (active) $('balancePanel').dataset.christmas = '';
+  else delete $('balancePanel').dataset.christmas;
+}
 function clearBalanceMeter(){
+  setChristmasCredit(false);
   $('balanceDetails').hidden = true;
   $('balanceAmount').textContent = '—';
   $('balanceSpent').textContent = '';
@@ -2260,6 +2306,7 @@ function clearBalanceMeter(){
   $('balanceNext').textContent = $('balanceNext').dateTime = '';
 }
 function displayBalance(data, status){
+    setChristmasCredit(data.christmasEndsAt > data.serverTime);
     var next = new Date(data.resetsAt);
     $('balanceNext').dateTime = next.toISOString();
     $('balanceNext').textContent = next.toLocaleDateString('zh-CN', {timeZone:'Asia/Shanghai',month:'long',day:'numeric'}) + ' 00:00';

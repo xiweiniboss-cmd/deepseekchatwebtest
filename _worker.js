@@ -2110,6 +2110,11 @@ async function recoverWeekly(env,pricing) {
 // Each request belongs to its start week, even if the final usage arrives on Monday.
 // Amounts are integer millionths of a yuan, exactly as in the chat receipts.
 const WEEKLY_CREDIT = 1000000;
+const CHRISTMAS_START = Date.parse('2026-12-24T00:00:00+08:00');
+const CHRISTMAS_END = Date.parse('2027-01-01T00:00:00+08:00');
+function weeklyLimit(now) {
+  return now >= CHRISTMAS_START && now < CHRISTMAS_END ? 10 * WEEKLY_CREDIT : WEEKLY_CREDIT;
+}
 const WEEK_MS = 7 * 86400000;
 function balanceWeek(now) {
   const monday = Date.UTC(1970, 0, 5, -8); // 00:00 Asia/Shanghai
@@ -2128,8 +2133,10 @@ async function weeklyBalance(db, who, now) {
     .bind(who.username, who.generation, start, resetsAt).run();
   const { spent, estimates } = results[0];
   if (!Number.isSafeInteger(spent) || spent < 0) throw Error('Invalid receipt total');
-  return { ok:true, serverTime:now, resetsAt, limitMicros:WEEKLY_CREDIT,
-    spentMicros:spent, balanceMicros:Math.max(0, WEEKLY_CREDIT - spent), estimated:estimates > 0 };
+  const limitMicros = weeklyLimit(now);
+  return { ok:true, serverTime:now, resetsAt, limitMicros,
+    ...(limitMicros > WEEKLY_CREDIT ? { christmasEndsAt:CHRISTMAS_END } : {}),
+    spentMicros:spent, balanceMicros:Math.max(0, limitMicros - spent), estimated:estimates > 0 };
 }
 
 // A single D1 statement checks the current week and reserves the estimated cost.
@@ -2142,7 +2149,7 @@ async function reserveWeeklyCredit(db, who, started, receipt, micros) {
       WHERE spent >= 0 AND spent < ?8
         AND NOT EXISTS (SELECT 1 FROM conv_retired_generation WHERE user_name=?1
           AND generation IN (?2,CASE ?2 WHEN 'legacy' THEN 'g0' WHEN 'g0' THEN 'legacy' ELSE ?2 END))`)
-      .bind(who.username, who.generation, start, start + WEEK_MS, started, receipt, micros, WEEKLY_CREDIT).run();
+      .bind(who.username, who.generation, start, start + WEEK_MS, started, receipt, micros, weeklyLimit(started)).run();
     if (result.meta.changes > 0) return null;
     if (await isGenerationRetired(db,who.username,who.generation)) return json({ok:false,error:'请重新登录'},401);
     // An in-flight estimate can be released before Monday. Only lock the UI on settled costs.

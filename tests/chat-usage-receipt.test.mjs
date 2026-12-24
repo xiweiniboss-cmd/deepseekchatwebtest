@@ -441,3 +441,44 @@ test('late real cost after estimate on retired account adjusts deleted total onl
   assert.equal(JSON.parse(data.get('cost_deleted')).c6,55);
   assert.equal(data.has('tokens_demo'),false);
 });
+
+test('圣诞周额度按北京时间生效，跨周刷新，元旦零点降额保留当周消费',async t=>{
+  const {request,sql,pending}=session();
+  let now=Date.parse('2026-12-24T00:00:00+08:00')-1;
+  const end=Date.parse('2027-01-01T00:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const balance=async()=> (await request('/api/user/balance','GET')).json();
+  assert.equal((await balance()).limitMicros,1000000);
+  const add=sql.prepare("INSERT INTO chat_weekly_receipt (user_name,generation,started,receipt,micros,status) VALUES ('demo','test-generation',?,?,?,'actual')");
+  add.run(now,'before',1000000);
+  now++;
+  assert.equal((await balance()).balanceMicros,9000000);
+  now=Date.parse('2026-12-28T00:00:00+08:00');
+  assert.equal((await balance()).balanceMicros,10000000);
+  now=end-1;
+  add.run(now,'during',1500000);
+  assert.equal((await balance()).christmasEndsAt,end);
+  const chat=()=>request('/api/chat','POST',{messages:[{role:'user',content:'hello'}]});
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>{
+    calls++;
+    return new Response('data: {"usage":{"prompt_tokens":12,"completion_tokens":1,"total_tokens":13}}\n\ndata: [DONE]\n\n');
+  });
+  const ok=await chat();
+  assert.equal(ok.status,200);
+  await ok.text();await Promise.all(pending);
+  add.run(now,'full',8500000);
+  assert.equal((await chat()).status,429);
+  sql.exec("DELETE FROM chat_weekly_receipt WHERE receipt='full'");
+  const spent=(await balance()).spentMicros;
+  now=end;
+  const expired=await balance();
+  assert.equal(expired.limitMicros,1000000);
+  assert.equal(expired.spentMicros,spent);
+  assert.equal(expired.balanceMicros,0);
+  assert.equal(expired.christmasEndsAt,undefined);
+  assert.equal((await chat()).status,429);
+  assert.equal(calls,1);
+  now=Date.parse('2027-01-04T00:00:00+08:00');
+  assert.equal((await balance()).balanceMicros,1000000);
+});
