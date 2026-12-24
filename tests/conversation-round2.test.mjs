@@ -1,8 +1,10 @@
+import {reserveConversationScan} from '../_worker.js';
+import {frozenAccount} from './frozen-account-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { makeD1 } from './d1-shim.mjs';
+import { fixtureAccount, makeD1 } from './d1-shim.mjs';
 
 const workerText = await fs.readFile(new URL('../_worker.js', import.meta.url), 'utf8');
 const workerUrl = 'data:text/javascript;base64,' + Buffer.from(workerText).toString('base64');
@@ -40,8 +42,9 @@ function makeKV() {
 }
 
 function client(kv, db, user, token = 'tok', gen) {
-  kv.vals.set('sess_' + token, user);
+  kv.vals.set('sess4_' + token, JSON.stringify({u:user,g:gen || 'gen-'+user,sg:''}));
   if (!kv.vals.has('user_' + user)) kv.vals.set('user_' + user, JSON.stringify({ g: gen || ('gen-' + user) }));
+  fixtureAccount(db,kv,user);
   const env = { FEEDBACK_KV: kv, DB: db, FEEDBACK_ADMIN_KEY: 'fixture' };
   const call = (method, path, body, headers = {}) => worker.fetch(new Request(origin + path, {
     method,
@@ -87,13 +90,15 @@ test('4 new account cannot read old legacy body by old conversation id', async (
   const kv = makeKV(), db = makeD1();
   kv.vals.set('conv_alice_convold001', JSON.stringify([{ role: 'user', content: 'old-account', t: 1 }]));
   kv.vals.set('user_alice', JSON.stringify({ g: 'gen-new', sg: 'epoch-new' }));
-  kv.vals.set('sess_new', JSON.stringify({ u: 'alice', g: 'gen-new', sg: 'epoch-new' }));
+  kv.vals.set('sess4_new', JSON.stringify({ u: 'alice', g: 'gen-new', sg: 'epoch-new' }));
   const a = client(kv, db, 'alice', 'new', 'gen-new');
-  kv.vals.set('sess_new', JSON.stringify({ u: 'alice', g: 'gen-new', sg: 'epoch-new' }));
+  kv.vals.set('sess4_new', JSON.stringify({ u: 'alice', g: 'gen-new', sg: 'epoch-new' }));
   await a.list();
   db.sql.prepare(`DELETE FROM conv_index`).run();
   db.sql.prepare(`INSERT INTO conv_legacy_claim (user_name, generation) VALUES ('alice', '__retired__') ON CONFLICT(user_name) DO UPDATE SET generation = '__retired__'`).run();
   db.sql.prepare(`UPDATE conv_migration SET status = 'pending'`).run();
+  db.sql.prepare("UPDATE account_generation SET legacy_key=0 WHERE user_name='alice' AND generation='gen-new'").run();
+  kv.vals.set('credential:alice:gen-new',kv.vals.get('user_alice'));
   const res = await a.get('convold001');
   assert.equal(res.status, 404);
   const json = await res.json();
@@ -103,8 +108,9 @@ test('4 new account cannot read old legacy body by old conversation id', async (
 test('5 old session is rejected after same-name re-registration', async () => {
   const kv = makeKV(), db = makeD1();
   kv.vals.set('user_alice', JSON.stringify({ g: 'gen-new', sg: 'epoch-new' }));
-  kv.vals.set('sess_old', 'alice');
-  kv.vals.set('sess_oldjson', JSON.stringify({ u: 'alice', g: 'gen-old', sg: 'epoch-old' }));
+  fixtureAccount(db,kv,'alice');
+  kv.vals.set('sess4_old', 'alice');
+  kv.vals.set('sess4_oldjson', JSON.stringify({ u: 'alice', g: 'gen-old', sg: 'epoch-old' }));
   const env = { FEEDBACK_KV: kv, DB: db };
   for (const token of ['old', 'oldjson']) {
     const res = await worker.fetch(new Request(origin + '/api/convs', { headers: { authorization: 'Bearer ' + token } }), env);
@@ -134,21 +140,20 @@ test('7 account retirement blocks a save that has not committed', async () => {
 });
 
 test('8 legacy body missing during migration is quarantined and restored later', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  kv.vals.set('convs_alice', JSON.stringify([{ id: 'convold001', title: 'old', t: 1 }]));
-  await a.list();
-  const row = db.sql.prepare(`SELECT deleted, quarantined FROM conv_index WHERE conv_id = 'convold001'`).get();
-  assert.equal(row.deleted, 0);
-  assert.equal(row.quarantined, 1);
-  kv.vals.set('conv_alice_convold001', JSON.stringify([{ role: 'user', content: 'back', t: 1 }]));
-  db.sql.prepare(`UPDATE conv_migration SET status = 'partial', next_list_at = 0`).run();
-  await a.list();
-  const again = db.sql.prepare(`SELECT deleted, quarantined FROM conv_index WHERE conv_id = 'convold001'`).get();
-  assert.equal(again.deleted, 0);
-  assert.equal(again.quarantined, 0);
-  const got = await a.get('convold001');
-  assert.equal(got.status, 200);
-  assert.equal((await got.json()).messages[0].content, 'back');
+  const f=frozenAccount([{id:'convold001',content:'back'}]);
+  const key='conv_alice_convold001', original=f.values[key];
+  delete f.values[key];
+  assert.throws(f.run,/Snapshot/);
+  assert.equal((await f.call('/api/conv?id=convold001')).status,503);
+  assert.equal(f.db.sql.prepare('SELECT count(*) n FROM conv_index WHERE deleted=1').get().n,0);
+  f.values[key]=original;
+  f.run();
+  const row=f.db.sql.prepare("SELECT deleted,quarantined FROM conv_index WHERE conv_id='convold001'").get();
+  assert.equal(row.deleted,0);
+  assert.equal(row.quarantined,0);
+  const got=await f.call('/api/conv?id=convold001');
+  assert.equal(got.status,200);
+  assert.equal((await got.json()).messages[0].content,'back');
 });
 
 test('10 new conversation rejects nonzero baseVersion', async () => {
@@ -270,7 +275,8 @@ test('17 retention does not rewrite unchanged overflow flags at 50, 100 and 500 
 test('18 concurrent saves from many isolates keep distinct conversations', async () => {
   const kv = makeKV(), db = makeD1();
   kv.vals.set('user_alice', JSON.stringify({ g: 'gen-alice' }));
-  kv.vals.set('sess_tok', 'alice');
+  fixtureAccount(db,kv,'alice');
+  kv.vals.set('sess4_tok', JSON.stringify({u:'alice',g:'gen-alice',sg:''}));
   const sizes = [1, 2, 10, 42, 100];
   for (const n of sizes) {
     const workers = [];
@@ -302,13 +308,15 @@ test('19 exhausted daily migration scan budget skips KV list and resets next day
   db.sql.prepare(`INSERT INTO conv_kv_budget (day, scope, used) VALUES (?, 'conv', 600)
     ON CONFLICT(day, scope) DO UPDATE SET used = 600`).run(day);
   db.sql.prepare(`UPDATE conv_migration SET status = 'partial', next_list_at = 0`).run();
+  assert.equal(await reserveConversationScan(db,Date.now()),false);
   const before = kv.calls.list;
   await a.list();
   assert.equal(kv.calls.list, before);
   db.sql.prepare(`UPDATE conv_kv_budget SET day = '1999-01-01' WHERE scope = 'conv'`).run();
   db.sql.prepare(`UPDATE conv_migration SET next_list_at = 0, status = 'partial'`).run();
+  assert.equal(await reserveConversationScan(db,Date.now()),true);
   await a.list();
-  assert.ok(kv.calls.list > before);
+  assert.equal(kv.calls.list,before,'opening a history list never consumes the renewed scan budget');
 });
 
 test('20 user and admin reads agree when body is missing or present', async () => {
@@ -372,7 +380,8 @@ test('replacing a legacy conv body queues that legacy key for GC', async () => {
 test('old session cannot use chat after same-name re-registration', async () => {
   const kv = makeKV(), db = makeD1();
   kv.vals.set('user_alice', JSON.stringify({ g: 'gen-new', sg: 'epoch-new' }));
-  kv.vals.set('sess_old', 'alice');
+  fixtureAccount(db,kv,'alice');
+  kv.vals.set('sess4_old', JSON.stringify({u:'alice',g:'gen-old',sg:'epoch-old'}));
   const res = await worker.fetch(new Request(origin + '/api/chat', {
     method: 'POST',
     headers: { authorization: 'Bearer old', 'content-type': 'application/json' },
@@ -381,29 +390,25 @@ test('old session cannot use chat after same-name re-registration', async () => 
   assert.equal(res.status, 401);
 });
 
-test('list scan does not clear quarantine when delete-marker reads fail', async () => {
-  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
-  kv.vals.set('convs_alice', JSON.stringify([{ id: 'convold001', title: 'old', t: 1 }]));
-  kv.vals.set('conv_alice_convold001', JSON.stringify([{ role: 'user', content: 'deleted-old', t: 1 }]));
-  kv.hooks.beforeGet = async (k) => {
-    const keys = Array.isArray(k) ? k : [k];
-    if (keys.some(x => String(x).startsWith('convdel_'))) throw new Error('marker down');
-  };
-  assert.equal((await a.get('convold001')).status, 503);
-  db.sql.prepare(`UPDATE conv_migration SET next_list_at = 0`).run();
-  const listed = await (await a.list()).json();
-  assert.deepEqual(listed.convs, []);
-  const row = db.sql.prepare(`SELECT deleted, quarantined FROM conv_index WHERE conv_id = 'convold001'`).get();
-  assert.equal(row.quarantined, 1);
-  assert.equal(row.deleted, 0);
-  const got = await a.get('convold001');
-  assert.equal(got.status, 503);
-  assert.equal(JSON.stringify(await got.json()).includes('deleted-old'), false);
+test('missing frozen deletion evidence blocks recovery until the marker reconciles', async () => {
+  const f=frozenAccount([{id:'convold001',content:'deleted-old',deleted:true}]);
+  delete f.values.convdel_alice_convold001;
+  assert.throws(f.run,/Snapshot/);
+  assert.equal((await f.call('/api/convs')).status,503);
+  const got=await f.call('/api/conv?id=convold001');
+  assert.equal(got.status,503);
+  assert.equal(JSON.stringify(await got.json()).includes('deleted-old'),false);
+  assert.equal(f.db.sql.prepare('SELECT count(*) n FROM conv_index').get().n,0);
+  f.values.convdel_alice_convold001='1';
+  f.run();
+  f.live.delete('convdel_alice_convold001');
+  assert.deepEqual((await (await f.call('/api/convs')).json()).convs,[]);
+  assert.equal((await f.call('/api/conv?id=convold001')).status,409);
 });
 
 test('deleted account session cannot use chat or chat-load', async () => {
   const kv = makeKV(), db = makeD1();
-  kv.vals.set('sess_old', 'alice');
+  kv.vals.set('sess4_old',JSON.stringify({u:'alice',g:'gen-old',sg:''}));
   const env = { FEEDBACK_KV: kv, DB: db };
   for (const [path, method] of [['/api/chat', 'POST'], ['/api/chat-load', 'POST'], ['/api/convs', 'GET']]) {
     const res = await worker.fetch(new Request(origin + path, {
@@ -426,4 +431,100 @@ test('migration does not reattach a legacy body that GC is purging', async () =>
   await a.list();
   const row = db.sql.prepare(`SELECT conv_id FROM conv_index WHERE body_key = ? AND deleted = 0`).get(key);
   assert.equal(row, undefined);
+});
+
+test('saves advance GC past a failing key and retry it after a minute', async t => {
+  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
+  t.after(() => db.sql.close());
+  await a.list();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const first = 'convb_alice_g0_abcde_a', next = 'convb_alice_g0_abcde_b';
+  const enqueue = db.sql.prepare("INSERT INTO conv_body_gc VALUES(?,?,'orphan')");
+  enqueue.run(first, 1);
+  enqueue.run(next, 2);
+  const attempts = [];
+  let failing = true;
+  kv.delete = async key => {
+    attempts.push(key);
+    if (key === first && failing) throw Error('simulated KV delete failure');
+    kv.vals.delete(key);
+  };
+  const state = key => db.sql.prepare('SELECT reason FROM conv_body_gc WHERE body_key=?').get(key).reason;
+  const save = async id => assert.equal((await a.save({id,baseVersion:0,messages:[{role:'user',content:'test'}]})).status,200);
+  await save('entry1');
+  assert.equal(state(first),'purging');
+  await save('entry2');
+  assert.equal(state(next),'purged');
+  failing = false;
+  now += 59999;
+  await save('entry3');
+  assert.deepEqual(attempts,[first,next]);
+  now += 1;
+  await save('entry4');
+  assert.deepEqual(attempts,[first,next,first]);
+  assert.equal(state(first),'purged');
+});
+
+test('two concurrent saves do not delete the same queued body twice', async t => {
+  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
+  t.after(() => db.sql.close());
+  await a.list();
+  const key = 'convb_alice_g0_abcde_old';
+  db.sql.prepare("INSERT INTO conv_body_gc VALUES(?,0,'orphan')").run(key);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let deletes = 0;
+  kv.delete = async k => {
+    assert.equal(k,key);
+    if (++deletes === 1) {
+      entered.resolve();
+      await release.promise;
+    }
+  };
+  const save = id => a.save({id,baseVersion:0,messages:[{role:'user',content:'fixture'}]});
+  const first = save('entry1');
+  try {
+    await entered.promise;
+    assert.equal((await save('entry2')).status,200);
+  } finally {
+    release.resolve();
+    assert.equal((await first).status,200);
+  }
+  assert.equal(deletes,1);
+  assert.equal(db.sql.prepare('SELECT reason FROM conv_body_gc WHERE body_key=?').get(key).reason,'purged');
+});
+
+test('a late GC failure leaves the recovered claim purged', async t => {
+  const kv = makeKV(), db = makeD1(), a = client(kv, db, 'alice');
+  t.after(() => db.sql.close());
+  await a.list();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const key = 'convb_alice_g0_abcde_old';
+  db.sql.prepare("INSERT INTO conv_body_gc VALUES(?,0,'orphan')").run(key);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let attempts = 0;
+  kv.delete = async () => {
+    if (++attempts === 1) {
+      entered.resolve();
+      await release.promise;
+      throw Error('late KV failure');
+    }
+  };
+  const save = id => a.save({id,baseVersion:0,messages:[{role:'user',content:'fixture'}]});
+  const first = save('entry1');
+  const row = () => db.sql.prepare('SELECT created_at,reason FROM conv_body_gc WHERE body_key=?').get(key);
+  let recovered;
+  try {
+    await entered.promise;
+    now += 60000;
+    assert.equal((await save('entry2')).status,200);
+    recovered = row();
+    assert.equal(recovered.reason,'purged');
+  } finally {
+    release.resolve();
+    assert.equal((await first).status,200);
+  }
+  assert.equal(attempts,2);
+  assert.deepEqual(row(),recovered);
 });
