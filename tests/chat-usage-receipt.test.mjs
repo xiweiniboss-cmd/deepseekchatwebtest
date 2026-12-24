@@ -442,3 +442,31 @@ test('圣诞周额度按北京时间生效，跨周刷新，元旦零点降额�
   now=Date.parse('2027-01-04T00:00:00+08:00');
   assert.equal((await balance()).balanceMicros,1000000);
 });
+
+test('联网按请求开始的北京时间判断今天，区分旧网页和未知发布时间', async t => {
+  const { request, data, pending } = session();
+  data.set('sysprompt', '简洁回答。');
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-23T16:05:30Z'));
+  let outbound;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/tools/search')) return Response.json({ results:[
+      { title:'日历', url:'https://example.org/calendar', date:'2026-11-05T16:00:00Z', summary:'今天是11月6日。' },
+      { title:'旧闻', url:'https://example.org/news', date:null },
+    ] });
+    outbound = JSON.parse(options.body);
+    return new Response('data: [DONE]\n\n');
+  });
+  const response = await request('/api/chat', 'POST', {
+    websearch:true, effort:'off', messages:[{ role:'user', content:'今天几月几号？' }],
+  });
+  assert.equal(response.status, 200);
+  await response.text();
+  await Promise.all(pending);
+  const [system, question] = outbound.messages;
+  assert.equal(system.role, 'system');
+  assert.match(system.content, /简洁回答。/);
+  assert.match(system.content, /北京时间.*2026-12-24 00:05:30/);
+  assert.match(question.content, /发布时间：2026-11-06 00:00:00（北京时间）/);
+  assert.match(question.content, /发布时间：未知/);
+  assert.doesNotMatch(question.content, /最新搜索结果/);
+});
