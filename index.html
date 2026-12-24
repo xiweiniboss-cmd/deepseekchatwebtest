@@ -64,10 +64,19 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 .hint{ text-align:center; color:var(--muted); font-size:12px; padding:20px; line-height:2; }
 .err{ align-self:center; background:rgba(229,72,77,.12); border:1px solid rgba(229,72,77,.4); color:#ff8ba0; font-size:13px; border-radius:12px; padding:10px 16px; max-width:88%; }
 #fbToast{ display:none; position:fixed; left:50%; bottom:100px; transform:translateX(-50%); background:rgba(0,0,0,.85); color:#fff; font-size:13px; padding:10px 18px; border-radius:20px; z-index:99; }
-#noticeWrap{ display:none; position:fixed; inset:0; z-index:120; align-items:center; justify-content:center; padding:24px; }
+#noticeWrap{ display:none; position:fixed; inset:0; z-index:2147483100; align-items:center; justify-content:center; padding:24px; }
 #noticeWrap.show{ display:flex; }
 #noticeWrap .backdrop{ position:absolute; inset:0; background:rgba(0,0,0,.7); }
 #noticeWrap .card{ position:relative; background:var(--card); border:1px solid #2c2c36; border-radius:18px; padding:24px 22px; width:100%; max-width:340px; }
+#noticeWrap .card{ max-height:calc(100dvh - 48px); overflow:auto; }
+#christmasNotice{
+  margin:0 0 14px; padding:12px 14px; font-size:14px; line-height:1.65;
+  border:1px solid #9964df; border-radius:8px; color:#f3eaff;
+  background:radial-gradient(ellipse at top right,#63318c88,transparent 72%),#241742;
+}
+#christmasNotice strong{ font-size:16px; color:#efd5ff; }
+#christmasNotice p{ margin:7px 0 0; }
+#christmasNotice b{ color:#fff; white-space:nowrap; }
 #noticeWrap .card h3{ margin:0 0 12px; font-size:17px; text-align:center; }
 #noticeWrap .card ol{ margin:0; padding-left:20px; font-size:14px; line-height:1.9; color:var(--text); }
 #noticeWrap .card ol li{ margin-bottom:4px; }
@@ -593,6 +602,12 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
   <div class="backdrop"></div>
   <div class="card">
     <h3>📢 公告</h3>
+    <section id="christmasNotice" hidden>
+      <strong>🎄 圣诞福利 · 每周额度 10 倍</strong>
+      <p>全站用户每周额度从 ¥1.00 提升至 <b>¥10.00</b>。12 月 24 日已为大家额外重置一次额度，12 月 28 日周一零点再补满至 ¥10.00。</p>
+      <p>点击用户名，看看换上紫色流光和紫白粒子的余额进度条吧！</p>
+      <p>北京时间 2027 年 1 月 1 日 00:00 起，每周额度恢复为 ¥1.00，当周已用金额仍计入额度。</p>
+    </section>
     <ol>
       <li>已更新可露希尔主题</li>
       <li>优化了许多运行逻辑，运行更加流畅</li>
@@ -2737,10 +2752,8 @@ async function refreshConvList(){
   try{
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
-    if(token !== authToken || seq !== listRequest) return;
-    if (r.status === 401) { showLogin(); return; }
-    if(j.migration === 'pending') $('histList').textContent = j.error;
-    else if(j.ok) useConversationList(j.convs || []);
+    if (token === authToken && seq === listRequest && r.status === 401) { showLogin(); return; }
+    if(token === authToken && seq === listRequest && j.ok) useConversationList(j.convs || []);
   }catch(e){}
 }
 function openHist(){ refreshConvList(); var w=$('histWrap'); if(w) w.classList.add('show'); }
@@ -2831,7 +2844,7 @@ async function loadHistory(){
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
     if (token !== authToken || seq !== navigation || listSeq !== listRequest) return;
-    if(!j.ok){ if(r.status===401) showLogin(); else if(j.migration==='pending') $('histList').textContent=j.error; return; }
+    if(!j.ok){ if(r.status===401) showLogin(); return; }
     useConversationList(j.convs || []);
     if(convListCache.length) openConv(convListCache[0].id);
     else renderMessages();
@@ -2901,15 +2914,25 @@ var welcomeTw = (function(){
 bindLogin();
 // ---------- 进站公告 ----------
 var NOTICE_VER = 'V2.0'; // 每次更新公告改这个版本号，所有人都会再看到一次
-function openNotice(){ var w = document.getElementById('noticeWrap'); if (w) w.classList.add('show'); }
+var christmasNoticeEnd = Date.parse('2027-01-01T00:00:00+08:00');
+function syncChristmasNotice(){
+  var now = Date.now();
+  var active = now >= Date.parse('2026-12-24T11:27:08+08:00') && now < christmasNoticeEnd;
+  document.getElementById('christmasNotice').hidden = !active;
+  return active;
+}
+function openNotice(){ syncChristmasNotice(); var w = document.getElementById('noticeWrap'); if (w) w.classList.add('show'); }
 (function(){
   var seen = '';
   try { seen = localStorage.getItem('ds_notice_ver') || ''; } catch(e){}
-  if (seen !== NOTICE_VER) openNotice();
+  var holidayVersion = NOTICE_VER + '-christmas-2026';
+  var holiday = syncChristmasNotice();
+  if (holiday) setTimeout(syncChristmasNotice, Math.max(0, christmasNoticeEnd - Date.now()));
+  if (seen !== holidayVersion && (holiday || seen !== NOTICE_VER)) openNotice();
   var ok = document.getElementById('noticeOk');
   if (ok) ok.onclick = function(){
     try {
-      if (document.getElementById('noticeHide').checked) localStorage.setItem('ds_notice_ver', NOTICE_VER);
+      if (document.getElementById('noticeHide').checked) localStorage.setItem('ds_notice_ver', syncChristmasNotice() ? holidayVersion : NOTICE_VER);
     } catch(e){}
     document.getElementById('noticeWrap').classList.remove('show');
   };
