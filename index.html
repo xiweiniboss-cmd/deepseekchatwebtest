@@ -210,6 +210,10 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
   font-size:13px; line-height:1.55; color:#eae4fb;
 }
 #resetCardPanel .reset-card-head{ display:flex; align-items:center; flex-wrap:wrap; gap:6px 9px; }
+#resetCardPanel[data-empty] .reset-card-head{ justify-content:center; color:#c6bcdf; }
+#resetCardPanel[data-empty] #resetCardCount,
+#resetCardPanel[data-empty] #resetCardHelp,
+#resetCardPanel[data-empty] #useResetCard{ display:none; }
 #resetCardTitle{ font-size:15px; }
 #resetCardCount{ margin-left:auto; padding:1px 8px; background:#17122f; border:1px solid #64478c; color:#e4cdff; border-radius:5px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 #resetCardHelp{ margin-top:6px; color:#c6bcdf; font-size:12px; }
@@ -2458,21 +2462,23 @@ function cardMessage(text, error){
   else delete el.dataset.error;
 }
 function drawResetCard(){
-  var data = cardBalance;
-  $('resetCardPanel').hidden = !data;
+  var data = cardBalance, panel = $('resetCardPanel');
+  panel.hidden = !data;
   if (!data) return;
   var btn = $('useResetCard'), full = data.balanceMicros === data.limitMicros;
-  $('resetCardCount').textContent = '剩余 ' + data.resetCards + ' 张';
+  if (data.resetCards) delete panel.dataset.empty;
+  else panel.dataset.empty = '';
+  $('resetCardTitle').textContent = data.resetCards ? '额度重置卡' : '暂无重置卡';
+  $('resetCardCount').textContent = data.resetCards ? '剩余 ' + data.resetCards + ' 张' : '';
   btn.disabled = !data.resetCards || full || !!cardHold?.submitting;
   if (cardHold) return;
   delete btn.dataset.submitting;
   btn.style.removeProperty('--hold');
-  $('resetCardLabel').textContent = !data.resetCards ? '暂无重置卡 · 由管理员发放'
-    : full ? '额度已满 · 无需使用' : '长按 5 秒使用重置卡';
+  $('resetCardLabel').textContent = full ? '额度已满 · 无需使用' : '长按 5 秒使用重置卡';
 }
 function setCardBalance(data){
   cardBalance = Number.isSafeInteger(data?.resetCards) && data.resetCards >= 0 ? data : null;
-  if (!cardBalance) cardMessage('');
+  if (!cardBalance?.resetCards) cardMessage('');
   if (cardHold && (!cardBalance?.resetCards || data.balanceMicros === data.limitMicros ||
       data.limitMicros !== cardHold.limitMicros || data.resetsAt !== cardHold.resetsAt)) cancelCardHold();
   drawResetCard();
@@ -2544,7 +2550,11 @@ async function finishCardHold(h){
       clearCardHold();
       stopBalance();
       updateChatPause(result,sample);
-      if ($('userModal').open && !deletion) cardMessage('已使用 1 张重置卡，额度已恢复。');
+      if ($('userModal').open && !deletion && cardBalance) {
+        var confirmation = '已使用 1 张重置卡，额度已恢复。';
+        if (cardBalance.resetCards) cardMessage(confirmation);
+        else if (!$('balanceStatus').textContent) $('balanceStatus').textContent = confirmation;
+      }
       try { localStorage.setItem('ds_balance_changed',String(Date.now())); } catch {}
       return;
     }
