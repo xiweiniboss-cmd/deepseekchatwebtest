@@ -68,22 +68,36 @@ const until=async fn=>{for(let i=0;i<100;i++){if(fn())return;await new Promise(r
 const fence=String.fromCharCode(96).repeat(3);
 try {
  const {pg,ctx,errors}=await page();
- // The new-chat mark uses literal binary digits and a single top-to-bottom wave.
+ // The original welcome footprint must contain the entire wave, including on phones.
  await pg.locator('#newBtn').click();
  const logo=pg.locator('#chat .ds-wl-logo');
  await logo.waitFor();
- const binary=await logo.evaluate(svg=>{
-   const rows=[...svg.querySelectorAll('text')], digits=[...svg.querySelectorAll('tspan')];
+ const binary=await logo.evaluate(el=>{
+   const rows=[...el.querySelectorAll('g')], digits=[...el.querySelectorAll('path')];
    const styles=rows.map(row=>getComputedStyle(row));
    const delays=styles.map(style=>parseFloat(style.animationDelay));
    return {
-     colors:[...new Set(digits.map(d=>d.textContent[0]+' '+getComputedStyle(d).fill))].sort(),
-     binary:digits.every(d=>/^(0+|1+)$/.test(d.textContent)),
+     colors:[...new Set(digits.map(d=>getComputedStyle(d).fill))].sort(),
+     clipped:[el,el.querySelector('svg')].every(e=>getComputedStyle(e).overflow==='hidden'),
      once:styles.every(s=>s.animationName==='ds-bit-hop' && s.animationIterationCount==='1'),
      ordered:rows.length>1 && delays.every((delay,i)=>!i || delay>delays[i-1])
    };
  });
- assert.deepEqual(binary,{colors:['0 rgb(255, 255, 255)','1 rgb(77, 107, 254)'],binary:true,once:true,ordered:true});
+ assert.deepEqual(binary,{colors:['rgb(255, 255, 255)','rgb(77, 107, 254)'],clipped:true,once:true,ordered:true});
+ for (const width of [320,393,480,481,1280,390]){
+   await pg.setViewportSize({width,height:width===390?844:696});
+   const size=await logo.boundingBox();
+   assert.equal(size.width,width<=480?54:64);
+   assert(Math.abs(size.height-size.width*20.1/27)<0.1);
+   assert(Math.abs(size.x+size.width/2-width/2)<1);
+   assert(await logo.evaluate(el=>{
+     const box=el.getBoundingClientRect();
+     return [...el.querySelectorAll('g')].every(g=>{
+       const r=g.getBoundingClientRect();
+       return r.top>=box.top-.1 && r.bottom<=box.bottom+.1 && r.left>=box.left-.1 && r.right<=box.right+.1;
+     });
+   }));
+ }
  await pg.emulateMedia({reducedMotion:'reduce'});
  assert(await logo.evaluate(svg=>!svg.getAnimations({subtree:true}).length));
  await pg.emulateMedia({reducedMotion:'no-preference'});

@@ -1,4 +1,3 @@
-import { makeD1, seedAccount } from './d1-shim.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -21,30 +20,25 @@ function makeKV() {
   };
 }
 async function asAdmin(kv) {
-  const env = {DB:kv.db ||= makeD1(),FEEDBACK_KV:kv, FEEDBACK_ADMIN_KEY:'unit-test-only'};
+  const env = {FEEDBACK_KV:kv, FEEDBACK_ADMIN_KEY:'unit-test-only'};
   const login = await worker.fetch(request('/api/admin/login', {method:'POST', headers:{origin,'content-type':'application/json'},body:JSON.stringify({key:env.FEEDBACK_ADMIN_KEY})}),env);
   assert.equal(login.status,200);
   const cookie = login.headers.get('set-cookie').split(';')[0];
   return path => worker.fetch(request(path,{headers:{cookie}}),env).then(r => r.json());
 }
-test('admin aggregates 100 users without legacy bulk reads without changing counts or field isolation', async () => {
+test('admin aggregates 100 users in four bulk reads without changing counts or field isolation', async () => {
   const kv=makeKV(), read=await asAdmin(kv);
-  await read('/api/admin/users');
   for(let i=0;i<100;i++) {
-    const name='u'+i;seedAccount(kv.db.sql,name,{model:'m'});kv.vals.set('user_'+name,i===0?'malformed':'{}');
+    const name='u'+i;kv.vals.set('user_'+name,i===0?'malformed':'{}');
     kv.vals.set('umodel_'+name,'m');kv.vals.set('convs_'+name,JSON.stringify(i===0?[{t:32},{t:45}]:[]));
   }
-  kv.db.sql.exec("INSERT INTO conv_index(user_name,generation,conv_id,updated_at) VALUES ('u0','legacy','a',32),('u0','legacy','b',45)");
   const data=await read('/api/admin/users');assert.equal(data.ok,true);assert.equal(data.users.length,100);
   assert.deepEqual([data.users[0].username,data.users[0].lastT,data.users[0].model,data.users[0].convs],['u0',45,'m',2]);
-  assert.deepEqual(kv.batches.map(a=>a.length),[]);
+  assert.deepEqual(kv.batches.map(a=>a.length),[100,100,100,100]);
   assert.equal(kv.singles.filter(k=>k.startsWith('convs_')).length,0);
 });
 test('a bulk-read failure preserves independently readable user rows', async () => {
   const kv=makeKV(), read=await asAdmin(kv);kv.vals.set('user_alice','{}');kv.vals.set('convs_alice','[{"t":8}]');
-  await read('/api/admin/users');
-  seedAccount(kv.db.sql,'alice',{});
-  kv.db.sql.exec("INSERT INTO conv_index(user_name,generation,conv_id,updated_at) VALUES ('alice','legacy','a',8)");
   const get=kv.get.bind(kv);kv.get=async k=>{if(Array.isArray(k)||k==='tokens_alice')throw new Error('fixture');return get(k)};
   const {users}=await read('/api/admin/users');assert.equal(users[0].lastT,8);
 });
@@ -89,4 +83,22 @@ test('served admin loads only active panes and expands/copies exact text from a 
   const t='城市📚\n'.repeat(300);const card=context.renderAdminMessage({role:'assistant',content:t},4);
   const [head,body,toggle]=card.children;assert.ok(body.textContent.length < 128);await head.children[1].onclick();assert.equal(copied,t);
   toggle.onclick();assert.equal(body.textContent,t);toggle.onclick();assert.ok(body.textContent.length<128);
+
+  // Recovery must use the displayed generation, the existing cookie and a
+  // fresh summary. Never log in again with the already cleared password.
+  const retry={getAttribute:()=>0};
+  ids.get('ul').querySelectorAll=q=>q==='[data-clean]'?[retry]:[];
+  const actions=[];
+  context.fetch=async(path,init)=>{
+    actions.push([path,init?.body && JSON.parse(init.body)]);
+    return Response.json({ok:true,users:[],cleanup:[]});
+  };
+  context.showUsers([],[{username:'alice',generation:'old',state:'pending'}]);
+  assert.match(ids.get('ul').innerHTML,/重试清理/);
+  await retry.onclick();
+  assert.deepEqual(actions,[
+    ['/api/admin/delete-user',{user:'alice',generations:{alice:'old'},cleanupOnly:true}],
+    ['/api/admin/users',undefined],
+  ]);
+  assert.doesNotMatch(ids.get('ul').innerHTML,/重试清理/);
 });
