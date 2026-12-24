@@ -121,3 +121,23 @@ test('throttled boundary timer and sleeping monotonic clock cannot reinstate the
   jump(6000);fire();s.updateChatPause(data(monday-1),sample);
   assert.equal(s.balancePauseTimer,null);assert.equal(requests.length,1);
 });
+test('Christmas ends before Monday, recheck an open panel and reject stale promo responses',async()=>{
+  const end=Date.parse('2027-01-01T00:00:00+08:00');
+  const {s,requests,jump,fire,$}=fixture(999999);
+  const old=s.startBalanceSample();
+  const promo={...data(end-1),christmasEndsAt:end,limitMicros:10000000,
+    spentMicros:1500000,balanceMicros:8500000};
+  const p=s.refreshUserBalance();
+  requests[0].send(promo);await p;
+  assert.equal($('christmasCredit').hidden,false);
+  assert.equal($('balanceMeter').max,10000000);
+  assert.equal($('balanceNext').dateTime,new Date(monday).toISOString());
+  jump(1);fire();
+  assert.equal($('christmasCredit').hidden,true);
+  requests[1].send({...data(end),spentMicros:1500000});await tick();
+  s.updateChatPause(promo,old);
+  assert.equal($('balanceMeter').max,1000000);
+  assert.equal($('balanceMeter').value,0);
+  assert.equal($('christmasCredit').hidden,true);
+  assert.ok(s.balancePauseTimer);
+});
