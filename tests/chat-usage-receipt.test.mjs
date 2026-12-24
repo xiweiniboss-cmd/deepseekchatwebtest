@@ -122,7 +122,7 @@ test('周额度按北京时间周一零点重置，隔离同名旧账号和其�
     assert.match(r.headers.get('Cache-Control'), /no-store/);
     return r.json();
   };
-  assert.deepEqual(await balance(), {ok:true, serverTime:now, resetsAt:monday, limitMicros:1000000,
+  assert.deepEqual(await balance(), {ok:true, serverTime:now, resetsAt:monday, limitMicros:1000000, resetCards:0,
     spentMicros:0, balanceMicros:1000000, estimated:false});
   const add = sql.prepare(`INSERT INTO account_charge (user_name,generation,started,receipt,micros,status,searched)
     VALUES (?,?,?,?,?,?,0)`);

@@ -203,6 +203,55 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 #userModal .card button{ width:100%; border:none; border-radius:12px; padding:12px; font-size:15px; cursor:pointer; margin-top:8px; }
 #userModal .btn-out{ background:#3a2028; color:#ff8ba0; }
 #userModal .btn-close,#cancelDeletion{ background:#2a2a34; color:var(--text); }
+#resetCardPanel{
+  margin:12px 0 4px; padding:12px clamp(12px,4vw,17px) 14px; text-align:left;
+  border:1px solid #59467e; border-radius:8px; corner-shape:bevel;
+  background:linear-gradient(110deg,#2a1f49,#17162c 82%); box-shadow:inset 0 2px #c3a7ff12,0 2px #080917;
+  font-size:13px; line-height:1.55; color:#eae4fb;
+}
+#resetCardPanel .reset-card-head{ display:flex; align-items:center; flex-wrap:wrap; gap:6px 9px; }
+#resetCardTitle{ font-size:15px; }
+#resetCardCount{ margin-left:auto; padding:1px 8px; background:#17122f; border:1px solid #64478c; color:#e4cdff; border-radius:5px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+#resetCardHelp{ margin-top:6px; color:#c6bcdf; font-size:12px; }
+#userModal #useResetCard{
+  position:relative; display:block; min-height:44px; padding:10px 4px; isolation:isolate; overflow:hidden;
+  color:#fff; font:inherit; font-size:14px; letter-spacing:.035em; text-shadow:1px 1px #24143f;
+  border:1px solid #ba91ff; border-radius:6px; corner-shape:bevel;
+  background:linear-gradient(#593b90,#402a73); box-shadow:inset 0 2px #ffffff20,0 2px #0c091d;
+  touch-action:none; -webkit-touch-callout:none; -webkit-tap-highlight-color:transparent;
+  -webkit-user-select:none; user-select:none;
+}
+#userModal #useResetCard::before{
+  content:""; position:absolute; inset:0; z-index:-1;
+  transform:scaleX(var(--hold,0)); transform-origin:left center;
+  background:linear-gradient(90deg,#7242e4,#a05bef 82%,#c788ff);
+  box-shadow:inset -3px 0 #fff1ff,inset -9px 0 10px #dfcaff99,inset 0 3px #ffffff38;
+}
+#userModal #useResetCard:disabled:not([data-submitting]){
+  opacity:1; background:#25213e; border-color:#53466d; color:#ada1c8; box-shadow:none; touch-action:auto;
+}
+#userModal #useResetCard[data-submitting]{ opacity:1; cursor:progress; }
+#resetCardStatus:not(:empty){ margin-top:8px; font-size:12px; color:#9af1dc; }
+#resetCardStatus[data-error]{ color:#ffc1d2; }
+@media (forced-colors:active){
+  #userModal #useResetCard::before{ background:Highlight; forced-color-adjust:none; }
+}
+@media (max-height:710px){
+  #userModal .card{ padding-block:10px; max-height:96dvh; }
+  #userModal .card h3{ margin-bottom:5px; }
+  #userModal .card .uinfo{ margin:5px 0 7px; }
+  #userModal .weekly-credit{ padding-block:9px; margin-bottom:6px; line-height:1.45; }
+  #userModal .credit-emblem{ width:70px; }
+  #userModal .credit-gauge{ margin:7px 0; }
+  #userModal #christmasCredit{ margin-bottom:5px; }
+  #userModal .weekly-credit .reset{ padding-top:5px; margin-top:6px; }
+  #resetCardPanel{ margin:7px 0 0; padding-block:8px 10px; }
+  #resetCardHelp{ margin-top:3px; }
+  #userModal #useResetCard{ margin-top:6px; }
+  #userModal #accountSummary .account-actions button,#userModal #accountSummary .btn-delete{
+    min-height:44px; margin-top:7px; padding-block:8px;
+  }
+}
 #userModal .account-actions{ display:grid; grid-template-columns:1fr 1fr; gap:10px; }
 #userModal .card .btn-delete{
   display:flex; align-items:center; justify-content:center; gap:8px; margin-top:14px;
@@ -686,6 +735,24 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
       </div>
       <div id="balanceStatus"></div>
     </section>
+    <section id="resetCardPanel" aria-labelledby="resetCardTitle" hidden>
+      <div class="reset-card-head">
+        <svg width="32" height="24" viewBox="0 0 32 24" shape-rendering="crispEdges" aria-hidden="true">
+          <path fill="#0d0922" d="M2 1h28v2h2v7h-2v4h2v7h-2v2H2v-2H0v-7h2v-4H0V3h2z"/>
+          <path fill="#9864ed" d="M3 3h26v1h1v5h-2v6h2v5h-1v1H3v-1H2v-5h2V9H2V4h1z"/>
+          <path fill="#d9baff" d="M3 3h26v2H3zM2 5h2v4H2zM4 9h2v6H4zM2 15h2v5H2z"/>
+          <path fill="#54379f" d="M4 19h25v2H4zM28 5h2v4h-2zM26 9h2v6h-2zM28 15h2v4h-2zM22 5h2v3h-2zm0 5h2v4h-2zm0 6h2v3h-2z"/>
+          <path fill="#fff6ff" d="M8 7h2v2h2V7h6v2h2v3h-2V9h-6v2h2v2H8zm2 7h2v1h5v-1h2v2h-2v1h-5v-1h-2z"/>
+        </svg>
+        <strong id="resetCardTitle">额度重置卡</strong>
+        <span id="resetCardCount"></span>
+      </div>
+      <div id="resetCardHelp">使用 1 张恢复至 100%，重置时间不变</div>
+      <button type="button" id="useResetCard" aria-label="长按 5 秒使用重置卡" aria-describedby="resetCardCount resetCardHelp resetCardStatus" disabled>
+        <span id="resetCardLabel" aria-hidden="true">长按 5 秒使用重置卡</span>
+      </button>
+      <div id="resetCardStatus" role="status"></div>
+    </section>
     <div class="account-actions">
       <button class="btn-out" onclick="doLogout()">退出登录</button>
       <button class="btn-close" autofocus onclick="closeUserModal()">关闭</button>
@@ -696,7 +763,7 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
     </button>
     </div>
     <section id="deleteConfirmation" hidden>
-      <p class="warning">你将永久注销账户 <b id="deleteName"></b>。所有设备将退出登录，聊天记录和剩余额度将无法恢复。</p>
+      <p class="warning">你将永久注销账户 <b id="deleteName"></b>。所有设备将退出登录，聊天记录、剩余额度和重置卡将无法恢复。</p>
       <label for="deleteInput">请手动输入以下短语，注意大写和空格
         <code id="deletePhrase">DELETE MY ACCOUNT</code>
       </label>
@@ -2203,6 +2270,8 @@ function releaseChatPause(){
   $('sendBtn').disabled = false;
 }
 function resetBalance(){
+  clearCardHold();
+  setCardBalance(null);
   ++loginEpoch;
   ++balanceEpoch;
   balanceStamp = null;
@@ -2278,7 +2347,8 @@ function updateChatPause(data, sample, verification, retry){
   var delay = Math.ceil(earliest - now);
   var notice = '';
   if (data.balanceMicros === 0) {
-    notice = data.estimated ? '余额已预扣，结算后请重试。' : '本周余额已用完，下周一 00:00（北京时间）恢复发送。';
+    notice = data.estimated ? '余额已预扣，结算后请重试。' : data.resetCards > 0
+      ? '本周余额已用完，可在用户中心使用重置卡。' : '本周余额已用完，下周一 00:00（北京时间）恢复发送。';
     balancePauseTimer = setTimeout(releaseChatPause, data.estimated ? Math.min(2000,delay) : delay);
     $('balanceNotice').textContent = notice;
     $('sendBtn').disabled = !sending;
@@ -2296,7 +2366,8 @@ function updateChatPause(data, sample, verification, retry){
   }
   return notice;
 }
-function stopBalance(){
+function stopBalance(keepHold){
+  if (!keepHold) cancelCardHold();
   clearTimeout(balanceTimer);
   if (balanceRequest) balanceRequest.abort();
   balanceRequest = null;
@@ -2321,6 +2392,7 @@ function setChristmasCredit(active){
   else delete $('balancePanel').dataset.christmas;
 }
 function clearBalanceMeter(){
+  setCardBalance(null);
   setChristmasCredit(false);
   $('balanceDetails').hidden = true;
   $('balanceAmount').textContent = '—';
@@ -2334,6 +2406,7 @@ function clearBalanceMeter(){
   $('balanceNext').textContent = $('balanceNext').dateTime = '';
 }
 function displayBalance(data, status){
+    setCardBalance(data);
     setChristmasCredit(data.christmasEndsAt > data.serverTime);
     var next = new Date(data.resetsAt);
     $('balanceNext').dateTime = next.toISOString();
@@ -2344,12 +2417,13 @@ function displayBalance(data, status){
     $('balanceAmount').textContent = formatReceiptCost({ costMicros:data.balanceMicros });
     $('balanceDetails').hidden = false;
 
-    if (status && !data.estimated) status = '本周余额已用完，周一恢复发送。';
+    if (status && !data.estimated) status = data.resetCards > 0
+      ? '本周余额已用完，可使用下方的重置卡。' : '本周余额已用完，周一恢复发送。';
     $('balanceStatus').textContent = status || (data.estimated ? '含预估费用，结算后以实际用量为准。' : '');
 }
 async function refreshUserBalance(recheck, verification){
   if (!authToken || (!verification && !$('userModal').open) || deletion || document.hidden) return;
-  stopBalance();
+  stopBalance(true);
   var sample = startBalanceSample();
   var token = authToken, req = balanceRequest = new AbortController();
   req.seq = sample.seq;
@@ -2374,6 +2448,177 @@ async function refreshUserBalance(recheck, verification){
     clearTimeout(timeout);
     if (req === balanceRequest) balanceRequest = null;
   }
+}
+var cardBalance = null, cardHold = null;
+var CARD_HOLD_MS = 5000;
+function cardMessage(text, error){
+  var el = $('resetCardStatus');
+  el.textContent = text;
+  if (error) el.dataset.error = '';
+  else delete el.dataset.error;
+}
+function drawResetCard(){
+  var data = cardBalance;
+  $('resetCardPanel').hidden = !data;
+  if (!data) return;
+  var btn = $('useResetCard'), full = data.balanceMicros === data.limitMicros;
+  $('resetCardCount').textContent = '剩余 ' + data.resetCards + ' 张';
+  btn.disabled = !data.resetCards || full || !!cardHold?.submitting;
+  if (cardHold) return;
+  delete btn.dataset.submitting;
+  btn.style.removeProperty('--hold');
+  $('resetCardLabel').textContent = !data.resetCards ? '暂无重置卡 · 由管理员发放'
+    : full ? '额度已满 · 无需使用' : '长按 5 秒使用重置卡';
+}
+function setCardBalance(data){
+  cardBalance = Number.isSafeInteger(data?.resetCards) && data.resetCards >= 0 ? data : null;
+  if (!cardBalance) cardMessage('');
+  if (cardHold && (!cardBalance?.resetCards || data.balanceMicros === data.limitMicros ||
+      data.limitMicros !== cardHold.limitMicros || data.resetsAt !== cardHold.resetsAt)) cancelCardHold();
+  drawResetCard();
+}
+function clearCardHold(){
+  if (!cardHold) return;
+  var hold = cardHold;
+  cardHold = null;
+  cancelAnimationFrame(hold.frame);
+  hold.controller.abort();
+  drawResetCard();
+}
+function cancelCardHold(){
+  if (!cardHold?.submitting) clearCardHold();
+}
+function currentCardHold(h){
+  return h === cardHold && h.login === loginEpoch && h.token === authToken;
+}
+async function cardRequest(h, action){
+  var timeout = setTimeout(function(){ h.controller.abort(); },15000);
+  try {
+    var response = await fetch('/api/user/reset-card', {
+      method:'POST', headers:authHeaders(), cache:'no-store', signal:h.controller.signal,
+      body:JSON.stringify({action, holdId:h.holdId, resetsAt:h.resetsAt, limitMicros:h.limitMicros})
+    });
+    var data = await response.json();
+    if (response.status === 401 && currentCardHold(h)) showLogin();
+    if (response.status === 425 && action === 'use' && data.retryAfterMs > 0 && data.retryAfterMs <= CARD_HOLD_MS)
+      return {retryAfterMs:data.retryAfterMs};
+    if (!response.ok || !data.ok) throw Object.assign(Error('Reset failed'),{reason:data.error});
+    return data;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+function cardFailed(h, err){
+  if (!currentCardHold(h)) return;
+  clearCardHold();
+  if ($('userModal').open && !deletion)
+    cardMessage(err?.reason || '暂时无法确认结果，正在核对剩余张数。',true);
+  if (document.hidden) balanceNeedsCheck = true;
+  else refreshUserBalance(true,true);
+}
+async function finishCardHold(h){
+  if (!currentCardHold(h) || h.submitting) return;
+  if (document.hidden || !$('userModal').open || deletion) return cancelCardHold();
+  h.submitting = true;
+  cancelAnimationFrame(h.frame);
+  var btn = $('useResetCard');
+  btn.style.setProperty('--hold',1);
+  btn.dataset.submitting = '';
+  btn.disabled = true;
+  $('resetCardLabel').textContent = '正在恢复额度…';
+  try {
+    await h.ready;
+    if (!currentCardHold(h)) return;
+    // The start request can take longer to reach the server than the finish.
+    // Wait out the verified remainder without asking for a second press.
+    for (var attempt=0; attempt<3; attempt++){
+      var sample = startBalanceSample();
+      var result = await cardRequest(h,'use');
+      if (!currentCardHold(h)) return;
+      if (result.retryAfterMs){
+        await new Promise(resolve => setTimeout(resolve,result.retryAfterMs+40));
+        if (!currentCardHold(h)) return;
+        continue;
+      }
+      if (!Number.isSafeInteger(result.resetCards) || !Number.isSafeInteger(result.balanceMicros)) throw Error();
+      clearCardHold();
+      stopBalance();
+      updateChatPause(result,sample);
+      if ($('userModal').open && !deletion) cardMessage('已使用 1 张重置卡，额度已恢复。');
+      try { localStorage.setItem('ds_balance_changed',String(Date.now())); } catch {}
+      return;
+    }
+    throw Error();
+  } catch (err) { cardFailed(h,err); }
+}
+function beginCardHold(e){
+  var btn = $('useResetCard');
+  if (cardHold || btn.disabled || !cardBalance || !authToken || deletion || document.hidden || !$('userModal').open) return;
+  e.preventDefault();
+  var h = cardHold = {token:authToken, login:loginEpoch, pointer:e.pointerId, key:e.key,
+    start:performance.now(), controller:new AbortController(),
+    resetsAt:cardBalance.resetsAt, limitMicros:cardBalance.limitMicros};
+  cardMessage('');
+  if (h.pointer != null) {
+    try { btn.setPointerCapture(h.pointer); } catch { cancelCardHold(); return; }
+  }
+  h.ready = cardRequest(h,'begin').then(function(data){
+    if (!data.holdId) throw Error();
+    h.holdId = data.holdId;
+  }).catch(function(err){ cardFailed(h,err); });
+  function progress(){
+    if (!currentCardHold(h) || h.submitting) return;
+    var elapsed = performance.now() - h.start;
+    if (elapsed >= CARD_HOLD_MS) return finishCardHold(h);
+    btn.style.setProperty('--hold',elapsed / CARD_HOLD_MS);
+    var seconds = Math.ceil((CARD_HOLD_MS-elapsed)/1000);
+    if (h.seconds !== seconds) {
+      h.seconds = seconds;
+      $('resetCardLabel').textContent = '继续按住 ' + seconds + ' 秒 · 松开取消';
+    }
+    h.frame = requestAnimationFrame(progress);
+  }
+  progress();
+}
+function bindResetCard(){
+  var btn = $('useResetCard');
+  function release(){
+    var h = cardHold;
+    if (!h || h.submitting) return;
+    if (performance.now() - h.start >= CARD_HOLD_MS) finishCardHold(h);
+    else cancelCardHold();
+  }
+  function outside(e){
+    var r = btn.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  }
+  btn.addEventListener('pointerdown',function(e){
+    if (e.isPrimary && e.button === 0) beginCardHold(e);
+  });
+  btn.addEventListener('pointermove',function(e){
+    if (cardHold?.pointer === e.pointerId && (outside(e) || !(e.buttons & 1))) cancelCardHold();
+  });
+  btn.addEventListener('pointerup',function(e){
+    if (cardHold?.pointer === e.pointerId) outside(e) ? cancelCardHold() : release();
+  });
+  for (var type of ['pointercancel','lostpointercapture','pointerleave'])
+    btn.addEventListener(type,function(e){ if (cardHold?.pointer === e.pointerId) cancelCardHold(); });
+  btn.addEventListener('contextmenu',function(e){ e.preventDefault(); });
+  btn.addEventListener('keydown',function(e){
+    if (e.key !== ' ' && e.key !== 'Enter') return;
+    e.preventDefault();
+    if (!e.repeat) beginCardHold(e);
+  });
+  btn.addEventListener('keyup',function(e){ if (cardHold?.key === e.key) release(); });
+  btn.addEventListener('blur',cancelCardHold);
+  window.addEventListener('blur',cancelCardHold);
+  window.addEventListener('pagehide',cancelCardHold);
+  window.addEventListener('storage',function(e){
+    if (e.key !== 'ds_balance_changed' || !authToken) return;
+    cancelCardHold();
+    if (document.hidden) balanceNeedsCheck = true;
+    else if ($('userModal').open || balancePauseTimer) refreshUserBalance(true,true);
+  });
 }
 // Keep the confirmation tied to the account that was displayed when the user opened it.
 var deletion = null;
@@ -2961,6 +3206,7 @@ var welcomeTw = (function(){
   welcomeTw.sync();
 })();
 bindLogin();
+bindResetCard();
 // ---------- 进站公告 ----------
 var NOTICE_VER = 'V2.0'; // 每次更新公告改这个版本号，所有人都会再看到一次
 var christmasNoticeEnd = Date.parse('2027-01-01T00:00:00+08:00');
