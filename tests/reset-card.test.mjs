@@ -22,7 +22,12 @@ async function fixture(t, now=holiday) {
   assert.equal(login.status,200);
   const cookie = login.headers.get('set-cookie').split(';')[0];
   const grant = (targets=[demo],count=1) => request(adminPath,{targets,count},{cookie});
+  const setCards = (target,quantity) => request(adminPath,{action:'set',targets:[target],quantity},{cookie});
   const users = async () => (await (await request('/api/admin/users',undefined,{cookie})).json()).users;
+  const snapshot = async (name='demo') => {
+    const {username,generation,cardsIssued,resetCards} = (await users()).find(u=>u.username===name);
+    return {username,generation,issued:cardsIssued,remaining:resetCards};
+  };
   const balance = async (name='demo') => (await request('/api/user/balance',undefined,{authorization:'Bearer '+name})).json();
   const initial = await balance();
   assert.equal(initial.resetCards,0);
@@ -34,7 +39,7 @@ async function fixture(t, now=holiday) {
     assert.match(res.headers.get('cache-control'),/no-store/);
     return (await res.json()).holdId;
   }
-  return {...f,request,grant,users,cookie,balance,card,begin,tick:ms=>{now+=ms;}};
+  return {...f,request,grant,setCards,snapshot,users,cookie,balance,card,begin,tick:ms=>{now+=ms;}};
 }
 
 test('zero by default, only same-origin admin cookie can grant positive whole cards',async t=>{
@@ -68,6 +73,92 @@ test('manual grants are additive, atomic across recipients and replay safe',asyn
   assert.equal((await balance()).resetCards,3);
   assert.equal((await balance('alice')).resetCards,2);
   assert.deepEqual((await users()).map(u=>[u.username,u.cardsIssued,u.resetCards]).sort(),[['alice',2,2],['demo',3,3]]);
+});
+
+test('absolute quantities are admin-only, single-account and cannot be mistaken for grants',async t=>{
+  const {request,cookie,snapshot,setCards,sql}=await fixture(t);
+  const target=await snapshot();
+  const payload={action:'set',targets:[target],quantity:4};
+  assert.equal((await request(adminPath,payload,{authorization:'Bearer demo'})).status,403);
+  assert.equal((await request(adminPath,payload,{cookie,origin:'https://external.example'})).status,403);
+  for (const quantity of [null,undefined,0,-1,1.5,'2',false,2**53])
+    assert.equal((await setCards(target,quantity)).status,400);
+  for (const change of [{count:4},{action:'grant',count:1},{action:undefined,count:1},
+      {targets:[demo]},{targets:[target,await snapshot('alice')]},{targets:[{...target,remaining:1}]}])
+    assert.equal((await request(adminPath,{...payload,...change},{cookie})).status,400);
+  assert.equal((await setCards({...target,generation:'old'},1)).status,409);
+  assert.equal(sql.prepare('SELECT count(*) n FROM chat_reset_card').get().n,0);
+});
+
+test('setting the remaining total can increase, reduce and clear without refunding spent cards or changing credit',async t=>{
+  const {grant,setCards,snapshot,balance,charge,begin,card,tick,sql}=await fixture(t);
+  const empty=await snapshot();
+  assert.deepEqual(await (await setCards(empty,10)).json(),{ok:true,resetCards:10});
+  const ten=await snapshot();
+  charge();
+  const h=await begin();
+  tick(5000);
+  assert.equal((await card('use',h)).status,200);
+  tick(1);
+  charge(10000);
+  const before=await balance();
+  assert.equal(before.resetCards,9);
+  assert.equal(before.spentMicros,10000);
+  assert.equal((await setCards(ten,3)).status,409); // stale after a redemption
+  const nine=await snapshot();
+  const edits=await Promise.all([setCards(nine,3),setCards(nine,3)]);
+  assert.deepEqual(edits.map(r=>r.status).sort(),[200,409]);
+  assert.deepEqual(await balance(),{...before,resetCards:3});
+  assert.deepEqual(await snapshot(),{...demo,issued:10,remaining:3});
+  assert.equal((await setCards(await snapshot(),0)).status,200);
+  assert.deepEqual(await balance(),{...before,resetCards:0});
+  assert.equal((await setCards(empty,10)).status,409);
+  assert.equal((await grant()).status,409);
+  assert.deepEqual({...sql.prepare('SELECT used,revoked,used_through FROM chat_reset_card').get()},
+    {used:1,revoked:9,used_through:holiday+5000});
+  assert.equal((await setCards(await snapshot(),2)).status,200);
+  assert.equal((await setCards(await snapshot(),5)).status,200);
+  assert.deepEqual(await balance(),{...before,resetCards:5});
+  assert.equal((await balance('alice')).resetCards,0);
+  const recipients=[await snapshot(),await snapshot('alice')];
+  assert.equal((await grant(recipients,2)).status,200);
+  assert.equal((await grant(recipients,2)).status,409);
+  assert.deepEqual(await balance(),{...before,resetCards:7});
+  assert.equal((await balance('alice')).resetCards,2);
+});
+
+test('old requests cannot be replayed after clearing and restoring the same number of cards', async t=>{
+  const {grant,setCards,snapshot,balance,charge,begin,card,tick}=await fixture(t);
+  await grant([demo],3);
+  const first=await snapshot();
+  charge();
+  const h=await begin();
+  assert.equal((await setCards(first,0)).status,200);
+  assert.equal((await grant([demo],3)).status,409);
+  assert.equal((await setCards(await snapshot(),3)).status,200);
+  assert.equal((await setCards(first,0)).status,409);
+  tick(5000);
+  assert.equal((await card('use',h)).status,409);
+  assert.equal((await balance()).resetCards,3);
+  const next=await begin();
+  tick(5000);
+  assert.equal((await card('use',next)).status,200);
+  assert.equal((await balance()).resetCards,2);
+});
+
+test('upgrading an existing reset-card wallet retains receipts, usage and its current balance',async t=>{
+  const {env,sql,grant,snapshot,setCards,balance}=await fixture(t);
+  await grant([demo],8);
+  sql.exec('UPDATE chat_reset_card SET used=3,used_through=123; ALTER TABLE chat_reset_card DROP COLUMN revoked');
+  env.DB={...env.DB}; // first request on a new worker with the previous schema
+  const current=await snapshot();
+  assert.deepEqual(current,{...demo,issued:8,remaining:5});
+  assert.equal((await balance()).resetCards,5);
+  assert.equal((await setCards(current,2)).status,200);
+  env.DB={...env.DB};
+  assert.equal((await balance()).resetCards,2);
+  assert.deepEqual({...sql.prepare('SELECT used,revoked,used_through FROM chat_reset_card').get()},
+    {used:3,revoked:3,used_through:123});
 });
 
 test('5000 ms server hold, per-session nonce, one winner, full balance and unchanged reset', async t=>{

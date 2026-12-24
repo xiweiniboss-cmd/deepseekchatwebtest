@@ -122,21 +122,60 @@ try {
   await page.click('#userModal .btn-close');
 
   await admin.bringToFront();
-  await admin.click('.ucard[data-u="demo"] [data-a="card"]');
-  assert.doesNotMatch(await admin.innerText('#grantNames'),/alice/);
+  const edit = admin.locator('.ucard[data-u="demo"] [data-a="card"]');
+  const dialog = admin.locator('#grantDialog');
+  assert.equal(await edit.innerText(),'重置卡数量');
+  async function openQuantity(current) {
+    await edit.click();
+    assert.equal(await admin.innerText('#grantTitle'),'重置卡数量');
+    assert.equal(await admin.innerText('#grantNames'),'demo · 当前剩余 '+current+' 张');
+    assert.equal(await admin.inputValue('#grantNumber'),String(current));
+    assert.ok(await admin.isDisabled('#grantConfirm'));
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  }
+  async function saveQuantity(value,preview,name) {
+    await admin.fill('#grantNumber',String(value));
+    assert.match(await admin.innerText('#grantResult'),preview);
+    assert.equal(await admin.innerText('#grantConfirm'),value===0?'确认清空':'保存修改');
+    assert.ok(await admin.isEnabled('#grantConfirm'));
+    await admin.evaluate(()=>document.activeElement.blur());
+    await shot(dialog,name);
+    await admin.click('#grantConfirm');
+    await admin.waitForFunction(()=>document.querySelector('#grantConfirm').hidden);
+    assert.match(await admin.innerText('#grantResult'),new RegExp('已将 demo 的重置卡数量设为 '+value+' 张'));
+    await admin.click('#grantCancel');
+    await admin.waitForFunction(n=>document.querySelector('.ucard[data-u="demo"] .card-stock').innerText==='重置卡剩余 '+n+' 张',value);
+  }
+  await openQuantity(0);
+  for (const invalid of ['','-1','1.5','9007199254740992']) {
+    await admin.fill('#grantNumber',invalid);
+    assert.ok(await admin.isDisabled('#grantConfirm'));
+  }
+  await saveQuantity(10,/增加 10 张/,'admin-issue');
+  await admin.setViewportSize({width:320,height:568});
+  await openQuantity(10);
   await admin.fill('#grantNumber','0');
-  assert.ok(await admin.isDisabled('#grantConfirm'));
-  await admin.fill('#grantNumber','2');
-  await admin.evaluate(()=>document.activeElement.blur());
-  await shot(admin.locator('#grantDialog'),'admin-issue');
-  await admin.click('#grantConfirm');
-  await admin.waitForFunction(()=>document.querySelector('#grantConfirm').hidden);
-  assert.match(await admin.innerText('#grantResult'),/已向 1 人发放，共 2 张/);
+  assert.equal(await admin.innerText('#grantConfirm'),'确认清空');
   await admin.click('#grantCancel');
-  await admin.waitForFunction(()=>document.querySelector('.ucard[data-u="demo"] .card-stock').innerText.includes('2 张'));
+  await openQuantity(10);
+  await saveQuantity(3,/收回 7 张/,'admin-reduce');
+  await admin.setViewportSize({width:390,height:844});
+  await openQuantity(3);
+  await saveQuantity(0,/清空全部 3 张/,'admin-clear');
+  await openQuantity(0);
+  await saveQuantity(2,/增加 2 张/,'admin-restock');
   assert.match(await admin.innerText('.ucard[data-u="alice"] .card-stock'),/剩余 0 张/);
   await shot(admin.locator('.ucard[data-u="demo"]'),'admin-user');
-  console.log('admin grants and cancellation passed');
+  // The multi-select action is still additive, even for just one selection.
+  await stock.click();
+  await admin.click('#bGrantU');
+  assert.equal(await admin.innerText('#grantTitle'),'发放额度重置卡');
+  assert.equal(await admin.inputValue('#grantNumber'),'1');
+  assert.equal(await admin.innerText('#grantConfirm'),'确认发放');
+  await admin.fill('#grantNumber','0');
+  assert.ok(await admin.isDisabled('#grantConfirm'));
+  await admin.click('#grantCancel');
+  console.log('admin set, cancel, reduce, clear, restock and batch dialog passed');
   await admin.close();
 
   await page.bringToFront();
