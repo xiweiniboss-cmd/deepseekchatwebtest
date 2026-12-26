@@ -598,7 +598,7 @@ html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-posi
 </style>
 
 <link rel="stylesheet" href="closure-on-cola.css?v=20261227-welcome">
-<link rel="stylesheet" href="/welcome/entry.css?v=2">
+<link rel="stylesheet" href="/welcome/entry.css?v=3">
 <link rel="stylesheet" href="/pet-feedback.css?v=20261209-audit">
 </head>
 <body>
@@ -764,7 +764,8 @@ html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-posi
 
   <div id="entryTour" hidden>
     <div id="entryPages" role="region" tabindex="0" aria-label="网站介绍">
-      <section class="entry-page" aria-labelledby="entryHello" data-label="认识可乐站" data-art="whale">
+      <section class="entry-page" aria-labelledby="entryHello" data-label="认识可乐站" data-art="whale" data-greeting="博士，欢迎光临！">
+        <div class="entry-art" aria-hidden="true"></div>
         <aside id="entryHoliday" hidden>
           <svg width="22" height="22" viewBox="0 0 20 20" aria-hidden="true" shape-rendering="crispEdges">
             <path fill="#ffdeb1" d="M3 1h5v2h4V1h5v5H3z"/>
@@ -780,21 +781,24 @@ html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-posi
           <button class="entry-primary entry-next" type="button">开始探索</button>
         </div>
       </section>
-      <section class="entry-page" aria-labelledby="entrySearch" data-label="联网搜索和推理" data-art="search">
+      <section class="entry-page" aria-labelledby="entrySearch" data-label="联网搜索和推理" data-art="search" data-greeting="一起看星星吧！">
+        <div class="entry-art" aria-hidden="true"></div>
         <div class="entry-copy">
           <h2 id="entrySearch">搜一搜，<br>再<span>想深一点</span></h2>
           <p>打开联网搜索，查找最新资料。<br>遇到难题，调高推理等级，一步步拆解。</p>
           <button class="entry-primary entry-next" type="button">继续探索</button>
         </div>
       </section>
-      <section class="entry-page" aria-labelledby="entryCloud" data-label="云端对话" data-art="cloud">
+      <section class="entry-page" aria-labelledby="entryCloud" data-label="云端对话" data-art="cloud" data-greeting="云端的信到啦！">
+        <div class="entry-art" aria-hidden="true"></div>
         <div class="entry-copy">
           <h2 id="entryCloud">换台设备，<br>也能<span>接着聊</span></h2>
           <p>聊天记录自动保存在云端。<br>换个设备登录同一账号，接着上次聊。</p>
           <button class="entry-primary entry-next" type="button">继续探索</button>
         </div>
       </section>
-      <section class="entry-page entry-models" aria-labelledby="entryModels" data-label="模型与计费" data-art="models">
+      <section class="entry-page entry-models" aria-labelledby="entryModels" data-label="模型与计费" data-art="models" data-greeting="博士，选好模型了吗？">
+        <div class="entry-art" aria-hidden="true"></div>
         <div class="entry-copy">
           <h2 id="entryModels">怎么选<span>模型</span>？</h2>
           <p class="entry-plan">目前免费，每人每周 <b>1.00 CNY</b><span id="entryHolidayRate" hidden>圣诞 <b>10.00 CNY</b></span></p>
@@ -819,7 +823,8 @@ html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-posi
           <button class="entry-primary entry-next" type="button">继续探索</button>
         </div>
       </section>
-      <section class="entry-page" aria-labelledby="entryHi" data-label="欢迎加入我们" data-art="join">
+      <section class="entry-page" aria-labelledby="entryHi" data-label="欢迎加入我们" data-art="join" data-greeting="下一站，开始聊天！">
+        <div class="entry-art" aria-hidden="true"></div>
         <div class="entry-copy">
           <h2 id="entryHi">第一句，<br>想<span>聊点什么？</span></h2>
           <p>不妨从一个小问题开始。<br>比如，鲸鱼睡觉的时候会做梦吗？</p>
@@ -833,7 +838,13 @@ html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-posi
     </nav>
   </div>
 
-  <div id="entryAuth">
+  <div id="entryPet" hidden>
+    <button type="button" aria-label="和可露希尔打招呼"></button>
+    <span role="status"></span>
+  </div>
+
+  <div id="entryAuth" data-art="whale" data-greeting="博士，欢迎回来！">
+    <div class="entry-art" aria-hidden="true"></div>
     <form id="loginBox" aria-labelledby="entryFormTitle" method="post">
       <h2 id="entryFormTitle" tabindex="-1" autofocus>登录或注册</h2>
       <p>第一次来？填好下面两项，点「注册」。</p>
@@ -960,7 +971,7 @@ html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-posi
     <button id="newConvBtn" onclick="newConversation()">＋ 新对话</button>
   </div>
 </div>
-<script src="/welcome/entry.js?v=2"></script>
+<script src="/welcome/entry.js?v=3"></script>
 <script>
 var $ = function(id){ return document.getElementById(id); };
 var messages = []; // {role, content}
@@ -3668,7 +3679,7 @@ syncSiteLoad();
 </script>
 
 <script src="/pet-feedback.js?v=20261209-audit" defer></script>
-<script src="/dsh-closure-pet.web.js?v=20261226-settings" data-startup-notice="off"></script>
+<script src="/dsh-closure-pet.web.js?v=20261227-entry" data-startup-notice="off"></script>
 
 </body>
 </html>

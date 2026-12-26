@@ -102,17 +102,35 @@
   scroll-snap-align: start;
   scroll-snap-stop: always;
 }
-#entryAuth { --scene: url('whale.webp'); }
-.entry-page::before, #entryAuth::before {
-  content: '';
+/* One coordinate system for the original artwork and its moving layers. */
+.entry-art {
+  --x: 63%;
+  --y: 8%;
   position: absolute;
   inset: 9% 0 0;
+  overflow: hidden;
+  container-type: size;
   pointer-events: none;
+}
+.entry-art::after {
+  content: '';
+  position: absolute;
+  inset: 0;
   background:
     linear-gradient(180deg, var(--midnight), transparent 8%, transparent 78%, #010c35bb),
-    linear-gradient(90deg, #030c39b3, #050e444a 37%, transparent 55%),
-    var(--scene, none) 63% 8% / cover no-repeat;
+    linear-gradient(90deg, #030c39b3, #050e444a 37%, transparent 55%);
 }
+.entry-frame {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  translate: calc(-1 * var(--x)) calc(-1 * var(--y));
+  width: max(100%, 100cqh * 1672 / 941);
+  aspect-ratio: 1672 / 941;
+}
+.entry-frame img, .entry-frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.entry-frame canvas { pointer-events: none; }
+.entry-copy { width: 100%; }
 .entry-copy, #loginBox { position: relative; }
 .entry-copy h2 {
   margin: 0;
@@ -238,7 +256,7 @@
 
 @media (max-aspect-ratio: 3/2) {
   #loginWrap { --inset: 7.5vw; }
-  .entry-page::before, #entryAuth::before { background-position: center, center, 75% center; }
+  .entry-art { --x: 75%; --y: 50%; }
   .entry-copy h2 { font-size: 5.3vw; }
   .entry-copy p { font-size: clamp(14px, 1.6vw, 18px); }
 }
@@ -252,12 +270,13 @@
     padding: calc(var(--art) + var(--top) + 2px) 16px var(--foot);
     text-align: center;
   }
-  .entry-page::before {
+  .entry-page .entry-art {
     inset: calc(var(--top) + 34px) 0 auto;
     height: var(--art);
-    background:
-      linear-gradient(180deg, var(--midnight), transparent 12%, transparent 67%, var(--midnight) 100%),
-      var(--scene, none) 97% center / cover no-repeat;
+    --x: 97%;
+  }
+  .entry-art::after {
+    background: linear-gradient(180deg, var(--midnight), transparent 12%, transparent 67%, var(--midnight));
   }
   .entry-copy h2 { font-size: clamp(38px, min(8.5vw, 5.8dvh), 58px); line-height: 1.18; }
   .entry-copy p { font-size: clamp(14px, 3.85vw, 18px); line-height: 1.85; margin: 18px auto 28px; }
@@ -272,12 +291,13 @@
   #entryAuth:has(#loginTs:not(:empty)) {
     --form-start: clamp(74px, 100dvh - 490px, 43dvh);
   }
-  #entryAuth::before {
+  #entryAuth .entry-art {
     inset: calc(var(--top) + 38px) 0 auto;
     height: min(54dvh, 95vw, max(185px, (var(--form-start) - 44px) * 1.3));
-    background:
-      linear-gradient(var(--midnight), transparent 13%, transparent 38%, var(--midnight) 100%),
-      var(--scene, none) 98% center / cover no-repeat;
+    --x: 98%;
+  }
+  #entryAuth .entry-art::after {
+    background: linear-gradient(var(--midnight), transparent 13%, transparent 38%, var(--midnight));
   }
   #loginBox { margin: auto 0; padding: clamp(18px, 5vw, 34px); }
 }
@@ -298,12 +318,12 @@
   .entry-copy p { font-size: 14px; }
   #loginBox { padding: 16px; }
 }
-@media (max-aspect-ratio: 6/5) and (max-height: 760px) {
+@media (max-aspect-ratio: 6/5) and (max-height: 760px), (max-width: 740px) and (min-height: 541px) and (max-height: 760px) {
   .entry-page { --art: min(46dvh, 95vw); --foot: max(54px, calc(env(safe-area-inset-bottom) + 44px)); }
   .entry-copy p { line-height: 1.7; margin: 12px auto 22px; }
   #entrySteps { bottom: max(6px, env(safe-area-inset-bottom)); }
 }
-@media (min-aspect-ratio: 6/5) and (max-height: 600px) {
+@media (min-aspect-ratio: 6/5) and (max-height: 540px), (min-width: 741px) and (max-height: 600px) {
   #loginWrap { --top: max(12px, env(safe-area-inset-top)); --edge: 5vw; --inset: 7vw; }
   .entry-page { padding-block: 64px 60px; }
   .entry-copy h2 { font-size: min(5.3vw, 9.8vh); }
@@ -324,9 +344,9 @@
   #loginBox .entry-actions { margin-top: 14px; }
   #loginBox .entry-actions button { min-height: 40px; font-size: 15px; }
   #loginBox input:focus { scroll-margin-block: 64px; }
-  .entry-page::before, #entryAuth::before { background-position: center, center, 60% 36%; }
+  .entry-art { --x: 60%; --y: 36%; }
 }
-@media (max-height: 620px) and (max-aspect-ratio: 6/5) {
+@media (max-height: 620px) and (max-aspect-ratio: 6/5), (max-width: 740px) and (min-height: 541px) and (max-height: 620px) {
   .entry-copy h2 { font-size: 34px; }
   .entry-page { --art: 44dvh; }
   #entryAuth { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
@@ -409,7 +429,7 @@
 .entry-math b { color: #ffdf9b; }
 
 @media (max-aspect-ratio: 6/5), (max-width: 740px) and (min-height: 541px) {
-  .entry-page:has(#entryHoliday:not([hidden]))::before {
+  .entry-page:has(#entryHoliday:not([hidden])) .entry-art {
     top: calc(80px + env(safe-area-inset-top));
     height: calc(var(--art) - 22px);
   }
@@ -420,16 +440,18 @@
     justify-items: center;
     padding-block: calc(var(--top) + 40px) max(var(--foot), 68px);
   }
-  .entry-models::before {
-    position: static;
+  .entry-models .entry-art {
+    position: relative;
+    inset: auto;
     height: 100%;
     max-height: 92vw;
     width: auto;
     max-width: 100%;
     aspect-ratio: 1.03;
-    background: var(--scene, none) 100% center / auto 100% no-repeat;
+    --x: 100%;
     mask-image: radial-gradient(ellipse 50% 50%, #000 59%, transparent);
   }
+  .entry-models .entry-art::after { background: none; }
   .entry-models .entry-copy { width: min(100%, 520px); }
   .entry-models h2 { font-size: clamp(32px, 8vw, 48px); }
   .entry-models .entry-plan { margin: 9px 0 14px; font-size: clamp(13px, 3.5vw, 16px); }
@@ -474,7 +496,7 @@
   .entry-models .entry-next { position: absolute; right: 6vw; bottom: 14px; }
   .entry-models .entry-plan, .entry-models .entry-math p, .entry-rates { font-size: 12px; }
   .entry-models h2 { font-size: 24px; }
-  .entry-models::before { background-position: center, center, 58% center; }
+  .entry-models .entry-art { --x: 58%; --y: 50%; }
   .entry-models .entry-math { margin-block: 6px; }
   .entry-rates th, .entry-rates td { padding-block: 2px; }
   #loginWrap .entry-models .entry-primary { min-height: 36px; font-size: 14px; }
@@ -487,4 +509,88 @@
   .entry-models .entry-plan, .entry-models .entry-math { margin: 2px 0; }
   .entry-models .entry-math p { line-height: 1.3; }
   .entry-rates th, .entry-rates td { padding-block: 1px; }
+}
+
+/* Leave a clear strip for the page controls when the available height is very short. */
+@media (max-height: 540px) and (max-aspect-ratio: 6/5) {
+  .entry-page { --art: clamp(142px, 100dvh - 304px, 42dvh); }
+  .entry-models { padding-block: calc(var(--top) + 38px) 49px; }
+  .entry-models h2 { font-size: 24px; }
+  .entry-models .entry-plan, .entry-models .entry-math { margin-block: 2px; }
+  .entry-rates th, .entry-rates td { padding-block: 2px; }
+  .entry-models .entry-math p { line-height: 1.3; }
+  #loginWrap .entry-models .entry-primary { min-height: 36px; }
+}
+
+/* The player belongs to the chat. Only its presentation and tap target change here. */
+#entryPet {
+  position: absolute;
+  z-index: 1;
+  right: max(2.5vw, env(safe-area-inset-right));
+  bottom: max(2dvh, env(safe-area-inset-bottom));
+  width: clamp(118px, min(17vw, 26dvh), 248px);
+  aspect-ratio: 4436 / 3734;
+  pointer-events: none;
+}
+#entryPet::before {
+  content: '';
+  position: absolute;
+  inset: 78% 14% 0;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, #070e3ba3 10%, #479efa61 56%, transparent 70%);
+}
+#entryPet #dsh-closure-pet {
+  position: absolute !important;
+  width: 100% !important;
+  height: 100% !important;
+  transform: none !important;
+  z-index: auto !important;
+}
+#entryPet #dsh-closure-pet-hit { display: none; }
+#entryPet button { position: absolute; inset: 7% 12% 3%; z-index: 1; pointer-events: auto; border-radius: 45%; }
+#entryPet span:not(:empty) {
+  position: absolute;
+  top: 6%;
+  right: 90%;
+  padding: 10px 14px;
+  border-radius: 14px 14px 2px 14px;
+  font: 16px/1.4 var(--cl-font);
+  white-space: nowrap;
+  color: #0c1c4a;
+  background: #f3f9ff;
+  box-shadow: 0 3px #70e0ec, 0 6px 18px #020c3daa;
+}
+@media (max-aspect-ratio: 6/5), (max-width: 740px) and (min-height: 541px) {
+  #entryPet {
+    width: clamp(84px, min(29vw, 16dvh), 158px);
+    right: max(1vw, env(safe-area-inset-right));
+    bottom: auto;
+    top: calc(var(--art) + var(--top));
+    translate: 0 -98%;
+  }
+  .entry-models #entryPet {
+    grid-area: 1 / 1 / 2 / 2;
+    top: auto;
+    bottom: 0;
+    right: 0;
+    width: clamp(76px, min(26vw, 13dvh), 142px);
+    translate: none;
+  }
+  #entryAuth #entryPet { top: var(--form-start); right: var(--form-gap); translate: 0 -94%; }
+  #entryPet span:not(:empty) { font-size: 14px; padding: 8px 10px; }
+}
+@media (max-aspect-ratio: 6/5) and (max-height: 655px), (max-width: 740px) and (min-height: 541px) and (max-height: 655px), (max-width: 372px) and (max-height: 690px) {
+  #loginWrap:has(#entryAuth:not([hidden])) .entry-brand span { display: none; }
+  #entryAuth #entryPet {
+    top: max(5px, env(safe-area-inset-top));
+    right: 50%;
+    translate: 50%;
+    width: 74px;
+  }
+  #entryAuth #entryPet span:not(:empty) { top: 100%; right: 50%; translate: 50%; }
+}
+@media (min-aspect-ratio: 6/5) and (max-height: 540px) {
+  #entryPet { width: min(19vw, 31dvh); right: 2vw; }
+  .entry-models #entryPet { bottom: 58px; }
+  #entryPet span:not(:empty) { top: -40%; right: 5%; font-size: 13px; }
 }

@@ -737,7 +737,7 @@
     }
   }
   function petFeedbackMuted() {
-    return feedbackPromptOpen() || Date.now() < (window.__dshPetBubbleMuteUntil || 0);
+    return !!document.getElementById("loginWrap")?.open || feedbackPromptOpen() || Date.now() < (window.__dshPetBubbleMuteUntil || 0);
   }
   function createBubble(deps) {
     var getState = deps.getState;
@@ -1892,6 +1892,7 @@
       e.stopImmediatePropagation();
     }, true);
     listen(document, "contextmenu", function(e) {
+      if (host.inert) return;
       if (!window.__dshClosurePet || window.__dshClosurePet.phase !== "running") return;
       if (insidePanel(e.target)) return;
       if (!isPetTarget(e.target) && !hitTest(e.clientX, e.clientY)) return;
@@ -4598,7 +4599,8 @@
   function clampPet() {
     invalidateColaBounds();
     var host = document.getElementById("dsh-closure-pet");
-    if (!host) return;
+    // The welcome dialog positions the same player independently of the chat.
+    if (!host || host.inert) return;
     var api = window.__dshClosurePet;
     var pos = api && api.position;
     var rw = parseFloat(host.style.width) || host.offsetWidth || 0;
@@ -4695,6 +4697,7 @@
     document.documentElement.classList.add("cl-has-pet");
     var immediate = window.__dshClosurePet;
     if (immediate && immediate.phase === "running") {
+      if (window.colaWelcome?.bindPet) window.colaWelcome.bindPet(document.getElementById("dsh-closure-pet"));
       bindColaBridge(immediate);
       return;
     }
