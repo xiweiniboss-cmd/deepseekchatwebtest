@@ -573,7 +573,24 @@ try {
     return document.querySelectorAll('#entrySteps button')[i].getAttribute('aria-current')==='step' &&
       Math.abs(scroller.scrollTop-target.offsetTop)<2;
   },index,{timeout:4500});
+  const petHost=pg.locator('#entryPet #dsh-closure-pet');
+  const moving=async art=>{
+    await pg.waitForFunction(name=>{
+      const active=document.querySelectorAll('.entry-frame:has(canvas)');
+      return active.length===1 && active[0].closest('[data-art]').dataset.art===name &&
+        active[0].getAnimations({subtree:true}).some(a=>a.playState==='running');
+    },art,{timeout:4800});
+    assert.equal(await petHost.isVisible(),true);
+    assert.equal(await pg.locator('#dsh-closure-pet').count(),1);
+  };
   await tour.waitFor();
+  await moving('whale');
+  const originalPet=await petHost.elementHandle();
+  assert.deepEqual(interactions(startTour),[]);
+  await pg.getByRole('button',{name:'和可露希尔打招呼'}).tap();
+  await pg.waitForFunction(()=>document.querySelector('#entryPet span').textContent.includes('博士'));
+  assert.equal(await pg.locator('#clPetPrompt').isVisible(),false);
+  assert.equal(await pg.evaluate(()=>localStorage.getItem('dshcl-pos')),null);
   assert.equal(await pg.locator('#entrySteps button').count(),5);
   assert.equal(await pg.locator('#entryTotal').textContent(),'05');
   assert.equal(await pg.locator('#entryModels').evaluate(el=>el.closest('section')===document.querySelectorAll('.entry-page')[3]),true);
@@ -602,11 +619,11 @@ try {
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
   }
   await swipe(185,672,0,-488);
-  await at(1);
+  await at(1);await moving('search');
   await swipe(325,360,-246,0);
-  await at(2);
+  await at(2);await moving('cloud');
   await pg.keyboard.press('ArrowDown');
-  await at(3);
+  await at(3);await moving('models');
   await pg.waitForFunction(()=>document.querySelector('[data-rate="flash_hit"]').textContent==='0.03');
   assert.equal(await pg.locator('[data-rate="search"]').textContent(),'0.003');
   assert.equal(await pg.locator('[data-rate="peak_mult"]').textContent(),'1.5');
@@ -614,13 +631,15 @@ try {
   assert.match(await pg.locator('.entry-rates').innerText(),/V4\.1 Flash 1214/);
   assert.match(await pg.locator('.entry-rates').innerText(),/V4 Pro/);
   await pg.locator('.entry-models .entry-next').click();
-  await at(4);
+  await at(4);await moving('join');
   await pg.keyboard.press('ArrowUp');
   await at(3);
   await pg.keyboard.press('End');
   await at(4);
   await pg.getByRole('button',{name:'欢迎加入我们',exact:true}).click();
   await form.waitFor();
+  await moving('whale');
+  assert.equal(await pg.locator('#entryAuth #entryPet').isVisible(),true);
   assert.equal(await tour.isVisible(),false);
   assert.equal(await pg.locator('#entrySkip').isVisible(),false);
   await pg.locator('#entryBack').click();
@@ -628,6 +647,7 @@ try {
   await pg.keyboard.press('Home');
   await at(0);
   await pg.emulateMedia({reducedMotion:'reduce'});
+  await pg.waitForFunction(()=>!document.querySelector('.entry-frame canvas'));
   await pg.getByRole('button',{name:'开始探索'}).click();
   await at(1);
   await pg.keyboard.press('ArrowUp');
@@ -639,6 +659,9 @@ try {
   await pg.locator('#entrySteps button').last().click();
   await at(4);
   await pg.locator('#entryJoin').click();
+  assert.equal(await pg.locator('.entry-frame canvas').count(),0);
+  await pg.emulateMedia({reducedMotion:'no-preference'});
+  await moving('whale');
   await pg.keyboard.press('Escape');
   assert.equal(await form.isVisible(),true,'Escape must not reveal unauthenticated chat');
   await pg.locator('#regBtn').click();
@@ -655,11 +678,15 @@ try {
   assert.equal((await registration).postDataJSON().action,'register');
   await pg.locator('#noticeOk').waitFor();
   assert.equal(await pg.locator('#loginWrap').isVisible(),false);
+  assert.equal(await pg.locator('.entry-frame canvas').count(),0);
+  assert.equal(await originalPet.evaluate(el=>!el.inert && el.parentElement.id==='dsh-closure-pet-mount'),true);
   await pg.locator('#noticeHide').check();
   await pg.locator('#noticeOk').click();
   await pg.locator('#flashPrompt button[value="flash"]').click();
   await pg.evaluate(()=>doLogout());
   await form.waitFor();
+  await moving('whale');
+  assert.equal(await originalPet.evaluate(el=>el.inert && el.parentElement.id==='entryPet'),true);
   assert.equal(await pg.locator('#loginPass').getAttribute('type'),'password');
   assert.equal(await pg.locator('#loginPass').inputValue(),'');
   assert.equal(await pg.locator('#loginErr').isVisible(),false);
@@ -670,7 +697,7 @@ try {
   await at(0);
   assert.deepEqual(errors,[]);
   await ctx.close();
-  console.log('PASS first visit, swipe, buttons, keyboard, wheel, join, registration, announcement, logout and return.');
+  console.log('PASS animated tour, pet handoff, reduced motion, first visit, swipe, buttons, keyboard, wheel, join, registration, announcement, logout and return.');
  }
  needsChallenge=true;
  const before=seen.length;

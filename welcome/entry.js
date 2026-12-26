@@ -41,19 +41,82 @@ window.colaWelcome = (function () {
     }
   }
 
-  function prepare(index) {
-    const page = sections[index];
-    if (!page || !page.dataset.art) return;
-    page.style.setProperty('--scene', 'url("/welcome/' + page.dataset.art + '.webp")');
-    delete page.dataset.art;
+  function prepare(page) {
+    if (!page) return;
+    const art = page.querySelector('.entry-art');
+    if (art.firstElementChild) return;
+    const frame = document.createElement('div');
+    frame.className = 'entry-frame';
+    const image = new Image();
+    image.alt = '';
+    image.decoding = 'async';
+    image.src = '/welcome/' + page.dataset.art + '.webp';
+    frame.append(image);
+    art.append(frame);
     if (page.classList.contains('entry-models')) loadRates();
   }
+
+  const reduced = matchMedia('(prefers-reduced-motion: reduce), (prefers-reduced-data: reduce)');
+  const stillImages = () => reduced.matches || navigator.connection?.saveData;
+  const dock = get('entryPet'), greeting = dock.querySelector('span');
+  let pet, chatMount, greetingTimer;
+  let scene, stopMotion, motionModule;
+
+  // Keep the playing media and the chat settings intact when crossing the modal boundary.
+  function move(node, parent) {
+    if (node.parentNode === parent) return;
+    if (parent.moveBefore) parent.moveBefore(node, null);
+    else parent.append(node);
+  }
+
+  function placePet(page) {
+    if (!pet) return;
+    if (!page || dock.parentNode !== page) {
+      clearTimeout(greetingTimer);
+      greeting.textContent = '';
+    }
+    if (page) move(dock, page);
+    dock.hidden = !page;
+    pet.inert = !!page;
+    move(pet, page ? dock : chatMount);
+  }
+
+  dock.querySelector('button').addEventListener('click', () => {
+    greeting.textContent = dock.parentElement.dataset.greeting;
+    clearTimeout(greetingTimer);
+    greetingTimer = setTimeout(() => { greeting.textContent = ''; }, 2600);
+    if (!stillImages()) window.__dshClosurePet?.play('interact');
+  });
+
+  function syncScene() {
+    const page = dialog.open ? (tour.hidden ? auth : sections[current]) : null;
+    prepare(page);
+    placePet(page);
+    const next = page && !document.hidden && !stillImages() ? page.querySelector('.entry-frame') : null;
+    if (scene === next) return;
+    stopMotion?.();
+    stopMotion = null;
+    scene = next;
+    if (!next) return;
+    // Loading or decoding may finish after the visitor has moved to a different page.
+    motionModule ||= import('/welcome/motion.js?v=1');
+    Promise.all([motionModule, next.firstElementChild.decode()])
+      .then(([motion]) => {
+        if (scene === next && !stopMotion) stopMotion = motion.play(next, page.dataset.art);
+      })
+      .catch(() => {}); // The original illustration remains usable offline.
+  }
+  new MutationObserver(syncScene).observe(dialog, { attributes: true, attributeFilter: ['open'] });
+  document.addEventListener('visibilitychange', syncScene);
+  reduced.addEventListener?.('change', syncScene);
+  navigator.connection?.addEventListener?.('change', syncScene);
 
   function mark(index) {
     current = index;
     tour.toggleAttribute('data-first', index === 0);
-    prepare(index);
-    if (index > 0) prepare(index + 1);
+    prepare(sections[index]);
+    if (index > 0) prepare(sections[index + 1]);
+    syncScene();
     get('entryCount').textContent = String(index + 1).padStart(2, '0');
     steps.forEach((step, i) => {
       if (i === index) step.setAttribute('aria-current', 'step');
@@ -65,7 +128,7 @@ window.colaWelcome = (function () {
   function go(index, instant = false) {
     const target = sections[index];
     if (!target) return;
-    prepare(index);
+    prepare(target);
     pages.scrollTo({ top: target.offsetTop, behavior: instant ? 'instant' : 'auto' });
   }
 
@@ -78,7 +141,7 @@ window.colaWelcome = (function () {
   }, { passive: true });
 
   // A visitor who never leaves the first page only needs the first illustration.
-  pages.addEventListener('scroll', () => prepare(1), { passive: true, once: true });
+  pages.addEventListener('scroll', () => prepare(sections[1]), { passive: true, once: true });
   pages.querySelectorAll('.entry-next').forEach((button, i) => {
     button.addEventListener('click', () => go(i + 1));
   });
@@ -130,6 +193,7 @@ window.colaWelcome = (function () {
     pages.autofocus = false;
     get('entryFormTitle').autofocus = true;
     auth.scrollTop = 0;
+    syncScene();
     get('entryFormTitle').focus({ preventScroll: true });
     ensureLoginTs().catch(() => {});
   }
@@ -146,6 +210,11 @@ window.colaWelcome = (function () {
   back.hidden = reveal.hidden = false;
 
   return {
+    bindPet(host) {
+      pet = host;
+      chatMount = pet.parentNode;
+      syncScene();
+    },
     start() {
       try { if (localStorage.getItem(seenKey)) return; } catch {}
       showTour();
