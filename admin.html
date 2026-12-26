@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>可乐站·DeepSeek 后台</title>
+    <link rel="stylesheet" href="/admin-base.css?v=1" />
+    <link rel="stylesheet" href="/admin-closure.css?v=1" />
+  </head>
+  <body>
+    <div id="bgv" aria-hidden="true">
+      <div class="gw"><div class="gx"></div></div>
+    </div>
+    <div id="kb">
+      <div class="terminal-tag">
+        CLOSURE
+        <span>//</span>
+        ACCESS
+      </div>
+      <h1>可乐站·DeepSeek 后台</h1>
+      <label class="sm" for="ki">管理密码</label>
+      <input type="password" id="ki" autocomplete="current-password" placeholder="请输入管理密码" />
+      <button class="bv" id="goBtn">进入</button>
+      <div id="lm" style="margin-top: 10px; min-height: 20px"></div>
+    </div>
+    <div id="mn" class="hd">
+      <div class="topbar">
+        <h1>
+          <span class="console-brand">CLOSURE</span>
+          <span>可乐站 · DeepSeek 后台</span>
+          <time id="consoleClock"></time>
+        </h1>
+        <div class="tabs" id="tabs">
+          <button class="tab on" data-p="ov">概览</button>
+          <button class="tab" data-p="us">用户</button>
+          <button class="tab" data-p="bn">封禁 / 黑名单</button>
+          <button class="tab" data-p="fb">反馈</button>
+          <button class="tab" data-p="sp">提示词</button>
+        </div>
+      </div>
+      <div class="pane on" id="p_ov">
+        <div class="console-banner">
+          <div class="terminal-tag">
+            CLOSURE
+            <span>//</span>
+            OPERATIONS
+          </div>
+          <h2>可露希尔的控制台</h2>
+          <div class="key-line" id="keyState">正在检查 API 密钥…</div>
+        </div>
+        <div class="stats">
+          <div class="stat">
+            <div class="k">账户余额</div>
+            <div class="v" id="balV">--</div>
+            <div class="s">
+              <span id="balInfo">未查询</span>
+              ·
+              <button id="balBtn" style="background: none; color: #4a9eff; padding: 0; font-size: 12px">
+                刷新
+              </button>
+            </div>
+          </div>
+          <div class="stat">
+            <div class="k">本站累计消耗</div>
+            <div class="v" id="sumCost">--</div>
+            <div class="s" id="sumNote">按下方价格计算</div>
+          </div>
+          <div class="stat">
+            <div class="k">用户 / 对话</div>
+            <div class="v" id="sumUsers">--</div>
+            <div class="s" id="sumConvs"></div>
+          </div>
+          <div class="stat">
+            <div class="k">联网搜索</div>
+            <div class="v" id="sumSearch">--</div>
+            <div class="s">累计搜索次数</div>
+          </div>
+        </div>
+        <section id="modelHealth" class="card" aria-label="模型运行状态"></section>
+        <div class="card pricing">
+          <div class="row">
+            <b>价格设置</b>
+            <span class="sm">空闲时段价 · 元/百万 tokens</span>
+          </div>
+          <table class="ptab">
+            <tr>
+              <th>模型</th>
+              <th>输入·缓存命中</th>
+              <th>输入·未命中</th>
+              <th>输出</th>
+            </tr>
+            <tr>
+              <td>Flash</td>
+              <td><input class="ni" id="pr_fh" inputmode="decimal" /></td>
+              <td><input class="ni" id="pr_fi" inputmode="decimal" /></td>
+              <td><input class="ni" id="pr_fo" inputmode="decimal" /></td>
+            </tr>
+            <tr>
+              <td>Pro</td>
+              <td><input class="ni" id="pr_ph" inputmode="decimal" /></td>
+              <td><input class="ni" id="pr_pi" inputmode="decimal" /></td>
+              <td><input class="ni" id="pr_po" inputmode="decimal" /></td>
+            </tr>
+          </table>
+          <div style="margin-top: 10px; font-size: 14px; line-height: 2.2">
+            高峰倍数
+            <input class="ni" id="pr_pk" inputmode="decimal" />
+            　联网搜索
+            <input class="ni" id="pr_sr" inputmode="decimal" />
+            元/千次
+            <br />
+            法定节假日（按空闲价）
+            <input
+              class="fld"
+              id="pr_hd"
+              style="width: 100%; margin-top: 6px; box-sizing: border-box"
+              placeholder="例如 2026-10-01,2026-10-02，用逗号或空格分隔"
+            />
+          </div>
+          <div style="margin-top: 8px">
+            <button class="bv" id="prSave">保存</button>
+            <button class="bv" id="prDef">恢复官方价</button>
+            <span class="sm" id="prMsg"></span>
+          </div>
+          <p class="sm" style="margin-top: 6px; line-height: 1.6">
+            默认为 DeepSeek 官网价（空闲时段）：Flash 命中 0.02 / 未命中 1 / 输出 4，Pro 命中 0.15 / 未命中 4.5 /
+            输出 13.5，联网搜索 5 元/千次。北京时间周一至周五 9–12 点、14–18 点为高峰，按倍数加价（官方为 2
+            倍）；法定节假日官方按空闲价，请在上面填日期（不填就按高峰算）。每次对话的金额在记账时就按当时价格算好存下，改价只影响以后的对话，不会改历史。改版前的旧记录没有分缓存和时段，按当前空闲未命中价估算，标「含估算」。已删除用户的消耗会单独保留在合计里。
+          </p>
+        </div>
+      </div>
+      <div class="pane" id="p_us">
+        <div class="sec-hd">
+          <h2>用户</h2>
+          <button class="bv" id="rfBtn">刷新</button>
+        </div>
+        <div class="bbar">
+          <div class="br2">
+            <button class="bv" id="bSelU">全选</button>
+            <button class="grant-button" id="bGrantU" disabled>给所选发卡</button>
+            <button class="bd" id="bDelU">删除所选</button>
+            <button class="bd" id="bBlkU">拉黑所选</button>
+            <button class="bd" id="bDelBlkU">删除并拉黑</button>
+            <button class="bd" id="bBanU">封禁所选</button>
+            <button class="bv" id="bCanU">取消选择</button>
+            <span id="selUCount" class="bcount"></span>
+          </div>
+        </div>
+        <div id="cvBox" class="card hd">
+          <div class="sec-hd">
+            <h2 id="ct" class="hd"></h2>
+            <button class="bv" id="cvClose">收起，回到用户列表</button>
+          </div>
+          <div id="cl"></div>
+          <h2 id="mt" class="hd"></h2>
+          <div id="ml"></div>
+        </div>
+        <div id="ul" class="ulist"></div>
+        <dialog id="grantDialog" aria-labelledby="grantTitle">
+          <form id="grantForm">
+            <h2 id="grantTitle">发放额度重置卡</h2>
+            <p id="grantNames"></p>
+            <label>
+              <span id="grantLabel">每人张数</span>
+              <input
+                id="grantNumber"
+                type="number"
+                class="ni"
+                min="1"
+                step="1"
+                inputmode="numeric"
+                aria-describedby="grantNames grantResult"
+                required
+              />
+            </label>
+            <p id="grantResult" role="status"></p>
+            <div class="row">
+              <button type="button" class="bv" id="grantCancel">取消</button>
+              <button type="submit" id="grantConfirm">确认发放</button>
+            </div>
+          </form>
+        </dialog>
+      </div>
+      <div class="pane" id="p_bn">
+        <div class="two">
+          <div>
+            <div class="sec-hd">
+              <h2>封禁名单</h2>
+              <button class="bv" id="banBtn">刷新</button>
+            </div>
+            <div class="bbar">
+              <div class="br2">
+                <button class="bv" id="bSelBan">全选</button>
+                <button class="bv" id="bUnbBan">解除所选</button>
+                <button class="bv" id="bCanBan">取消选择</button>
+                <span id="selBanCount" class="bcount"></span>
+              </div>
+            </div>
+            <div id="banl" style="margin-top: 10px"></div>
+          </div>
+          <div>
+            <div class="sec-hd">
+              <h2>🚫 黑名单</h2>
+              <button class="bv" id="blBtn">刷新</button>
+            </div>
+            <div class="bbar">
+              <div class="br2">
+                <button class="bv" id="bSelB">全选</button>
+                <button class="bv" id="bUnbB">解除所选</button>
+                <button class="bv" id="bCanB">取消选择</button>
+                <span id="selBCount" class="bcount"></span>
+              </div>
+            </div>
+            <div id="bl" style="margin-top: 10px"></div>
+          </div>
+        </div>
+      </div>
+      <div class="pane" id="p_fb">
+        <div class="sec-hd">
+          <h2>反馈记录</h2>
+          <div style="display: flex; gap: 8px; align-items: center">
+            <select id="fbSite" class="fld">
+              <option value="[DeepSeek站]">[DeepSeek站]</option>
+              <option value="[刹车站]">[刹车站]</option>
+              <option value="">全部站点</option>
+            </select>
+            <button class="bv" id="fbBtn">加载反馈</button>
+          </div>
+        </div>
+        <div class="bbar">
+          <div class="br2">
+            <button class="bv" id="bSelF">全选</button>
+            <button class="bd" id="bDelF">删除所选</button>
+            <button class="bv" id="bCanF">取消选择</button>
+            <span id="selFCount" class="bcount"></span>
+          </div>
+        </div>
+        <div id="fl" style="margin-top: 10px"></div>
+      </div>
+      <div class="pane" id="p_sp">
+        <div class="sec-hd"><h2>预设提示词</h2></div>
+        <p class="sm">
+          所有用户、所有对话生效（新对话和继续对话都一样）。清空保存即关闭。每次请求会多消耗提示词长度的输入
+          token。
+        </p>
+        <div class="card">
+          <textarea
+            id="sysp"
+            style="
+              width: 100%;
+              min-height: 120px;
+              background: #101016;
+              border: 1px solid #2c2c36;
+              border-radius: 10px;
+              color: #e8e8ec;
+              padding: 10px;
+              font-size: 14px;
+              box-sizing: border-box;
+            "
+            placeholder="例如：你是一个猫娘，说话结尾要加喵~"
+          ></textarea>
+          <div style="margin-top: 10px; display: flex; gap: 8px">
+            <button class="bv" id="syspSave">保存</button>
+            <button class="bv" id="syspLoad">重新加载</button>
+            <span class="sm" id="syspMsg" role="status"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="credit hd" id="credit">
+      背景图：
+      <a href="https://esahubble.org/images/heic0602a/" target="_blank" rel="noopener">
+        M101 风车星系，European Space Agency &amp; NASA
+      </a>
+      ，按
+      <a href="https://creativecommons.org/licenses/by/4.0/deed.zh-hans" target="_blank" rel="noopener">
+        CC BY 4.0
+      </a>
+      许可使用；本站做了裁切、暗角处理，并加了旋转和缩放动画。
+    </p>
+    <script src="/admin-monitor.js?v=1"></script>
+    <script id="admin-console" src="/admin-console.js?v=1"></script>
+  </body>
+</html>
