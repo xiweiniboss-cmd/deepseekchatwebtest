@@ -31,7 +31,10 @@ test('桌宠静态资源响应头带长缓存与 stale-while-revalidate', async 
   assert.equal(htmlRes.headers.get('cache-control'), null);
 });
 
-async function runPetHarness({ safariSprite = false, warm = true, connection = {}, canvasFallback = false } = {}) {
+async function runPetHarness({
+  safariSprite = false, warm = true, connection = {}, canvasFallback = false,
+  storage = new Map(), startupNotice = 'off',
+} = {}) {
   const code = fs.readFileSync(new URL('../dsh-closure-pet.web.js', import.meta.url), 'utf8');
   const listeners = new Map();
   const docListeners = new Map();
@@ -187,9 +190,9 @@ async function runPetHarness({ safariSprite = false, warm = true, connection = {
   docEl.clientWidth = 1280;
   docEl.clientHeight = 800;
 
-  const storage = new Map();
   const timers = [];
   const document = {
+    currentScript: { dataset: { startupNotice } },
     head,
     body,
     documentElement: docEl,
@@ -335,6 +338,62 @@ async function runPetHarness({ safariSprite = false, warm = true, connection = {
     getDecodeCalls: () => decodeCalls,
   };
 }
+
+test('初次使用和无效设置采用默认值，已有尺寸与静音跨刷新保留，预览不写入', async () => {
+  const key = 'dshcl-settings';
+  for (const raw of [undefined, '{', '{"size":0,"volume":null}']) {
+    const storage = new Map(raw ? [[key, raw]] : []);
+    const { api } = await runPetHarness({ storage });
+    assert.equal(api.settings.size, 0.7);
+    assert.equal(api.settings.volume, 0.7);
+  }
+  for (const size of [0.6, 1, 1.2]) {
+    const saved = JSON.stringify({ size, sound:true, volume:0 });
+    const storage = new Map([[key, saved]]);
+    const { api } = await runPetHarness({ storage });
+    assert.equal(api.settings.size, size);
+    assert.equal(api.settings.volume, 0);
+    assert.equal(api.settings.sound, true);
+    api.setSettings({ size:1.4, volume:0.86 }, false);
+    assert.equal(api.settings.size, 1.4);
+    assert.equal(api.settings.volume, 0.86);
+    assert.equal(storage.get(key), saved);
+    api.setSettings({ size, volume:0 });
+    const reload = await runPetHarness({ storage });
+    assert.equal(reload.api.settings.size, size);
+    assert.equal(reload.api.settings.volume, 0);
+  }
+});
+
+test('开屏默认关闭且不调度，清理旧延时后依然触发实际峰谷提醒', async () => {
+  const storage = new Map([['dshcl-startup-delay', '86400000000']]);
+  const h = await runPetHarness({ storage });
+  assert.equal(storage.has('dshcl-startup-delay'), false);
+  assert.equal(h.api.lastState.period, 'valley');
+  assert.equal(h.api.startup.enabled, false);
+  assert.equal(h.api.startup.pending, false);
+  assert.ok(h.timers.every(t => t.ms <= 2147483647));
+  await h.flushTimers(5000);
+  assert.equal(h.api.layers.overlay, null);
+  h.api.applyState({ ...h.api.lastState, period:'peak', periodSeq:1 });
+  assert.equal(h.api.layers.overlay, 'peak_time');
+});
+
+test('显式开启时首次有效时段只提示一次，切换时段取消过期提示', async () => {
+  const h = await runPetHarness({ startupNotice:'on' });
+  assert.equal(h.api.startup.pending, true);
+  assert.equal(h.api.startup.delay, 5000);
+  await h.flushTimers(5000);
+  assert.equal(h.api.layers.overlay, 'valley_time');
+  h.api.applyState({ ...h.api.lastState });
+  assert.equal(h.api.startup.pending, false);
+  const switched = await runPetHarness({ startupNotice:'on' });
+  switched.api.applyState({ ...switched.api.lastState, period:'peak', periodSeq:1 });
+  assert.equal(switched.api.startup.pending, false);
+  await switched.flushTimers(5000);
+  assert.equal(switched.api.layers.overlay, 'peak_time');
+  assert.equal(switched.api.layers.queue.length, 0);
+});
 
 test('Chrome 视频桌宠：预热后零延迟同步响应点击，连续点击立即交替不积压，微抖动不被误判为拖拽', async () => {
   const { api, document, docEl, listeners, getLoadCalls, flushTimers } = await runPetHarness({ safariSprite: false });
