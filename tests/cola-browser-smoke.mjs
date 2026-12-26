@@ -18,7 +18,12 @@ const server=http.createServer(async(q,r)=>{
  if(u.pathname==='/api/auth') return json(r,{ok:true,token:'fixture-token',username:'tester'});
  if(u.pathname==='/api/convs') return json(r,{ok:true,convs:[]});
  if(u.pathname==='/api/chat-load') return json(r,{ok:true,activeTasks:0,registered:1,online:1,working:0,statsMs:1,updatedAt:Date.now()});
- if(u.pathname==='/api/pricing-period') return json(r,{period:'peak',serverTime:0,nextChangeAt:8*3600000});
+ if(u.pathname==='/api/pricing-period') {
+   const rates=u.searchParams.get('rates')==='1'
+     ? {flash_hit:0.03,flash_miss:1,flash_out:4,pro_hit:0.15,pro_miss:4.5,pro_out:13.5,peak_mult:1.5,search:0.003}
+     : undefined;
+   return json(r,{period:'peak',serverTime:0,nextChangeAt:8*3600000,rates});
+ }
  if(u.pathname==='/api/chat/status') return json(r,{ok:true,adminOnline:false});
  if(u.pathname==='/api/conv'&&q.method==='GET'){
    const id=u.searchParams.get('id');
@@ -560,6 +565,7 @@ try {
  }
  // First anonymous visit, including touch input, responsive navigation and the real form handlers.
  {
+  const startTour=seen.length;
   const {pg,ctx,errors}=await page({loginForm:true,firstVisit:true,touch:true});
   const tour=pg.locator('#entryTour'), form=pg.locator('#loginBox');
   const at=async index=>pg.waitForFunction(i=>{
@@ -568,6 +574,20 @@ try {
       Math.abs(scroller.scrollTop-target.offsetTop)<2;
   },index,{timeout:4500});
   await tour.waitFor();
+  assert.equal(await pg.locator('#entrySteps button').count(),5);
+  assert.equal(await pg.locator('#entryTotal').textContent(),'05');
+  assert.equal(await pg.locator('#entryModels').evaluate(el=>el.closest('section')===document.querySelectorAll('.entry-page')[3]),true);
+  assert.equal(seen.slice(startTour).some(([,url])=>url==='/welcome/models.webp'),false);
+  // Keep this independent of the wall clock, including after Christmas.
+  await pg.evaluate(()=>{
+    const original=Date.now;
+    try {
+      Date.now=()=>Date.parse('2026-12-31T23:59:59+08:00');syncChristmasNotice();
+      if(document.getElementById('entryHoliday').hidden||document.getElementById('entryHolidayRate').hidden)throw Error('missing Christmas benefit');
+      Date.now=()=>Date.parse('2027-01-01T00:00:00+08:00');syncChristmasNotice();
+      if(!document.getElementById('entryHoliday').hidden||!document.getElementById('entryHolidayRate').hidden)throw Error('expired Christmas benefit');
+    } finally {Date.now=original;syncChristmasNotice()}
+  });
   assert.equal(await pg.locator('#noticeWrap').isVisible(),false);
   assert.equal(await form.isVisible(),false);
   assert.equal(await pg.locator('#entryBack').isVisible(),false);
@@ -585,14 +605,26 @@ try {
   await at(1);
   await swipe(325,360,-246,0);
   await at(2);
-  await pg.keyboard.press('End');
+  await pg.keyboard.press('ArrowDown');
   await at(3);
+  await pg.waitForFunction(()=>document.querySelector('[data-rate="flash_hit"]').textContent==='0.03');
+  assert.equal(await pg.locator('[data-rate="search"]').textContent(),'0.003');
+  assert.equal(await pg.locator('[data-rate="peak_mult"]').textContent(),'1.5');
+  assert.match(await pg.locator('.entry-plan').innerText(),/1\.00 CNY/);
+  assert.match(await pg.locator('.entry-rates').innerText(),/V4\.1 Flash 1214/);
+  assert.match(await pg.locator('.entry-rates').innerText(),/V4 Pro/);
+  await pg.locator('.entry-models .entry-next').click();
+  await at(4);
+  await pg.keyboard.press('ArrowUp');
+  await at(3);
+  await pg.keyboard.press('End');
+  await at(4);
   await pg.getByRole('button',{name:'欢迎加入我们',exact:true}).click();
   await form.waitFor();
   assert.equal(await tour.isVisible(),false);
   assert.equal(await pg.locator('#entrySkip').isVisible(),false);
   await pg.locator('#entryBack').click();
-  await at(3);
+  await at(4);
   await pg.keyboard.press('Home');
   await at(0);
   await pg.emulateMedia({reducedMotion:'reduce'});
@@ -605,7 +637,7 @@ try {
   await at(1);
   await pg.setViewportSize({width:320,height:568});
   await pg.locator('#entrySteps button').last().click();
-  await at(3);
+  await at(4);
   await pg.locator('#entryJoin').click();
   await pg.keyboard.press('Escape');
   assert.equal(await form.isVisible(),true,'Escape must not reveal unauthenticated chat');

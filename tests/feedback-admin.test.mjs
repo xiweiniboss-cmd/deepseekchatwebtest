@@ -361,6 +361,25 @@ test('整个流程不碰账号 / 会话 / 聊天键', async () => {
   assert.deepEqual(touched, []);
 });
 
+test('欢迎页只公开两档单价、时段倍率和单次搜索价，跟随后台更新', async () => {
+  const env = makeEnv();
+  const read = async () => {
+    const response = await call(env, '/api/pricing-period?rates=1');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return (await response.json()).rates;
+  };
+  const defaults = { flash_hit: 0.02, flash_miss: 1, flash_out: 4, pro_hit: 0.15,
+    pro_miss: 4.5, pro_out: 13.5, peak_mult: 2, search: 0.005 };
+  assert.deepEqual(await read(), defaults);
+  env.FEEDBACK_KV.m.set('pricing2', JSON.stringify({
+    flash_miss: 0, pro_out: 9, peak_mult: 0, search: 2.5,
+    holidays: ['2026-12-07'], privateField: 'ignore',
+  }));
+  assert.deepEqual(await read(), { ...defaults, flash_miss: 0, pro_out: 9, peak_mult: 1, search: 0.0025 });
+  assert.equal((await (await call(env, '/api/pricing-period')).json()).rates, undefined);
+});
+
 test('桌宠计费时段使用北京时间、后台节假日与精确的切换边界', async (t) => {
   const env = makeEnv();
   env.FEEDBACK_KV.m.set('pricing2', JSON.stringify({ holidays: ['2026-12-07'] }));
