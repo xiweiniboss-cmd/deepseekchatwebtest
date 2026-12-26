@@ -72,6 +72,44 @@ try {
     }
   }
   assert.equal(calls,3);
+  await page.click('[data-p=fb]');
+  const status = page.locator('#feedbackStatus');
+  const cards = page.locator('#fl .fcard');
+  const record = {site:'[DeepSeek站]',t:Date.now(),text:'反馈测试'};
+  f.data.set('fb_a',JSON.stringify({...record,id:'fb_a',files:[{key:'fb/a.png',name:'a.png',type:'image/png'}]}));
+  f.data.set('fb_b',JSON.stringify({...record,id:'fb_b',files:[]}));
+  f.data.set('fb_bad','{');
+  f.env.FEEDBACK_BUCKET = {async delete() {throw new Error('offline');}};
+  await page.click('#fbBtn');
+  await cards.nth(1).waitFor();
+  assert.match(await status.textContent(),/列表不完整/);
+  page.on('dialog',dialog=>dialog.accept());
+  await page.click('#bSelF');
+  await page.click('#bDelF');
+  await page.waitForSelector('#fl .feedback-warning');
+  assert.equal(await cards.count(),1);
+  assert.equal(await page.locator('#fl .sel').getAttribute('data-id'),'fb_a');
+  assert.match(await status.textContent(),/已删除 1 条.*待清理 1 条.*重试/);
+  assert.ok(f.data.has('fb_a') && !f.data.has('fb_b'));
+  await shot('feedback-retry');
+  const deleted = [];
+  f.env.FEEDBACK_BUCKET.delete = async key=>deleted.push(key);
+  await page.click('#bDelF');
+  await cards.first().waitFor({state:'detached'});
+  assert.deepEqual(deleted,['fb/a.png']);
+  assert.ok(!f.data.has('fb_a'));
+  assert.ok(await page.isDisabled('#bDelF'));
+  assert.match(await status.textContent(),/已删除 1 条.*列表不完整/);
+  f.data.delete('fb_bad');
+  const list = f.env.FEEDBACK_KV.list;
+  f.env.FEEDBACK_KV.list = async ()=>{throw new Error('offline');};
+  await page.click('#fbBtn');
+  await status.filter({hasText:'读取失败'}).waitFor();
+  assert.doesNotMatch(await status.textContent(),/暂无反馈/);
+  f.env.FEEDBACK_KV.list = list;
+  await page.click('#fbBtn');
+  await status.filter({hasText:'暂无反馈'}).waitFor();
+  console.log('Feedback partial deletion, selection, retry, list error and empty state passed');
   assert.deepEqual(errors,[]);
   console.log('Admin login, health, paid confirmation, cooldown and responsive tabs passed');
 } finally { await browser.close(); }

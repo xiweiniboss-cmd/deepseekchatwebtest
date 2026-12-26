@@ -856,8 +856,25 @@ function updSelU() {
   var e = document.getElementById("selUCount");
   if (e) e.textContent = n ? "已选 " + n + " 个" : "";
 }
+var feedbackBusy = false;
+var feedbackIncomplete = false;
+const feedbackErrors = new Map();
+function feedbackMessage(text, warning) {
+  var status = document.getElementById("feedbackStatus");
+  const partial = feedbackIncomplete ? "列表不完整，部分反馈读取失败，请重新加载。" : "";
+  status.textContent = text + partial;
+  status.classList.toggle("warning", !!warning || feedbackIncomplete);
+}
+function setFeedbackBusy(busy) {
+  feedbackBusy = busy;
+  for (var id of ["fbBtn", "fbSite", "bSelF", "bCanF"]) {
+    document.getElementById(id).disabled = busy;
+  }
+  updSelF();
+}
 function updSelF() {
   var n = Object.keys(selF).length;
+  document.getElementById("bDelF").disabled = feedbackBusy || !n;
   var e = document.getElementById("selFCount");
   if (e) e.textContent = n ? "已选 " + n + " 条" : "";
 }
@@ -933,6 +950,7 @@ function bindSelF() {
     if (selF[c.getAttribute("data-id")]) c.classList.add("sel");
     c.onclick = function (e) {
       if (e.target.closest("button") || e.target.closest("a")) return;
+      if (feedbackBusy) return;
       var fid = this.getAttribute("data-id");
       toggleCard(this, selF, fid, function () {
         return 1;
@@ -1149,26 +1167,46 @@ document.getElementById("bCanF").onclick = function () {
   clearSel("f", selF, updSelF);
 };
 document.getElementById("bDelF").onclick = async function () {
-  var ids = Object.keys(selF);
-  if (!ids.length) {
-    alert("请先点选反馈卡片");
-    return;
-  }
-  if (!confirm("删除 " + ids.length + " 条反馈（含附件）？不可恢复！"))
-    return;
-  var r = await fetch(
-    "/api/admin/feedbacks",
-    {
+  const ids = Object.keys(selF);
+  if (feedbackBusy || !ids.length) return;
+  if (!confirm("删除 " + ids.length + " 条反馈（含附件）？不可恢复！")) return;
+  setFeedbackBusy(true);
+  feedbackMessage("正在删除反馈…");
+  try {
+    const response = await fetch("/api/admin/feedbacks", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: ids }),
-    },
-  );
-  var j = await r.json();
-  if (j.ok) {
-    selF = {};
-    document.getElementById("fbBtn").click();
-  } else alert(j.error || "失败");
+      body: JSON.stringify({ ids }),
+    });
+    const data = await response.json();
+    if (!Array.isArray(data.results)) {
+      feedbackMessage(data.error || "删除结果未确认，请重新加载后核对。", true);
+      return;
+    }
+    const done = new Set();
+    for (const row of data.results) {
+      if (row.status === "deleted" || row.status === "missing") {
+        done.add(row.id);
+        feedbackErrors.delete(row.id);
+        delete selF[row.id];
+      } else {
+        feedbackErrors.set(row.id, row.error);
+      }
+    }
+    // 只移除已确认的条目。立即重新读取 KV 可能读到刚刚删除的旧版本。
+    renderFeedbacks(window._fbs.filter(item => !done.has(item.id)));
+    const summary = ["已删除 " + data.deleted + " 条"];
+    if (data.missing) summary.push("已不存在 " + data.missing + " 条");
+    if (data.pending) summary.push("附件待清理 " + data.pending + " 条");
+    if (data.failed) summary.push("失败 " + data.failed + " 条");
+    const retry = Object.keys(selF).length > 0;
+    const hint = retry ? "未完成项仍已选中，点击「删除所选」重试。" : "";
+    feedbackMessage(summary.join("，") + "。" + hint, retry);
+  } catch {
+    feedbackMessage("删除结果未确认，已保留选择。请重新加载后核对。", true);
+  } finally {
+    setFeedbackBusy(false);
+  }
 };
 document.getElementById("bSelB").onclick = function () {
   var cs = document.getElementById("bl").querySelectorAll(".bcard");
@@ -1315,21 +1353,41 @@ function showFbFiles(i) {
   el.innerHTML = h;
   el.style.display = "block";
 }
+document.getElementById("fbSite").onchange = function () {
+  selF = {};
+  feedbackIncomplete = false;
+  feedbackErrors.clear();
+  window._fbs = [];
+  document.getElementById("fl").textContent = "";
+  updSelF();
+  feedbackMessage("请加载所选站点的反馈。");
+};
 document.getElementById("fbBtn").onclick = async function () {
-  var _fs = document.getElementById("fbSite");
-  var _sv = _fs ? _fs.value : "[DeepSeek站]";
-  var j = await api(
-    "/api/admin/feedbacks?site=" + encodeURIComponent(_sv),
-  );
-  if (!j.ok) {
-    alert("失败");
-    return;
+  if (feedbackBusy) return;
+  setFeedbackBusy(true);
+  feedbackMessage("正在加载反馈…");
+  try {
+    const site = document.getElementById("fbSite").value;
+    const data = await api("/api/admin/feedbacks?site=" + encodeURIComponent(site));
+    if (!data?.ok || !Array.isArray(data.feedbacks)) {
+      const hint = window._fbs?.length ? "，下方保留上次加载的记录。" : "，请重试。";
+      feedbackMessage((data?.error || "反馈列表读取失败") + hint, true);
+      return;
+    }
+    selF = {};
+    feedbackIncomplete = !!data.incomplete;
+    feedbackErrors.clear();
+    renderFeedbacks(data.feedbacks);
+    feedbackMessage(data.feedbacks.length || feedbackIncomplete ? "" : "暂无反馈");
+  } finally {
+    setFeedbackBusy(false);
   }
-  window._fbs = j.feedbacks;
+};
+function renderFeedbacks(items) {
+  window._fbs = items;
   var h = "";
-  if (!j.feedbacks.length) h = '<div class="card">暂无反馈</div>';
-  for (var i = 0; i < j.feedbacks.length; i++) {
-    var f = j.feedbacks[i];
+  for (var i = 0; i < items.length; i++) {
+    var f = items[i];
     var txt = esc(f.text).replace(/\n/g, "<br>");
     var short = txt.length > 150;
     h +=
@@ -1362,13 +1420,15 @@ document.getElementById("fbBtn").onclick = async function () {
           i +
           ')">查看</button>'
         : "") +
-      '</div><div id="fbf' +
+      "</div>" +
+      (feedbackErrors.has(f.id) ? '<div class="feedback-warning">' + esc(feedbackErrors.get(f.id)) + "</div>" : "") +
+      '<div id="fbf' +
       i +
       '" style="display:none;margin-top:8px"></div></div>';
   }
   document.getElementById("fl").innerHTML = h;
   bindSelF();
-};
+}
 // 已登录（Cookie 有效）直接进入；旧书签 ?key= 由服务器换成 Cookie 后跳转回来，地址栏里不会留下密码
 (function () {
   var M = { wrong: "密码错误", locked: "密码错误次数过多，请 15 分钟后再试", nokey: "本站未配置管理密码", cross: "请直接打开本站后台再登录" };
