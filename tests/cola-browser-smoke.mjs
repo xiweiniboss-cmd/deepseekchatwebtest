@@ -48,7 +48,7 @@ await new Promise(res=>server.listen(0,'127.0.0.1',res));
 const origin='http://127.0.0.1:'+server.address().port;
 const browser=await chromium.launch({executablePath,headless:true,args:supplied ? supplied.args : []});
 async function page(options={}){
- const ctx=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:2,serviceWorkers:'block'});
+ const ctx=await browser.newContext({viewport:{width:390,height:844},hasTouch:!!options.touch,deviceScaleFactor:2,serviceWorkers:'block'});
  await ctx.route('**/*',async(route)=>{
    if(route.request().url().startsWith(origin+'/')) return route.continue();
    if(route.request().url().startsWith('https://challenges.cloudflare.com/turnstile/')&&needsChallenge) return route.fulfill({contentType:'text/javascript',body:'window.tsWidgets=[];window.turnstile={render(node,o){let id=tsWidgets.push(o);node.appendChild(document.createElement("span"));return id},getResponse(){return "test-solved"},reset(){}};'});
@@ -558,15 +558,100 @@ try {
  await draftPage.ctx.close();
  console.log('PASS 429/409/503, delayed after navigation, two real file selections, queued drafts, regeneration and account isolation.');
  }
+ // First anonymous visit, including touch input, responsive navigation and the real form handlers.
+ {
+  const {pg,ctx,errors}=await page({loginForm:true,firstVisit:true,touch:true});
+  const tour=pg.locator('#entryTour'), form=pg.locator('#loginBox');
+  const at=async index=>pg.waitForFunction(i=>{
+    const scroller=document.querySelector('#entryPages'), target=scroller.children[i];
+    return document.querySelectorAll('#entrySteps button')[i].getAttribute('aria-current')==='step' &&
+      Math.abs(scroller.scrollTop-target.offsetTop)<2;
+  },index,{timeout:4500});
+  await tour.waitFor();
+  assert.equal(await pg.locator('#noticeWrap').isVisible(),false);
+  assert.equal(await form.isVisible(),false);
+  assert.equal(await pg.locator('#entryBack').isVisible(),false);
+  assert.equal(await pg.locator('#loginWrap').evaluate(el=>el.matches(':modal')),true);
+  const cdp=await ctx.newCDPSession(pg);
+  async function swipe(x,y,dx,dy){
+    const point=t=>[{x:x+dx*t,y:y+dy*t,id:0}];
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:point(0)});
+    for(let i=1;i<=12;i++){
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:point(i/12)});
+    }
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  }
+  await swipe(185,672,0,-488);
+  await at(1);
+  await swipe(325,360,-246,0);
+  await at(2);
+  await pg.keyboard.press('End');
+  await at(3);
+  await pg.getByRole('button',{name:'欢迎加入我们',exact:true}).click();
+  await form.waitFor();
+  assert.equal(await tour.isVisible(),false);
+  assert.equal(await pg.locator('#entrySkip').isVisible(),false);
+  await pg.locator('#entryBack').click();
+  await at(3);
+  await pg.keyboard.press('Home');
+  await at(0);
+  await pg.emulateMedia({reducedMotion:'reduce'});
+  await pg.getByRole('button',{name:'开始探索'}).click();
+  await at(1);
+  await pg.keyboard.press('ArrowUp');
+  await at(0);
+  await pg.mouse.move(191,332);
+  await pg.mouse.wheel(0,750);
+  await at(1);
+  await pg.setViewportSize({width:320,height:568});
+  await pg.locator('#entrySteps button').last().click();
+  await at(3);
+  await pg.locator('#entryJoin').click();
+  await pg.keyboard.press('Escape');
+  assert.equal(await form.isVisible(),true,'Escape must not reveal unauthenticated chat');
+  await pg.locator('#regBtn').click();
+  assert.match(await pg.locator('#loginErr').innerText(),/用户名/);
+  await pg.locator('#loginUser').fill('tester');
+  await pg.locator('#loginPass').fill('abc');
+  await pg.locator('#regBtn').click();
+  assert.match(await pg.locator('#loginErr').innerText(),/密码/);
+  await pg.locator('#loginPass').fill('12345');
+  await pg.locator('#entryReveal').click();
+  assert.equal(await pg.locator('#loginPass').getAttribute('type'),'text');
+  const registration=pg.waitForRequest(r=>r.url()===origin+'/api/auth');
+  await pg.locator('#regBtn').click();
+  assert.equal((await registration).postDataJSON().action,'register');
+  await pg.locator('#noticeOk').waitFor();
+  assert.equal(await pg.locator('#loginWrap').isVisible(),false);
+  await pg.locator('#noticeHide').check();
+  await pg.locator('#noticeOk').click();
+  await pg.locator('#flashPrompt button[value="flash"]').click();
+  await pg.evaluate(()=>doLogout());
+  await form.waitFor();
+  assert.equal(await pg.locator('#loginPass').getAttribute('type'),'password');
+  assert.equal(await pg.locator('#loginPass').inputValue(),'');
+  assert.equal(await pg.locator('#loginErr').isVisible(),false);
+  await pg.reload();
+  await form.waitFor();
+  assert.equal(await tour.isVisible(),false);
+  await pg.locator('#entryBack').click();
+  await at(0);
+  assert.deepEqual(errors,[]);
+  await ctx.close();
+  console.log('PASS first visit, swipe, buttons, keyboard, wheel, join, registration, announcement, logout and return.');
+ }
  needsChallenge=true;
  const before=seen.length;
  const login=await page({loginForm:true});
+ assert.equal(await login.pg.locator('#entrySkip').isVisible(),true);
+ assert.equal(await login.pg.evaluate(()=>Boolean(window.tsWidgets)),false);
+ await login.pg.locator('#entrySkip').click();
  await login.pg.waitForFunction(()=>window.tsWidgets&&tsWidgets.length===1);
  await login.pg.waitForFunction(()=>window.__dshClosurePet?.animation==='Idle');
  await login.pg.waitForTimeout(2400);
  assert.deepEqual(interactions(before),[],'login blocks interaction preloading');
  await login.pg.locator('#loginUser').fill('tester');await login.pg.locator('#loginPass').fill('12345');
- await login.pg.evaluate(()=>doAuth('login'));
+ await login.pg.locator('#loginPass').press('Enter');
  await login.pg.waitForFunction(()=>window.tsWidgets&&tsWidgets.length===2);
  assert.equal(seen.slice(before).filter(x=>x[1]==='/api/turnstile-key').length,1);
  assert.deepEqual(login.errors,[]);

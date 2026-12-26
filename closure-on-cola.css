@@ -618,14 +618,7 @@ html.cl-on-cola #newConvBtn {
   box-shadow: 0 0 0 1px var(--cl-px-outer), 0 0 12px rgba(126, 14, 228, 0.22) !important;
 }
 
-/* ---------- 登录 / 公告 / 弹层：登录必须整页挡住 ---------- */
-html.cl-on-cola #loginWrap {
-  background:
-    radial-gradient(140% 90% at 50% 112%, rgba(66, 58, 216, 0.22) 0%, transparent 68%),
-    radial-gradient(90% 65% at 82% 8%, rgba(126, 14, 228, 0.12) 0%, transparent 70%),
-    #0a0b16 !important;
-}
-html.cl-on-cola #loginBox,
+/* ---------- 公告 / 弹层 ---------- */
 html.cl-on-cola #noticeWrap .card,
 html.cl-on-cola #userModal .card {
   border: 2px solid var(--cl-px-line) !important;
@@ -635,22 +628,6 @@ html.cl-on-cola #userModal .card {
   box-shadow: 0 0 0 1px var(--cl-px-outer), 4px 4px 0 var(--cl-px-shadow) !important;
   color: #ece7f7;
 }
-html.cl-on-cola #loginBox h2 {
-  font-family: var(--cl-font);
-  letter-spacing: 0.08em;
-  color: #f6f0ff;
-  text-shadow: 0 0 12px rgba(126, 14, 228, 0.4);
-}
-html.cl-on-cola #loginBox input {
-  background: rgba(10, 12, 28, 0.95) !important;
-  border: 1px solid var(--cl-px-line) !important;
-  border-radius: 6px !important;
-  corner-shape: bevel;
-  color: #ece7f7 !important;
-  caret-color: #23b3a6;
-  font-family: var(--cl-font) !important;
-}
-html.cl-on-cola .lbtn,
 html.cl-on-cola .btn-ok,
 html.cl-on-cola .btn-out {
   border: 1px solid var(--cl-px-line) !important;
@@ -659,11 +636,6 @@ html.cl-on-cola .btn-out {
   font-family: var(--cl-font) !important;
   box-shadow: none !important;
 }
-html.cl-on-cola .l-reg {
-  background: rgba(22, 24, 52, 0.9) !important;
-  color: #cbbbe8 !important;
-}
-html.cl-on-cola .l-login,
 html.cl-on-cola .btn-ok,
 html.cl-on-cola .btn-out {
   border: 2px solid var(--cl-px-line) !important;

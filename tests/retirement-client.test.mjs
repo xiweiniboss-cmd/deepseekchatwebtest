@@ -15,7 +15,7 @@ function fixture(){
   let id=0;
   const timers=new Map(), requests=[], events={}, elements=new Map();
   function $(name){
-    if (!elements.has(name)) elements.set(name,{value:'',textContent:'',style:{},focus(){},close(){},
+    if (!elements.has(name)) elements.set(name,{value:'',textContent:'',style:{},focus(){},showModal(){this.open=true;},close(){this.open=false;},
       addEventListener(k,f){this[k]=f;},classList:{contains(){return false;},add(){},remove(){}}});
     return elements.get(name);
   }
