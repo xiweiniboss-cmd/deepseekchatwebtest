@@ -22,7 +22,7 @@ const origin = 'http://127.0.0.1:' + server.address().port;
 const browser = await chromium.launch({ executablePath: process.env.COLA_CHROMIUM || undefined, headless: true, args: ['--no-sandbox'] });
 const ctx = await browser.newContext({ ...devices['iPhone 13'], serviceWorkers: 'block' });
 await ctx.route('**/*', r => r.request().url().startsWith(origin) ? r.continue() : r.abort());
-await ctx.addInitScript(() => { localStorage.setItem('ds_token', 't'); localStorage.setItem('ds_user', 'tester'); localStorage.setItem('ds_notice_ver', 'V2.0-christmas-2026'); });
+await ctx.addInitScript(() => { localStorage.setItem('ds_token', 't'); localStorage.setItem('ds_user', 'tester'); localStorage.ds_flash_1214_seen='1'; localStorage.setItem('ds_notice_ver', 'V2.0-christmas-2026'); });
 const page = await ctx.newPage();
 const errors = []; page.on('pageerror', e => errors.push(e.message));
 await page.goto(origin + '/'); await page.waitForTimeout(3500);
