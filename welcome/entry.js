@@ -5,12 +5,55 @@ window.colaWelcome = (function () {
   const tour = get('entryTour'), pages = get('entryPages'), auth = get('entryAuth');
   const skip = get('entrySkip'), back = get('entryBack'), reveal = get('entryReveal');
   const sections = [...pages.querySelectorAll('section')];
-  const steps = [...get('entrySteps').querySelectorAll('button')];
+  const steps = [];
   const seenKey = 'ds_welcome_v1';
   let current = 0;
 
+  function makeSteps() {
+    const total = get('entryTotal');
+    total.textContent = String(sections.length).padStart(2, '0');
+    pages.setAttribute('aria-label', '网站介绍，共' + sections.length + '页');
+    sections.forEach((page, i) => {
+      const step = document.createElement('button');
+      step.type = 'button';
+      step.setAttribute('aria-label', '第 ' + (i + 1) + ' 页，' + page.dataset.label);
+      step.addEventListener('click', () => go(i));
+      total.before(step);
+      steps.push(step);
+    });
+  }
+
+  async function loadRates() {
+    try {
+      const response = await fetch('/api/pricing-period?rates=1', { credentials: 'omit' });
+      if (!response.ok) return;
+      const { rates } = await response.json();
+      const cells = [...tour.querySelectorAll('[data-rate]')];
+      if (!rates || !cells.every(el => Number.isFinite(rates[el.dataset.rate]) && rates[el.dataset.rate] >= 0)) return;
+      const money = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 8 });
+      for (const cell of cells) {
+        const key = cell.dataset.rate;
+        cell.textContent = key === 'peak_mult' || key === 'search' ? rates[key] : money.format(rates[key]);
+      }
+      get('entryUnit').textContent = '空闲价 · CNY';
+    } catch {
+      // Keep the labelled reference rates when the network is unavailable.
+    }
+  }
+
+  function prepare(index) {
+    const page = sections[index];
+    if (!page || !page.dataset.art) return;
+    page.style.setProperty('--scene', 'url("/welcome/' + page.dataset.art + '.webp")');
+    delete page.dataset.art;
+    if (page.classList.contains('entry-models')) loadRates();
+  }
+
   function mark(index) {
     current = index;
+    tour.toggleAttribute('data-first', index === 0);
+    prepare(index);
+    if (index > 0) prepare(index + 1);
     get('entryCount').textContent = String(index + 1).padStart(2, '0');
     steps.forEach((step, i) => {
       if (i === index) step.setAttribute('aria-current', 'step');
@@ -22,6 +65,7 @@ window.colaWelcome = (function () {
   function go(index, instant = false) {
     const target = sections[index];
     if (!target) return;
+    prepare(index);
     pages.scrollTo({ top: target.offsetTop, behavior: instant ? 'instant' : 'auto' });
   }
 
@@ -33,7 +77,8 @@ window.colaWelcome = (function () {
     if (next >= 0 && next !== current) mark(next);
   }, { passive: true });
 
-  steps.forEach((step, i) => step.addEventListener('click', () => go(i)));
+  // A visitor who never leaves the first page only needs the first illustration.
+  pages.addEventListener('scroll', () => prepare(1), { passive: true, once: true });
   pages.querySelectorAll('.entry-next').forEach((button, i) => {
     button.addEventListener('click', () => go(i + 1));
   });
@@ -70,6 +115,7 @@ window.colaWelcome = (function () {
     tour.hidden = skip.hidden = false;
     pages.autofocus = true;
     get('entryFormTitle').autofocus = false;
+    if (!steps.length) makeSteps();
     mark(current);
     if (dialog.open) {
       go(current, true);
