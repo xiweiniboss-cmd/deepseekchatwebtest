@@ -52,7 +52,7 @@ await context.addInitScript(()=>{
   }
   localStorage.ds_token='demo';
   localStorage.ds_user='demo';
-  localStorage.ds_notice_ver='V2.0-christmas-2026';
+  localStorage.ds_flash_1214_seen='1'; localStorage.ds_notice_ver='V2.0-christmas-2026';
 });
 await context.route('**/*',async route=>{
   const req=route.request(), url=new URL(req.url()), p=url.pathname;
