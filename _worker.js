@@ -1748,6 +1748,9 @@ function pressureLevel(score) {
   return score >= 80 ? 'high' : score >= 50 ? 'medium' : 'low';
 }
 
+const PRESSURE_INTERVAL_MINUTES = 10;
+export function pressureIntervalMs() { return PRESSURE_INTERVAL_MINUTES * 60000; }
+
 const pressureRunsReady = new WeakSet();
 const PRESSURE_RUN_TTL_MS = 60 * 60 * 1000; // 覆盖 3 分钟任务超时和 5 分钟令牌窗口。
 const PRESSURE_RUN_MISSING = 'NOT EXISTS (SELECT 1 FROM chat_pressure_runs WHERE run_key = ?)';
@@ -1773,7 +1776,8 @@ async function recordPressureSample(binding, now, activeTasks, statsMs, runKey =
   const score = Math.min(100, Math.floor(Math.max(taskScore, statsScore)));
   const level = pressureLevel(score);
   const db = await chatLoadDb(binding, true);
-  // D1 batch 串行提交。必须在写事务内再次判断任务身份，不能只依赖测量前的查询。
+  // D1 对整数分钟做整除，保留真实时间，同时让轮询和定时任务在同一 10 分钟内只记一次。
+  // 在写事务内再次判断任务身份，不能只依赖测量前的查询。
   const values = [pressureDay(now), score, Number(level === 'low'), Number(level === 'medium'),
     Number(level === 'high'), Math.floor(now / 60000)];
   if (runKey) values.push(runKey);
@@ -1784,12 +1788,12 @@ async function recordPressureSample(binding, now, activeTasks, statsMs, runKey =
         samples = samples + 1, score_sum = score_sum + excluded.score_sum,
         low_n = low_n + excluded.low_n, mid_n = mid_n + excluded.mid_n,
         high_n = high_n + excluded.high_n, last_minute = excluded.last_minute
-      WHERE excluded.last_minute > chat_pressure_daily.last_minute`)
+      WHERE excluded.last_minute / ${PRESSURE_INTERVAL_MINUTES} > chat_pressure_daily.last_minute / ${PRESSURE_INTERVAL_MINUTES}`)
       .bind(...values),
     db.prepare('DELETE FROM chat_pressure_daily WHERE day < ?').bind(pressureDay(now, -30)),
   ];
   if (runKey) {
-    // 用户轮询已占用该分钟时也完成任务，避免重试在下一分钟补记。
+    // 轮询已记录当前时段时也完成任务，避免重试在下一时段补记。
     writes.push(
       db.prepare(`INSERT INTO chat_pressure_runs (run_key, recorded_at) VALUES (?, ?)
         ON CONFLICT(run_key) DO NOTHING`).bind(runKey, now),
@@ -1801,7 +1805,21 @@ async function recordPressureSample(binding, now, activeTasks, statsMs, runKey =
   await db.batch(writes);
 }
 
-// Pages 没有定时触发器。只允许本仓库 main 上的采样工作流请求测量。
+export async function sampleSitePressure(binding, runKey) {
+  // 不写入在线用户，不查询注册人数。只测量 D1 往返耗时和仍有效的任务。
+  const db = await chatLoadDb(binding, true);
+  await ensurePressureRuns(db);
+  const now = Date.now();
+  const { results } = await db.prepare(`
+    SELECT (SELECT COUNT(*) FROM chat_load WHERE kind = 'task' AND expires_at > ?) AS activeTasks
+    WHERE ${PRESSURE_RUN_MISSING}
+  `).bind(now, runKey).all();
+  if (results.length) {
+    await recordPressureSample(db, now, results[0].activeTasks, Math.max(0, Date.now() - now), runKey);
+  }
+}
+
+// Pages 手动采样入口只接受本仓库 main 上的工作流签名。
 const PRESSURE_ISSUER = 'https://token.actions.githubusercontent.com';
 const PRESSURE_AUDIENCE = 'https://deepseekchatkele.pages.dev/api/chat-load/sample';
 const PRESSURE_WORKFLOW = 'xiweiniboss-cmd/deepseekchatwebtest/.github/workflows/pressure-sample.yml@refs/heads/main';
@@ -1827,7 +1845,7 @@ async function verifiedPressureRunKey(request) {
   if (header?.alg !== 'RS256' || typeof header.kid !== 'string' || header.crit ||
       claims?.iss !== PRESSURE_ISSUER || claims.aud !== PRESSURE_AUDIENCE ||
       claims.repository_id !== '1408316394' || claims.workflow_ref !== PRESSURE_WORKFLOW ||
-      claims.ref !== 'refs/heads/main' || !['schedule', 'workflow_dispatch', 'push'].includes(claims.event_name) ||
+      claims.ref !== 'refs/heads/main' || claims.event_name !== 'workflow_dispatch' ||
       typeof claims.run_id !== 'string' || !/^[1-9][0-9]{0,19}$/.test(claims.run_id) ||
       typeof claims.run_attempt !== 'string' || !/^[1-9][0-9]{0,19}$/.test(claims.run_attempt) ||
       !Number.isFinite(claims.exp) || claims.exp <= now ||
@@ -1861,17 +1879,7 @@ async function handlePressureSample(request, env) {
   try {
     const runKey = await verifiedPressureRunKey(request);
     if (!runKey) return new Response(null, { status: 401 });
-    // 不写入在线用户，不查询注册人数。只测量 D1 往返耗时和仍有效的任务。
-    const db = await chatLoadDb(env.DB, true);
-    await ensurePressureRuns(db);
-    const now = Date.now();
-    const { results } = await db.prepare(`
-      SELECT (SELECT COUNT(*) FROM chat_load WHERE kind = 'task' AND expires_at > ?) AS activeTasks
-      WHERE ${PRESSURE_RUN_MISSING}
-    `).bind(now, runKey).all();
-    if (results.length) {
-      await recordPressureSample(db, now, results[0].activeTasks, Math.max(0, Date.now() - now), runKey);
-    }
+    await sampleSitePressure(env.DB, runKey);
     return new Response(null, { status: 204 });
   } catch {
     console.warn('定时压力采样失败');
@@ -4458,7 +4466,7 @@ function createLiveChat(site, opts = {}) {
 
   return { handle };
 }
-const feedbackChat = createLiveChat('deepseek');
+const feedbackChat = /* @__PURE__ */ createLiveChat('deepseek');
 
 export default {
   async fetch(request, env, ctx) {

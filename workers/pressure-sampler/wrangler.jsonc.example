@@ -1,0 +1,11 @@
+{
+  "name": "deepseekchatkele-pressure",
+  "main": "index.mjs",
+  "compatibility_date": "2026-10-07",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "d1_databases": [{ "binding": "DB", "database_name": "REPLACE_WITH_PAGES_DB_NAME", "database_id": "REPLACE_WITH_PAGES_DB_ID" }],
+  "durable_objects": { "bindings": [{ "name": "CLOCK", "class_name": "PressureClock" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PressureClock"] }]
+}
