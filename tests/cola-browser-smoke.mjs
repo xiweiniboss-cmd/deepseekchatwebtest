@@ -59,7 +59,7 @@ async function page(options={}){
    if(!firstVisit) localStorage.ds_flash_1214_seen='1';
    if(!firstVisit) localStorage.setItem('ds_notice_ver','V2.0-christmas-2026');
    if(sprite) window.__dshForceSafariAlpha=true;
-   if(saveData) Object.defineProperty(navigator,'connection',{value:{saveData:true,effectiveType:'4g'}});
+   Object.defineProperty(navigator,'connection',{value:{saveData,effectiveType:'4g'}});
  },{firstVisit:options.firstVisit,login:!options.loginForm,sprite:!!options.sprite,saveData:!!options.saveData});
  const pg=await ctx.newPage();
  const errors=[];pg.on('pageerror',e=>errors.push(e.message));
@@ -68,10 +68,14 @@ async function page(options={}){
 const until=async fn=>{for(let i=0;i<100;i++){if(fn())return;await new Promise(r=>setTimeout(r,35));}throw new Error('fixture timeout');};
 const fence=String.fromCharCode(96).repeat(3);
 try {
+ const interactions=from=>seen.slice(from).filter(([,url])=>/\/interact_[12]\.(webm|webp|mp4)$/.test(url)).map(([,url])=>path.basename(url));
  const first=await page({firstVisit:true});
  const prompt=first.pg.locator('#flashPrompt');
  const model=first.pg.locator('#modelSel');
  assert.equal(await prompt.isVisible(),false);
+ await first.pg.waitForFunction(()=>window.__dshClosurePet?.animation==='Idle');
+ await first.pg.waitForTimeout(2400);
+ assert.deepEqual(interactions(0),[],'notice blocks interaction preloading');
  await first.pg.locator('#noticeHide').check();
  await first.pg.locator('#noticeOk').click();
  await prompt.locator('svg').waitFor();
@@ -80,9 +84,22 @@ try {
  assert.deepEqual(await hop(),['flashWhaleHop','3']);
  await whale.evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)));
  assert.equal(await whale.evaluate(el=>getComputedStyle(el).transform),'none');
+ assert.deepEqual(interactions(0),[],'model prompt blocks interaction preloading');
  await prompt.getByText('暂时不需要').click();
+ await first.pg.waitForFunction(()=>performance.getEntriesByType('resource')
+   .filter(e=>/\/interact_[12]\.webm$/.test(e.name)).length===2);
+ assert.deepEqual(interactions(0),['interact_1.webm','interact_2.webm']);
+ await first.pg.evaluate(()=>window.__dshClosurePet.openPanel());
+ const petPanel=first.pg.locator('#dsh-closure-pet-settings');
+ const slider=label=>petPanel.getByText(label,{exact:true}).locator('..').locator('input[type=range]');
+ await slider('音效').press('Home');
+ await slider('大小').press('Home');
+ assert.deepEqual(await first.pg.evaluate(()=>[__dshClosurePet.settings.volume,__dshClosurePet.settings.size]),[0,0.6]);
  assert.equal(await model.inputValue(),'deepseek-v4-flash');
  await first.pg.reload();
+ await first.pg.waitForFunction(()=>window.__dshClosurePet?.phase==='running');
+ assert.deepEqual(await first.pg.evaluate(()=>[__dshClosurePet.settings.volume,__dshClosurePet.settings.size]),[0,0.6]);
+ console.log('PASS notice and model prompt delay both interaction clips, panel size and mute persist on reload.');
  assert.equal(await prompt.isVisible(),false);
  await model.selectOption('deepseek-v4-pro');
  assert.deepEqual(await hop(),['flashWhaleHop','3']);
@@ -545,6 +562,9 @@ try {
  const before=seen.length;
  const login=await page({loginForm:true});
  await login.pg.waitForFunction(()=>window.tsWidgets&&tsWidgets.length===1);
+ await login.pg.waitForFunction(()=>window.__dshClosurePet?.animation==='Idle');
+ await login.pg.waitForTimeout(2400);
+ assert.deepEqual(interactions(before),[],'login blocks interaction preloading');
  await login.pg.locator('#loginUser').fill('tester');await login.pg.locator('#loginPass').fill('12345');
  await login.pg.evaluate(()=>doAuth('login'));
  await login.pg.waitForFunction(()=>window.tsWidgets&&tsWidgets.length===2);
