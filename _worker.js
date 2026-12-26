@@ -377,12 +377,6 @@ async function resolveAuthIdentity(request, env, requireGeneration = false) {
   }
   return { username, generation, epoch };
 }
-async function getUserByToken(request, env) {
-  const who = await resolveAuthIdentity(request, env);
-  if (who.error) return null;
-  return who.username;
-}
-
 function parseSessionRecord(raw) {
   if (!raw) return null;
   if (raw.charAt(0) === '{') {
@@ -627,35 +621,9 @@ function cleanMessages(messages){
     return out;
   });
 }
-// 兼容旧版单会话：迁移到新格式
-async function migrateOldHist(kv, username){
-  try {
-    const old = await kv.get('hist_' + username);
-    if (!old) return;
-    const msgs = JSON.parse(old);
-    if (!Array.isArray(msgs) || !msgs.length) { await kv.delete('hist_' + username); return; }
-    const id = convId();
-    const firstUser = msgs.find(function(m){ return m.role === 'user'; });
-    let title = '旧对话';
-    if (firstUser) {
-      const t = Array.isArray(firstUser.content) ? (firstUser.content.find(function(p){return p.type==='text';})||{}).text : firstUser.content;
-      title = String(t||'旧对话').slice(0,20) || '旧对话';
-    }
-    await kv.put('conv_' + username + '_' + id, JSON.stringify(cleanMessages(msgs)));
-    await kv.put('convs_' + username, JSON.stringify([{ id, title, t: Date.now() }]));
-    await kv.delete('hist_' + username);
-  } catch(e){}
-}
-// ---- 对话列表 ----
-// 每个对话的条目同时写在 conv_<用户>_<id> 键的 metadata 里（只写自己的键，互不覆盖）；
-// convs_<用户> 汇总列表仍是主数据来源（兼容旧数据）。汇总列表是“读-改-写”，并发写可能丢条目，
-// 所以偶尔（见 CONV_RECOVERY_MS）用一次 kv.list 读 metadata，把汇总列表里丢了的对话找回来。
-// kv.list 免费额度每天只有 1000 次，因此平时的列表请求不做 kv.list。
-// convdel_<用户>_<id> 是删除标记：已删除的对话不会被迟到的保存请求或 metadata 恢复。
 const CONV_ID_RE = /^[a-z0-9]{5,20}$/;
-const CONV_DEL_TTL = 7 * 24 * 3600;
+// 旧对话迁移扫描间隔。扫描进度由 D1 管理。
 const CONV_RECOVERY_MS = 60 * 60 * 1000;
-const convRecoveryAt = new Map(); // 每个 isolate 里每个用户上次做 metadata 找回的时间；只是个时间戳，不涉及跨请求 I/O
 async function readConvSummary(kv, username){
   // 读失败要抛出去。迁移不能把“汇总读不到”当成“汇总是空的”，否则会把迁移标成 done。
   const raw = await kv.get('convs_' + username);
@@ -663,7 +631,7 @@ async function readConvSummary(kv, username){
   if (raw) list = JSON.parse(raw);
   return Array.isArray(list) ? list.filter(function(c){ return c && typeof c.id === 'string'; }) : [];
 }
-// 严格批量读：任何一批读失败都会抛错（不像 readAdminKeyBatch 那样把失败当成“没有这个键”），
+// 严格批量读：任何一批读失败都会抛错，
 // 用来读删除标记：读不出来时调用方要按“可能已删除”处理，不能当作“没删过”。
 async function readKeysStrict(kv, keys){
   const out = new Map();
@@ -680,51 +648,6 @@ async function readKeysStrict(kv, keys){
   return out;
 }
 const convDelKey = (username, id) => 'convdel_' + username + '_' + id;
-// 保留最新的 50 个对话，删掉其余的键（以汇总列表 + metadata 的并集为准）
-async function pruneUserConvs(kv, username, all, extraKeep){
-  // 标记读失败时一律不删任何对话键：宁可不清理，也不能误删还在的对话。
-  if (all.markersOk === false) return all.entries.slice(0, 50);
-  if (all.keyIds.length <= 50) return all.entries.slice(0, 50);
-  const keep = new Set(all.entries.slice(0, 50).map(function(c){ return c.id; }));
-  if (extraKeep) keep.add(extraKeep);
-  try { for (const cid of all.keyIds) if (!keep.has(cid)) await kv.delete('conv_' + username + '_' + cid); } catch(e){}
-  return all.entries.filter(function(c){ return keep.has(c.id); }).slice(0, 50);
-}
-// 汇总列表 ∪ 各对话 metadata。要做一次 kv.list 和一次批量读删除标记，所以只在需要时调用。
-async function collectUserConvs(kv, username, summary){
-  const prefix = 'conv_' + username + '_';
-  const byId = new Map(summary.map(function(c){ return [c.id, c]; }));
-  const keyIds = [], extras = [];
-  try {
-    let cursor;
-    do {
-      const res = await kv.list({ prefix, cursor });
-      for (const k of res.keys) {
-        const id = k.name.slice(prefix.length);
-        keyIds.push(id);
-        const md = k.metadata;
-        const meta = md && md.cv === 1 && Number.isFinite(md.t) ? { id, title: String(md.title || '新对话'), t: md.t, think: md.think || '', web: !!md.web } : null;
-        const cur = byId.get(id);
-        if (cur) { if (meta && meta.t > (cur.t || 0)) byId.set(id, meta); }
-        else if (meta) extras.push(meta);
-      }
-      cursor = res.list_complete ? undefined : res.cursor;
-    } while (cursor);
-  } catch(e){}
-  // 删除标记：汇总列表可能被并发的保存写回已删除的条目，仅在 metadata 里找到的条目也可能是刚删的。
-  // 标记读不出来时：汇总列表里原有的条目照常显示，但不恢复仅存于 metadata 的条目（宁缺毋滥）。
-  const ids = Array.from(byId.keys()).concat(extras.map(function(c){ return c.id; }));
-  let markers = null;
-  try { markers = await readKeysStrict(kv, ids.map(function(id){ return convDelKey(username, id); })); } catch (e) { markers = null; }
-  if (markers) {
-    for (const id of ids) if (markers.get(convDelKey(username, id))) byId.delete(id);
-    for (const c of extras) if (!markers.get(convDelKey(username, c.id))) byId.set(c.id, c);
-  }
-  const entries = Array.from(byId.values()).sort(function(a, b){ return (b.t || 0) - (a.t || 0); });
-  // markersOk=false：删除标记没读全。这时 entries 里缺少仅存于 metadata 的对话，但它们的键仍在 keyIds 里，
-  // 所以不能拿 entries 当“该保留的”去清理，调用方必须跳过清理。
-  return { entries, keyIds, markersOk: markers !== null };
-}
 // ---- 对话索引：D1 是权威索引，KV 只存正文 ----
 // 正常的保存、列表、读取、删除都不调用 kv.list。
 // 正文写成独立版本键 convb_<用户>_<代际>_<对话>_<随机>，写完后用条件 SQL 把索引指针切过去。
