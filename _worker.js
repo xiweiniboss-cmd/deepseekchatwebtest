@@ -3011,23 +3011,30 @@ async function handleAdminZhijiaBoard(request, env) {
   });
   return json({ ok: true, count: out.length, board: out });
 }
+// 不要把数据库不可用与“没有匹配行”混为一谈。重复删除返回 deleted=0。
+async function deleteZhijiaRows(env, sql, value) {
+  try {
+    const db = await zjDb(env);
+    if (!db) return json({ ok: false, error: '数据库不可用，请稍后重试' }, 503);
+    const stmt = db.prepare(sql);
+    const result = await (value === undefined ? stmt : stmt.bind(value)).run();
+    const deleted = result?.meta?.changes;
+    if (result?.success === true && Number.isSafeInteger(deleted) && deleted >= 0) {
+      return json({ ok: true, deleted });
+    }
+  } catch {}
+  return json({ ok: false, error: '未能确认删除结果，请刷新后重试' }, 503);
+}
 async function handleAdminZhijiaDeleteEntry(request, env) {
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  let b = {};
-  try { b = await request.json(); } catch (e) {}
-  const device = String(b.device || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 20);
+  const body = await request.json().catch(() => null);
+  const device = String(body?.device || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 20);
   if (!device) return json({ ok: false, error: '缺少设备' }, 400);
-  try { const db = await zjDb(env); if (db) await db.prepare('DELETE FROM zhijia_scores WHERE device = ?').bind(device).run(); } catch (e) {}
-  return json({ ok: true });
+  return deleteZhijiaRows(env, 'DELETE FROM zhijia_scores WHERE device = ?', device);
 }
 async function handleAdminZhijiaReset(request, env) {
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  try {
-    const db = await zjDb(env);
-    if (db) await db.prepare('DELETE FROM zhijia_scores').run();
-  } catch (e) {}
-  return json({ ok: true });
+  return deleteZhijiaRows(env, 'DELETE FROM zhijia_scores');
 }
 async function handleAdminZhijiaRecords(request, env) {
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
@@ -3047,21 +3054,14 @@ async function handleAdminZhijiaRecords(request, env) {
 }
 async function handleAdminZhijiaDeleteRecord(request, env) {
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  let b = {};
-  try { b = await request.json(); } catch (e) {}
-  const key = String(b.key || '');
-  if (key.indexOf('zhijia_rec_') !== 0) return json({ ok: false, error: '记录不存在' }, 400);
-  try { const db = await zjDb(env); if (db) await db.prepare('DELETE FROM zhijia_records WHERE rkey = ?').bind(key).run(); } catch (e) {}
-  return json({ ok: true });
+  const body = await request.json().catch(() => null);
+  const key = String(body?.key || '');
+  if (!key.startsWith('zhijia_rec_')) return json({ ok: false, error: '记录不存在' }, 400);
+  return deleteZhijiaRows(env, 'DELETE FROM zhijia_records WHERE rkey = ?', key);
 }
 async function handleAdminZhijiaClearRecords(request, env) {
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  try {
-    const db = await zjDb(env);
-    if (db) await db.prepare('DELETE FROM zhijia_records').run();
-  } catch (e) {}
-  return json({ ok: true });
+  return deleteZhijiaRows(env, 'DELETE FROM zhijia_records');
 }
 
 // ---------- 刹车站后台管理 ----------
@@ -3208,7 +3208,9 @@ async function handleFeedbackSubmit(request, env, originInfo) {
   try {
     if (files.length && !bucket) return json({ ok: false, error: '附件存储未配置，请去掉附件后再提交' }, 503);
     for (const { f, type } of files) {
-      const key = 'fb/' + Date.now() + '_' + Math.random().toString(36).slice(2,8) + '_' + (f.name || 'file').replace(/[^\w.\-]/g,'_').slice(0,60);
+      // 对象键与下载、清理时的路径校验一致。展示名称仍用原文件名。
+      const filename = (f.name || 'file').replace(/[^\w.\-]/g, '_').replace(/\.{2,}/g, '.').slice(0, 60);
+      const key = 'fb/' + Date.now() + '_' + Math.random().toString(36).slice(2,8) + '_' + filename;
       await bucket.put(key, await f.arrayBuffer(), { httpMetadata: { contentType: type } });
       fkeys.push({ key, name: String(f.name || 'file').slice(0, 120), type, size: f.size });
     }
@@ -3238,43 +3240,75 @@ async function handleFeedbackSubmit(request, env, originInfo) {
 
 async function handleAdminFeedbacks(request, env){
   if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  const siteFilter = new URL(request.url).searchParams.get('site') || '';
+  const site = new URL(request.url).searchParams.get('site') || '';
+  try {
+    const { feedbacks, incomplete } = await latestFeedbacks(env.FEEDBACK_KV, site);
+    if (incomplete && !feedbacks.length) return feedbackReadFailure();
+    return json({ ok:true, feedbacks, incomplete });
+  } catch {
+    return feedbackReadFailure();
+  }
+}
+function feedbackReadFailure() {
+  return json({ ok:false, error:'反馈列表读取失败，请稍后重新加载' }, 503);
+}
+
+function feedbackIdOk(id) {
+  return typeof id === 'string' && id.length <= 512 && /^fb_[0-9a-zA-Z_]+$/.test(id);
+}
+
+// 旧记录可能没有在正文里重复保存编号。以 KV 键为准，拒绝编号冲突的记录。
+function parseFeedbackRecord(id, raw) {
+  let item;
+  try { item = JSON.parse(raw); } catch { return null; }
+  if (!item || typeof item !== 'object' || Array.isArray(item) ||
+      (item.id != null && item.id !== id) ||
+      (item.files != null && !Array.isArray(item.files))) return null;
+  item.id = id;
+  item.files ??= [];
+  return item;
+}
+
+async function latestFeedbacks(kv, siteFilter) {
   // New feedback stores listable metadata. Legacy/shared entries still use their stored
   // body for site/time; never infer chronology from the key. Stable ties follow KV list order.
   const best = [], indexed = [];
-  let order = 0;
+  let order = 0, incomplete = false;
   const byNewest = (a, b) => b.t - a.t || a.order - b.order;
   async function readRows(keys) {
     for (let i = 0; i < keys.length; i += 100) {
       const chunk = keys.slice(i, i + 100);
       const rows = await readAdminKeyBatch(kv, chunk.map(k => k.name));
       for (const k of chunk) {
-        try {
-          const it = JSON.parse(rows.get(k.name));
-          if (!it || (siteFilter && it.site !== siteFilter)) continue;
-          best.push({ order:k.order, id:it.id, site:it.site, text:it.text||'', contact:it.contact||'',
-            ip:it.ip||'', cc:it.cc||'', t:it.t||0, files:it.files||[] });
-        } catch (_) {}
+        const it = parseFeedbackRecord(k.name, rows.get(k.name));
+        if (!it) {
+          incomplete = true;
+          continue;
+        }
+        if (siteFilter && it.site !== siteFilter) continue;
+        best.push({ order:k.order, id:it.id, site:it.site, text:it.text||'', contact:it.contact||'',
+          ip:it.ip||'', cc:it.cc||'', t:it.t||0, files:it.files });
       }
       best.sort(byNewest);
       if (best.length > 100) best.length = 100;
     }
   }
-  try {
-    let cursor;
-    do {
-      const page = await kv.list({ prefix:'fb_', cursor }), legacy = [];
-      for (const key of page.keys) {
-        const k = { name:key.name, order:order++ }, md = key.metadata;
-        if (md?.fbIndex === 1 && typeof md.site === 'string' && Number.isFinite(md.t)) {
-          if (!siteFilter || md.site === siteFilter) indexed.push({ ...k, t:md.t });
-        } else legacy.push(k);
-      }
-      await readRows(legacy);
-      cursor = page.list_complete ? undefined : page.cursor;
-    } while (cursor);
-  } catch (_) {}
+  let cursor;
+  do {
+    const page = await kv.list({ prefix:'fb_', cursor }), legacy = [];
+    for (const key of page.keys) {
+      const k = { name:key.name, order:order++ }, md = key.metadata;
+      if (md?.fbIndex === 1 && typeof md.site === 'string' && Number.isFinite(md.t)) {
+        if (!siteFilter || md.site === siteFilter) indexed.push({ ...k, t:md.t });
+      } else legacy.push(k);
+    }
+    await readRows(legacy);
+    if (page.list_complete === false && (!page.cursor || page.cursor === cursor)) {
+      incomplete = true;
+      break;
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
   indexed.sort(byNewest);
   for (let i = 0; i < indexed.length; i += 100) {
     const tail = best.length === 100 ? best[99] : null;
@@ -3282,35 +3316,65 @@ async function handleAdminFeedbacks(request, env){
     const chunk = indexed.slice(i, i + 100).filter(k => !tail || byNewest(k, tail) < 0);
     await readRows(chunk);
   }
-  return json({ ok: true, feedbacks: best.map(({ order, ...item }) => item) });
+  return { feedbacks:best.map(({ order, ...item }) => item), incomplete };
 }
-// 批量删除反馈（含 R2 附件）
-async function handleAdminFeedbackDelete(request, env){
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  let body;
-  try { body = await request.json(); } catch { return json({ ok: false, error: '格式错误' }, 400); }
-  const ids = Array.isArray(body.ids) ? body.ids.slice(0,100) : [];
+
+// 早期上传器允许文件名带连续句点，仅清理符合当时格式且不含子路径的旧对象。
+function feedbackCleanupKeyOk(key) {
+  return feedbackFileKeyOk(key) ||
+    (typeof key === 'string' && /^fb\/\d{13}_[a-z0-9]{6}_[\w.-]{1,60}$/.test(key));
+}
+
+// 原记录的 files 就是清理清单。在 R2 全部确认之前不能删除 KV 记录。
+// 失败后仍可用同一 id 重试，R2 删除已不存在的对象也是幂等的。
+async function deleteFeedback(env, id) {
   const kv = env.FEEDBACK_KV;
-  const bucket = env.FEEDBACK_BUCKET;
-  let n = 0;
-  for (const rawId of ids) {
-    const id = String(rawId || '');
-    if (!/^fb_[0-9a-zA-Z_]+$/.test(id)) continue;
+  try {
+    const raw = await kv.get(id);
+    if (raw == null) return { id, status:'missing' };
+    const item = parseFeedbackRecord(id, raw);
+    if (!item || item.files.some(file => !feedbackCleanupKeyOk(file?.key))) {
+      return { id, status:'failed', error:'附件清单异常，请检查记录' };
+    }
+    const keys = new Set(item.files.map(file => file.key));
+    if (keys.size && !env.FEEDBACK_BUCKET) {
+      return { id, status:'pending', error:'附件存储不可用' };
+    }
     try {
-      const raw = await kv.get(id);
-      if (raw && bucket) {
-        try {
-          const it = JSON.parse(raw);
-          for (const f of (it.files || [])) {
-            if (f.key) { try { await bucket.delete(f.key); } catch(e){} }
-          }
-        } catch(e){}
-      }
-      await kv.delete(id);
-      n++;
-    } catch(e){}
+      for (const key of keys) await env.FEEDBACK_BUCKET.delete(key);
+    } catch {
+      return { id, status:'pending', error:'附件清理未完成' };
+    }
+    await kv.delete(id);
+    return { id, status:'deleted' };
+  } catch {
+    return { id, status:'failed', error:'反馈记录读写失败' };
   }
-  return json({ ok: true, deleted: n });
+}
+
+async function handleAdminFeedbackDelete(request, env) {
+  if (!(await adminAuth(request, env))) return json({ ok:false, error:'无权' }, 403);
+  const body = await request.json().catch(() => null);
+  if (!Array.isArray(body?.ids) || !body.ids.length || body.ids.length > 100) {
+    return json({ ok:false, error:'每次请选择 1 到 100 条反馈' }, 400);
+  }
+  const ids = [...new Set(body.ids)];
+  const results = [];
+  // 限制并发数，保持返回顺序，避免一次发出上百个存储请求。
+  for (let i = 0; i < ids.length; i += 4) {
+    const batch = ids.slice(i, i + 4).map(id => feedbackIdOk(id)
+      ? deleteFeedback(env, id)
+      : { id:null, status:'failed', error:'反馈编号无效' });
+    results.push(...await Promise.all(batch));
+  }
+  const counts = { deleted:0, missing:0, pending:0, failed:0 };
+  for (const row of results) counts[row.status]++;
+  const ok = !counts.pending && !counts.failed;
+  const response = { ok, ...counts, results };
+  if (ok) return json(response);
+  const invalid = results.some(row => row.id === null);
+  response.error = invalid ? '部分反馈编号无效' : '部分反馈未删除，请重试';
+  return json(response, invalid ? 400 : 503);
 }
 
 function getDeviceId(request){
@@ -3700,17 +3764,19 @@ async function handleAdminBlacklist(request, env){  if (!(await adminAuth(reques
 async function handleFeedbackList(request, env) {
   if (!(await isAdminCookie(request, env))) return json({ ok: false, error: '无权访问' }, 403);
   const kv = env.FEEDBACK_KV;
-  if (!kv) return json({ ok: true, items: [] });
-  const list = await kv.list({ prefix: 'fb_' });
-  const items = [];
-  for (const k of list.keys.slice(0, 100)) {
-    try {
-      const v = await kv.get(k.name);
-      if (v) items.push(JSON.parse(v));
-    } catch {}
+  try {
+    const list = await kv.list({ prefix: 'fb_' });
+    const items = [];
+    for (const k of list.keys.slice(0, 100)) {
+      const item = parseFeedbackRecord(k.name, await kv.get(k.name));
+      if (!item) return feedbackReadFailure();
+      items.push(item);
+    }
+    items.sort((a,b) => (b.t||0) - (a.t||0));
+    return json({ ok:true, items:items.slice(0, 50) });
+  } catch {
+    return feedbackReadFailure();
   }
-  items.sort(function(a,b){ return (b.t||0) - (a.t||0); });
-  return json({ ok: true, items: items.slice(0, 50) });
 }
 
 async function handleFeedbackDelete(request, env) {
@@ -3718,17 +3784,10 @@ async function handleFeedbackDelete(request, env) {
   if (!adminSameOrigin(request)) return json({ ok: false, error: '禁止跨站请求' }, 403);
   const url = new URL(request.url);
   const id = url.searchParams.get('id') || '';
-  if (!/^fb_[0-9a-zA-Z_]+$/.test(id)) return json({ ok: false, error: '无效ID' }, 400);
-  const kv = env.FEEDBACK_KV;
-  if (kv) {
-    try {
-      const raw = await kv.get(id);
-      const it = raw ? JSON.parse(raw) : null;
-      if (it && env.FEEDBACK_BUCKET) for (const f of (it.files || [])) { if (feedbackFileKeyOk(f && f.key)) { try { await env.FEEDBACK_BUCKET.delete(f.key); } catch (e) {} } }
-    } catch (e) {}
-    await kv.delete(id);
-  }
-  return json({ ok: true });
+  if (!feedbackIdOk(id)) return json({ ok: false, error: '无效ID' }, 400);
+  const result = await deleteFeedback(env, id);
+  if (result.error) return json({ ok:false, error:result.error, status:result.status }, 503);
+  return json({ ok:true, status:result.status });
 }
 
 async function handleFeedbackFile(request, env) {
