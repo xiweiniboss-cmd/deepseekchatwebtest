@@ -1,3 +1,4 @@
+import { siteAssets } from './site-assets.mjs';
 import { makeD1, seedAccount } from './d1-shim.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -76,8 +77,10 @@ test('word matcher and includes agree on raw/normalized channels; cache is reuse
   assert.equal(loads,1);
 });
 test('served admin loads only active panes and expands/copies exact text from a bounded preview', async () => {
-  const html=await (await worker.fetch(request('/admin'),{})).text();
-  const source=html.match(/<script>([\s\S]*?)<\/script>/)[1];const ids=new Map(),urls=[];let copied='';
+  const html=await (await worker.fetch(request('/admin'),{ASSETS:siteAssets})).text();
+  assert.ok(html.includes('src="/admin-console.js?'));
+  const source=await fs.readFile(new URL('../admin-console.js',import.meta.url),'utf8');
+  const ids=new Map(),urls=[];let copied='';
   const element=()=>{ const classes=new Set();return {style:{}, children:[],textContent:'',value:'',attrs:{},
     classList:{add(...names){for(const n of names)classes.add(n)},remove(n){classes.delete(n)},contains(n){return classes.has(n)},toggle(n,force){const val=force===undefined?!classes.has(n):force;val?classes.add(n):classes.delete(n);return val}},
     addEventListener(){},querySelectorAll(){return []},setAttribute(k,v){this.attrs[k]=v},appendChild(v){this.children.push(v);return v},append(...els){this.children.push(...els)},scrollIntoView(){} }; };

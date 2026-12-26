@@ -35,7 +35,7 @@ function memDB() {
       let args = [];
       const st = {
         bind(...a) { args = a; return st; },
-        async run() { if (/^\s*(INSERT|DELETE)/i.test(sql)) writes.push({ sql, args }); return { meta: { changes: 1 } }; },
+        async run() { if (/^\s*(INSERT|DELETE)/i.test(sql)) writes.push({ sql, args }); return { success: true, meta: { changes: 1 } }; },
         async first() { return null; },
         async all() { return { results: [] }; },
       };
@@ -158,3 +158,42 @@ test('词库读取失败拒绝验名，恢复后复用词库并识别变形昵�
   assert.equal((await check('０．８．Ｘ．Ｚ')).status, 400);
   assert.equal(reads, 2);
 });
+
+for (const [action, table, body, value] of [
+  ['delete-entry', 'zhijia_scores', { device:'demo' }, 'demo'],
+  ['reset', 'zhijia_scores', {}],
+  ['delete-record', 'zhijia_records', { key:'zhijia_rec_demo' }, 'zhijia_rec_demo'],
+  ['clear-records', 'zhijia_records', {}],
+]) {
+  test('智驾管理 ' + action + ' 区分写入失败、成功和重复删除', async () => {
+    const env = makeEnv();
+    const send = () => call(env, '/api/admin/zhijia/' + action, {
+      method:'POST', headers:{origin:ZJ,'X-Admin-Key':KEY}, body
+    });
+    const db = env.DB;
+    const ok = await send();
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), {ok:true,deleted:1});
+    const write = db.writes.at(-1);
+    assert.ok(write.sql.startsWith('DELETE FROM ' + table));
+    assert.deepEqual(write.args, value ? [value] : []);
+    assert.equal(write.sql.includes('WHERE'), !!value);
+
+    const mock = result => ({
+      prepare() { return {
+        bind() { return this; },
+        async run() { if (result instanceof Error) throw result; return result; }
+      }; }
+    });
+    env.DB = mock({success:true,meta:{changes:0}});
+    assert.deepEqual(await (await send()).json(), {ok:true,deleted:0});
+    for (const failure of [null, mock(new Error('offline')), mock({success:false,meta:{changes:0}}),
+      mock({meta:{changes:1}}), mock({success:true,meta:{changes:-1}}), mock({})]) {
+      env.DB = failure;
+      const res = await send();
+      assert.equal(res.status, 503);
+      assert.equal(res.headers.get('access-control-allow-origin'), ZJ);
+      assert.equal((await res.json()).ok, false);
+    }
+  });
+}

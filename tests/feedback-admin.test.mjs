@@ -99,7 +99,10 @@ test('后台接口：?key= 不再有效，只认 Cookie；写操作要求同源'
   assert.equal((await call(env, '/api/admin/feedbacks', { method: 'DELETE', cookie, body: { ids: ['fb_1731000000000abc'] }, headers: { origin: 'https://evil.example' } })).status, 403);
   assert.ok(env.FEEDBACK_KV.m.has('fb_1731000000000abc'));
   const d = await call(env, '/api/admin/feedbacks', { method: 'DELETE', cookie, body: { ids: ['fb_1731000000000abc', 'sess_secret'] }, headers: { origin: SELF } });
-  assert.equal((await d.json()).deleted, 1);
+  assert.equal(d.status, 400);
+  const batch = await d.json();
+  assert.deepEqual([batch.ok,batch.deleted,batch.failed],[false,1,1]);
+  assert.deepEqual(batch.results.map(r=>r.status),['deleted','failed']);
   assert.ok(!env.FEEDBACK_KV.m.has('fb_1731000000000abc'));
   assert.ok(env.FEEDBACK_KV.m.has('sess_secret'), '非反馈键不能被删');
   assert.deepEqual(env.FEEDBACK_BUCKET.deleted, ['fb/1_a.svg']);
@@ -128,7 +131,10 @@ test('/admin：旧书签 ?key= 换 Cookie 并跳转去掉密码；跨站带来�
   const html = await page.text();
   assert.ok(!/encodeURIComponent\(K\)/.test(html));
   assert.ok(!/key=" *\+/.test(html));
-  assert.ok(html.includes('/api/admin/login'));
+  assert.ok(html.includes('/admin-console.js?'));
+  const script = fs.readFileSync(path.join(here, '..', 'admin-console.js'), 'utf8');
+  assert.ok(script.includes('/api/admin/login'));
+  assert.ok(!script.includes('encodeURIComponent(K)'));
 });
 
 test('退出登录清除 Cookie', async () => {
@@ -378,4 +384,153 @@ test('桌宠计费时段使用北京时间、后台节假日与精确的切换�
     assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.deepEqual(await response.json(), { period, serverTime: bj(stamp), nextChangeAt: bj(boundary) });
   }
+});
+
+test('后台入口只从 Pages 读取模板，别名回到同一入口，模板缺失时不会显示聊天首页', async () => {
+  const env = makeEnv();
+  const calls = [];
+  env.ASSETS = { fetch(r) {
+    calls.push([new URL(r.url).pathname, new URL(r.url).search, [...r.headers]]);
+    return siteAssets.fetch(r);
+  } };
+  for (const alias of ['/admin.html','/admin/']) {
+    const r = await call(env, alias);
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get('location'), '/admin');
+  }
+  const r = await call(env, '/admin?err=wrong', {cookie:'fixture'});
+  const html = await r.text();
+  assert.deepEqual(calls, [['/admin','',[]]]);
+  assert.match(html, /id="admin-console"/);
+  assert.match(html, /admin-base\.css/);
+  assert.match(html, /admin-closure\.css/);
+  assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(await (await call(env,'/admin',{method:'HEAD'})).text(),'');
+  for (const fetch of [() => new Response('chat'), () => new Response(null, {status:404}), () => { throw Error('offline'); }]) {
+    const missing = await call(makeEnv({ASSETS:{fetch}}), '/admin');
+    assert.equal(missing.status, 503);
+    assert.equal(missing.headers.get('cache-control'), 'no-store');
+  }
+});
+
+const feedbackId = 'fb_1731000000000abc';
+async function feedbackAdmin(env) {
+  const cookie = await login(env);
+  return (ids, path = '/api/admin/feedbacks') => call(env, path, {
+    cookie, headers:{origin:SELF}, method:ids ? 'DELETE' : 'GET',
+    body:ids ? {ids} : undefined
+  });
+}
+
+test('反馈列表区分读取失败、部分可用和空列表', async () => {
+  const env = makeEnv(), request = await feedbackAdmin(env), kv = env.FEEDBACK_KV;
+  const list = kv.list, get = kv.get;
+  kv.list = async () => { throw Error('offline'); };
+  for (const path of ['/api/admin/feedbacks','/api/feedback']) {
+    const failed = await request(null,path);
+    assert.equal(failed.status,503);
+    assert.equal((await failed.json()).ok,false);
+  }
+  kv.list = list;
+  kv.get = async k => { if (Array.isArray(k) || k === feedbackId) throw Error('read failed'); return get(k); };
+  assert.equal((await request()).status,503);
+  kv.m.set('fb_second',JSON.stringify({id:'fb_second',text:'readable'}));
+  const partial = await (await request()).json();
+  assert.equal(partial.incomplete,true);
+  assert.deepEqual(partial.feedbacks.map(f=>f.id),['fb_second']);
+  kv.get = get;
+  kv.m.delete(feedbackId); kv.m.delete('fb_second');
+  const empty = await (await request()).json();
+  assert.deepEqual(empty,{ok:true,feedbacks:[],incomplete:false});
+});
+
+test('混合批次在 R2 失败后保留清单并重试，重复 id 只处理一次', async () => {
+  const env = makeEnv(), request = await feedbackAdmin(env), kv = env.FEEDBACK_KV, bucket = env.FEEDBACK_BUCKET;
+  const item = JSON.parse(kv.m.get(feedbackId));
+  item.files.push({ key:'fb/2_b.png' });
+  kv.m.set(feedbackId,JSON.stringify(item));
+  kv.m.set('fb_good',JSON.stringify({id:'fb_good',files:[]}));
+  kv.m.set('fb_broken','{bad');
+  const remove = bucket.delete.bind(bucket);
+  bucket.delete = async key => { if(key==='fb/2_b.png') throw Error('R2 down'); return remove(key); };
+  const result = await request([feedbackId,'fb_good','fb_broken','fb_gone',feedbackId]);
+  assert.equal(result.status,503);
+  const data=await result.json();
+  assert.deepEqual([data.ok,data.deleted,data.pending,data.failed,data.missing],[false,1,1,1,1]);
+  assert.deepEqual(data.results.map(x=>x.status), ['pending','deleted','failed','missing']);
+  assert.ok(kv.m.has(feedbackId) && kv.m.has('fb_broken') && !kv.m.has('fb_good'));
+  assert.ok(bucket.m.has('fb/2_b.png'));
+  bucket.delete=remove;
+  const retry = await (await request([feedbackId])).json();
+  assert.equal(retry.deleted,1);
+  assert.ok(!kv.m.has(feedbackId) && !bucket.m.has('fb/1_a.svg') && !bucket.m.has('fb/2_b.png'));
+  const again = await (await request([feedbackId])).json();
+  assert.deepEqual([again.ok,again.deleted,again.missing],[true,0,1]);
+});
+
+test('反馈删除遇到 KV 故障、无附件存储或错误清单时不得误报成功', async () => {
+  const env=makeEnv(), request=await feedbackAdmin(env), kv=env.FEEDBACK_KV;
+  const bucket=env.FEEDBACK_BUCKET, remove=kv.delete, get=kv.get;
+  kv.get = async k => { if(k===feedbackId) throw Error('read failed');return get(k); };
+  assert.equal((await request([feedbackId])).status,503);
+  kv.get=get;
+  env.FEEDBACK_BUCKET=null;
+  const pending=await (await request([feedbackId])).json();
+  assert.equal(pending.pending,1);
+  env.FEEDBACK_BUCKET=bucket;
+  kv.m.set('fb_invalid',JSON.stringify({id:'fb_invalid',files:[{key:'fb/1_a.svg'},{key:'other/secret.txt'}]}));
+  assert.equal((await request(['fb_invalid'])).status,503);
+  assert.deepEqual(bucket.deleted,[]);
+  kv.delete = async () => { throw Error('delete failed'); };
+  const failed=await (await request([feedbackId])).json();
+  assert.deepEqual([failed.ok,failed.failed,failed.deleted],[false,1,0]);
+  assert.ok(kv.m.has(feedbackId));
+  kv.delete=remove;
+  assert.equal((await request([feedbackId])).status,200);
+  assert.ok(!kv.m.has(feedbackId) && bucket.m.has('other/secret.txt'));
+  assert.equal((await request(Array(101).fill('fb_invalid'))).status,400);
+});
+
+test('旧版反馈删除入口也保留未能清理的附件清单',async()=>{
+  const env=makeEnv(), request=await feedbackAdmin(env);
+  const path='/api/feedback?id='+feedbackId;
+  const bucket=env.FEEDBACK_BUCKET;
+  env.FEEDBACK_BUCKET=null;
+  assert.equal((await request([feedbackId],path)).status,503);
+  assert.ok(env.FEEDBACK_KV.m.has(feedbackId));
+  env.FEEDBACK_BUCKET=bucket;
+  assert.equal((await request([feedbackId],path)).status,200);
+  assert.ok(!env.FEEDBACK_KV.m.has(feedbackId));
+});
+
+test('旧反馈以 KV 键补齐缺失编号，冲突记录和异常路径不得删除', async () => {
+  const env = makeEnv(), request = await feedbackAdmin(env), kv = env.FEEDBACK_KV;
+  const key = 'fb/1731000000000_abc123_example..png';
+  kv.m.set('fb_old', JSON.stringify({ text:'旧格式', files:[{key}] }));
+  kv.m.set('fb_conflict', JSON.stringify({ id:feedbackId, files:[] }));
+  const list = await (await request()).json();
+  assert.equal(list.incomplete, true);
+  assert.ok(list.feedbacks.some(row=>row.id==='fb_old'));
+  assert.ok(!list.feedbacks.some(row=>row.id==='fb_conflict'));
+  kv.m.set('fb_path', JSON.stringify({files:[{key:'fb/1731000000000_abc123_../secret'}]}));
+  const data = await (await request(['fb_old','fb_conflict','fb_path'])).json();
+  assert.deepEqual(data.results.map(row=>row.status),['deleted','failed','failed']);
+  assert.deepEqual(env.FEEDBACK_BUCKET.deleted,[key]);
+  assert.ok(kv.m.has('fb_conflict') && kv.m.has('fb_path') && kv.m.has(feedbackId));
+});
+
+test('上传带连续句点的文件名时保持展示名称，附件键可读取并清理', async () => {
+  const env = makeEnv(), request = await feedbackAdmin(env);
+  const name = 'test...png';
+  const res = await call(env, '/api/feedback', {
+    method:'POST', body:fd([[name,'image/png',16]]), headers:{origin:SELF}
+  });
+  assert.equal(res.status,200);
+  const data = await (await request()).json();
+  const row = data.feedbacks.find(item=>item.files[0]?.name===name);
+  const key = row.files[0].key;
+  assert.ok(!key.includes('..'));
+  assert.equal((await request(null,'/api/admin/feedback-file?k='+encodeURIComponent(key))).status,200);
+  assert.equal((await request([row.id])).status,200);
+  assert.ok(!env.FEEDBACK_BUCKET.m.has(key));
 });
