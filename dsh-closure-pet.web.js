@@ -41,7 +41,7 @@
   }
   var SETTINGS_DEFAULTS = Object.freeze({
     mirror: "auto",
-    size: 1,
+    size: 0.7,
     bubble: true,
     // 气泡缩放：100% 为基准；50%–200%
     bubbleScale: BUBBLE_SCALE_BASE,
@@ -63,36 +63,40 @@
     platePosition: "bottom",
     dialogues: {}
   });
+  function numericSetting(value) {
+    if (typeof value === "number") return value;
+    return typeof value === "string" && value.trim() ? Number(value) : NaN;
+  }
   function normalizeSettings(raw, base) {
     const out = { ...base || SETTINGS_DEFAULTS };
     if (!raw || typeof raw !== "object") return out;
     if (raw.mirror === "auto" || raw.mirror === "always" || raw.mirror === "never") out.mirror = raw.mirror;
-    const size = Number(raw.size);
-    if (Number.isFinite(size)) out.size = Math.min(SIZE_MAX, Math.max(SIZE_MIN, size));
+    const size = numericSetting(raw.size);
+    if (Number.isFinite(size) && size > 0) out.size = Math.min(SIZE_MAX, Math.max(SIZE_MIN, size));
     if (typeof raw.bubble === "boolean") out.bubble = raw.bubble;
-    const bubbleScale = Number(raw.bubbleScale);
+    const bubbleScale = numericSetting(raw.bubbleScale);
     if (Number.isFinite(bubbleScale)) {
       out.bubbleScale = Math.min(BUBBLE_SCALE_MAX, Math.max(BUBBLE_SCALE_MIN, bubbleScale));
     }
     if (typeof raw.bubbleTiers === "boolean") out.bubbleTiers = raw.bubbleTiers;
-    const snapStrength = Number(raw.snapStrength);
+    const snapStrength = numericSetting(raw.snapStrength);
     if (Number.isFinite(snapStrength)) {
       out.snapStrength = Math.min(SNAP_STRENGTH_MAX, Math.max(SNAP_STRENGTH_MIN, snapStrength));
     }
-    const opacity = Number(raw.opacity);
+    const opacity = numericSetting(raw.opacity);
     if (Number.isFinite(opacity)) out.opacity = Math.min(1, Math.max(OPACITY_MIN, opacity));
     if (typeof raw.sound === "boolean") out.sound = raw.sound;
-    const volume = Number(raw.volume);
+    const volume = numericSetting(raw.volume);
     if (Number.isFinite(volume)) out.volume = Math.min(1, Math.max(0, volume));
     if (typeof raw.voice === "boolean") out.voice = raw.voice;
     if (raw.voiceLang === "zh" || raw.voiceLang === "ja") out.voiceLang = raw.voiceLang;
-    const voiceVolume = Number(raw.voiceVolume);
+    const voiceVolume = numericSetting(raw.voiceVolume);
     if (Number.isFinite(voiceVolume)) out.voiceVolume = Math.min(1, Math.max(0, voiceVolume));
-    const lowThreshold = Number(raw.lowThreshold);
+    const lowThreshold = numericSetting(raw.lowThreshold);
     if (Number.isFinite(lowThreshold)) out.lowThreshold = Math.min(1e6, Math.max(0, lowThreshold));
-    const idleChatterMinutes = Number(raw.idleChatterMinutes);
+    const idleChatterMinutes = numericSetting(raw.idleChatterMinutes);
     if (Number.isFinite(idleChatterMinutes)) out.idleChatterMinutes = Math.min(1440, Math.max(0, idleChatterMinutes));
-    const idleChatterChance = Number(raw.idleChatterChance);
+    const idleChatterChance = numericSetting(raw.idleChatterChance);
     if (Number.isFinite(idleChatterChance)) out.idleChatterChance = Math.min(1, Math.max(0, idleChatterChance));
     if (typeof raw.plate === "boolean") out.plate = raw.plate;
     if (raw.platePosition === "top" || raw.platePosition === "bottom") out.platePosition = raw.platePosition;
@@ -111,18 +115,9 @@
   var SETTINGS_KEY = "dshcl-settings";
   var DRAG_THRESHOLD_SQ = 36;
   var DRAG_THRESHOLD_TOUCH_SQ = 100;
-  function numOverride(key, fallback) {
-    var raw;
-    try {
-      raw = localStorage.getItem(key);
-    } catch (e) {
-      return fallback;
-    }
-    if (raw === null || raw === "") return fallback;
-    var v = Number(raw);
-    return isFinite(v) && v >= 0 ? v : fallback;
-  }
-  var STARTUP_DELAY = numOverride("dshcl-startup-delay", 5e3);
+  // 网站默认关闭开屏提示。真实的峰谷切换由 periodSeq 独立触发。
+  const STARTUP_NOTICE = document.currentScript?.dataset?.startupNotice === "on";
+  const STARTUP_DELAY = 5000;
   var log = function() {
     try {
       console.info.apply(console, ["[closure-pet]"].concat([].slice.call(arguments)));
@@ -140,6 +135,9 @@
   var settings = { ...SETTINGS_DEFAULTS };
   function loadSettings() {
     try {
+      // 以前的页面把超长延时当作开关。仅清除这一个旧值，不改用户偏好。
+      const legacyDelay = "dshcl-startup-delay";
+      if (localStorage.getItem(legacyDelay) === "86400000000") localStorage.removeItem(legacyDelay);
       var raw = localStorage.getItem(SETTINGS_KEY);
       if (!raw) return;
       var v = JSON.parse(raw);
@@ -437,7 +435,7 @@
     function defaultPos() {
       var s = size();
       var v = viewport();
-      return clampPos(v.w - s.w - 16, 1e9);
+      return clampPos(v.w - s.w - MARGIN, 1e9);
     }
     function loadPos() {
       try {
@@ -602,7 +600,7 @@
           });
           button.addEventListener("click", function() {
             settings2[key] = value;
-            saveSettings2(true);
+            saveSettings2();
             if (onChange) onChange();
             refresh();
           });
@@ -621,7 +619,7 @@
         button.addEventListener("click", function() {
           settings2[key] = !settings2[key];
           sync();
-          saveSettings2(true);
+          saveSettings2();
           if (onChange) onChange();
         });
       }
@@ -631,7 +629,6 @@
         row(label).appendChild(wrap);
         return wrap;
       }
-      let sizeSaveTimer;
       function range(parent, key, min, max, step, onInput) {
         const input = document.createElement("input");
         const text = document.createElement("span");
@@ -654,13 +651,10 @@
           settings2[key] = Math.max(min, Math.min(max, Number(input.value)));
           sync();
           if (onInput) onInput();
-          if (key === "size") {
-            clearTimeout(sizeSaveTimer);
-            sizeSaveTimer = setTimeout(saveSettings2, 250);
-          } else {
-            saveSettings2(false);
-          }
+          if (key !== "size") saveSettings2();
         });
+        // 拖动时只预览大小，松手后立即保存，不依赖可能在刷新时丢失的定时器。
+        if (key === "size") input.addEventListener("change", saveSettings2);
         return input;
       }
       function refresh() {
@@ -2682,29 +2676,61 @@
   }
   // Only the active player owns this queue. User-selected clips always load on demand.
   function createInteractionPrewarm(load) {
-    var names = ["Interact_1", "Interact_2"], index = 0, timer = 0, idle = 0, busy = false, active = false;
-    function cancel() {
-      active = false;
-      clearTimeout(timer); timer = 0;
+    const names = ["Interact_1", "Interact_2"];
+    const login = document.getElementById("loginWrap");
+    const notice = document.getElementById("noticeWrap");
+    const prompt = document.getElementById("flashPrompt");
+    let index = 0, timer = 0, idle = 0, busy = false, active = false, observer = null;
+
+    // 遮罩期间只保留待机显示，主动点击走播放器原本的按需加载路径。
+    function ready() {
+      return active && !document.hidden && !constrainedMedia() &&
+        (!login || login.classList.contains("hide")) &&
+        !notice?.classList.contains("show") && !prompt?.open;
+    }
+    function clearPending() {
+      clearTimeout(timer);
+      timer = 0;
       if (idle && window.cancelIdleCallback) window.cancelIdleCallback(idle);
       idle = 0;
     }
-    function start() {
-      active = true;
-      if (document.hidden || constrainedMedia() || busy || timer || idle || index >= names.length) return;
+    function cancel() {
+      active = false;
+      clearPending();
+      if (observer) observer.disconnect();
+      observer = null;
+    }
+    function next() {
+      idle = 0;
+      if (!ready() || busy || index >= names.length) return;
+      busy = true;
+      const name = names[index++];
+      Promise.resolve().then(() => load(name)).catch(() => {}).finally(() => {
+        busy = false;
+        schedule();
+      });
+    }
+    function schedule() {
+      if (index >= names.length) return cancel();
+      if (!ready()) return clearPending();
+      if (busy || timer || idle) return;
       timer = setTimeout(function() {
         timer = 0;
-        if (!active || document.hidden || constrainedMedia()) return;
-        function next() {
-          idle = 0;
-          if (!active || document.hidden || constrainedMedia()) return;
-          busy = true;
-          Promise.resolve().then(function() { return load(names[index++]); })
-            .catch(function() {}).finally(function() { busy = false; if (active) start(); });
-        }
+        if (!ready()) return;
         if (window.requestIdleCallback) idle = window.requestIdleCallback(next, { timeout: 1500 });
         else next();
       }, index ? 650 : 1500);
+    }
+    function start() {
+      if (index >= names.length || constrainedMedia()) return;
+      active = true;
+      if (!observer && window.MutationObserver) {
+        observer = new MutationObserver(schedule);
+        for (const el of [login, notice, prompt]) {
+          if (el) observer.observe(el, { attributeFilter: [el === prompt ? "open" : "class"] });
+        }
+      }
+      schedule();
     }
     return { start, cancel };
   }
@@ -3692,7 +3718,7 @@
   function createState(deps) {
     var runtime = deps.runtime;
     var refreshBubble = deps.refreshBubble;
-    var scheduleStartup = deps.scheduleStartup;
+    var initialPeriodSeen = false;
     var isBubbleShown = deps.isBubbleShown;
     var lastState = null;
     var toolPlayTimes = [];
@@ -3718,9 +3744,11 @@
       var mode = s.work && s.work.mode;
       var low = !!(s.balance && s.balance.low);
       runtime.setConditions({ low, work: mode || "idle" });
-      if (!prev) {
-        if (s.period) scheduleStartup(s.period === "peak", low);
-      } else {
+      if (!initialPeriodSeen && s.period) {
+        initialPeriodSeen = true;
+        if (STARTUP_NOTICE) deps.scheduleStartup(s.period === "peak");
+      }
+      if (prev) {
         if (s.tools && prev.tools) {
           if (s.tools.ok > prev.tools.ok && Math.random() <= HAPPY_CHANCE && canTool()) {
             runtime.fire("tool-success");
@@ -3742,6 +3770,7 @@
           }
         }
         if (s.periodSeq > prev.periodSeq) {
+          deps.cancelStartup();
           runtime.fire(s.period === "peak" ? "peak_time" : "valley_time");
         }
       }
@@ -4002,10 +4031,7 @@
       }
       if (releaseBoundsBridge) releaseBoundsBridge();
       releaseTapLock(false);
-      if (startupTimer) {
-        clearTimeout(startupTimer);
-        startupTimer = 0;
-      }
+      cancelStartup();
       if (resizeTimer) {
         clearTimeout(resizeTimer);
         resizeTimer = 0;
@@ -4074,6 +4100,7 @@
       if (window.__dshClosurePet.phase !== "running") return;
       if (document.hidden) {
         if (dragApi) dragApi.cancelDrag();
+        cancelStartup();
         stop();
         runtime.setIdleChatterConfig(0, 0);
         clearTimeout(periodBoundaryTimer); periodBoundaryTimer = 0;
@@ -4159,8 +4186,8 @@
     }
     var startupTimer = 0;
     var startupPending = null;
-    function scheduleStartup(peak, low) {
-      startupPending = { peak: !!peak, low: !!low };
+    function scheduleStartup(peak) {
+      startupPending = { peak: !!peak };
       clearTimeout(startupTimer);
       startupTimer = setTimeout(runStartup, STARTUP_DELAY);
     }
@@ -4218,6 +4245,7 @@
       runtime,
       refreshBubble,
       scheduleStartup,
+      cancelStartup,
       isBubbleShown: function() {
         return !!(bubbleApi && bubbleApi.isShown());
       }
@@ -4272,36 +4300,11 @@
             return { mirror: settings.mirror, size: settings.size, bubble: settings.bubble, bubbleScale: settings.bubbleScale, bubbleTiers: settings.bubbleTiers, snapStrength: settings.snapStrength, opacity: settings.opacity, sound: settings.sound, volume: settings.volume, lowThreshold: settings.lowThreshold, idleChatterMinutes: settings.idleChatterMinutes, idleChatterChance: settings.idleChatterChance, plate: settings.plate, platePosition: settings.platePosition, dialogues: settings.dialogues || {} };
           },
           setSettings: function(patch, persist) {
-            if (patch) {
-              if (patch.mirror) settings.mirror = patch.mirror;
-              if (patch.size) settings.size = Number(patch.size);
-              if (typeof patch.bubble === "boolean") settings.bubble = patch.bubble;
-              if (patch.bubbleScale !== void 0) {
-                var bs = Number(patch.bubbleScale);
-                settings.bubbleScale = isFinite(bs) ? Math.min(BUBBLE_SCALE_MAX, Math.max(BUBBLE_SCALE_MIN, bs)) : 100;
-              }
-              if (typeof patch.bubbleTiers === "boolean") settings.bubbleTiers = patch.bubbleTiers;
-              if (patch.snapStrength !== void 0) {
-                var ss = Number(patch.snapStrength);
-                settings.snapStrength = isFinite(ss) ? Math.min(SNAP_STRENGTH_MAX, Math.max(SNAP_STRENGTH_MIN, ss)) : SNAP_STRENGTH_MAX;
-              }
-              if (patch.opacity) settings.opacity = Number(patch.opacity);
-              if (typeof patch.sound === "boolean") settings.sound = patch.sound;
-              if (patch.volume !== void 0) settings.volume = Number(patch.volume);
-              if (typeof patch.voice === "boolean") settings.voice = patch.voice;
-              if (patch.voiceLang === "zh" || patch.voiceLang === "ja") settings.voiceLang = patch.voiceLang;
-              if (patch.voiceVolume !== void 0) settings.voiceVolume = Math.min(1, Math.max(0, Number(patch.voiceVolume)));
-              if (patch.lowThreshold !== void 0) settings.lowThreshold = Math.max(0, Number(patch.lowThreshold));
-              if (patch.idleChatterMinutes !== void 0) settings.idleChatterMinutes = Math.max(0, Number(patch.idleChatterMinutes));
-              if (patch.idleChatterChance !== void 0) settings.idleChatterChance = Math.min(1, Math.max(0, Number(patch.idleChatterChance)));
-              if (typeof patch.plate === "boolean") settings.plate = patch.plate;
-              if (patch.platePosition === "top" || patch.platePosition === "bottom") settings.platePosition = patch.platePosition;
-              if (patch.idleChatterMinutes !== void 0 || patch.idleChatterChance !== void 0) {
-                runtime.setIdleChatterConfig(settings.idleChatterMinutes, settings.idleChatterChance);
-              }
-              if (patch.dialogues && typeof patch.dialogues === "object") settings.dialogues = patch.dialogues;
+            Object.assign(settings, normalizeSettings(patch, settings));
+            if (patch && (patch.idleChatterMinutes !== undefined || patch.idleChatterChance !== undefined)) {
+              runtime.setIdleChatterConfig(settings.idleChatterMinutes, settings.idleChatterChance);
             }
-            saveSettings(persist !== false);
+            if (persist !== false) saveSettings();
             layout();
             repositionForAnchor();
             resolveFlip();
@@ -4335,7 +4338,7 @@
           runStartup,
           cancelStartup,
           get startup() {
-            return { pending: !!startupPending, delay: STARTUP_DELAY };
+            return { enabled: STARTUP_NOTICE, pending: !!startupPending, delay: STARTUP_DELAY };
           },
           get trackTime() {
             return player.currentTime();
@@ -4650,23 +4653,6 @@
     }
   }
   function bindColaBridge(api) {
-    try {
-      api.cancelStartup();
-    } catch (e) {
-    }
-    var sz = api.settings && Number(api.settings.size);
-    if (!isFinite(sz) || sz === 1 || sz === 0.6) {
-      try {
-        api.setSettings({ size: 0.7 }, true);
-      } catch (e) {
-      }
-    }
-    if (api.settings && api.settings.sound !== false && Number(api.settings.volume) <= 0) {
-      try {
-        api.setSettings({ volume: 0.7 }, true);
-      } catch (e) {
-      }
-    }
     if (!api.sounds || api.sounds.ctx !== "running") {
       audioUnlockBound = true;
       document.addEventListener("pointerdown", unlockAudio, true);

@@ -3547,50 +3547,8 @@ else{ showLogin(); }
 syncSiteLoad();
 </script>
 
-<script>
-/* 桌宠：关掉 Harness 开屏峰谷检定；首次打开时把位置放到输入条上方，避免盖住发送键。 */
-(function () {
-  try { localStorage.setItem('dshcl-startup-delay', '86400000000'); } catch (e) {}
-  try {
-    var size = 0.7;
-    var vw = Math.min(window.innerWidth || 0, document.documentElement.clientWidth || 1e9, window.visualViewport && window.visualViewport.width ? window.visualViewport.width : 1e9);
-    if (vw <= 520) size = Math.min(size, Math.max(0.38, Math.min(148, Math.round(vw * 0.36)) / 300));
-    try {
-      var rawSet = localStorage.getItem('dshcl-settings');
-      if (!rawSet) {
-        localStorage.setItem('dshcl-settings', JSON.stringify({ size: 0.7, sound: true, volume: 0.7 }));
-      } else {
-        var cur = JSON.parse(rawSet) || {};
-        if (!isFinite(Number(cur.size)) || Number(cur.size) === 1 || Number(cur.size) === 0.6) {
-          cur.size = 0.7;
-          if (typeof cur.sound !== 'boolean') cur.sound = true;
-          if (!isFinite(Number(cur.volume)) || Number(cur.volume) <= 0) cur.volume = 0.7;
-          localStorage.setItem('dshcl-settings', JSON.stringify(cur));
-        }
-      }
-    } catch (e0) {}
-    if (localStorage.getItem('dshcl-pos')) return;
-    try {
-      var s = JSON.parse(localStorage.getItem('dshcl-settings') || '{}');
-      if (s && isFinite(Number(s.size))) size = Number(s.size);
-    } catch (e2) {}
-    if (vw <= 520) size = Math.min(size, Math.max(0.38, Math.min(148, Math.round(vw * 0.36)) / 300));
-    var cssW = Math.round(300 * size);
-    var cssH = Math.round(cssW * 373.4 / 443.6);
-    var bar = document.getElementById('inputBar');
-    var ts = document.getElementById('chatTsWrap');
-    var top = bar ? bar.getBoundingClientRect().top : window.innerHeight - 120;
-    if (ts && ts.getBoundingClientRect().height && !ts.classList.contains('ts-hide')) {
-      top = Math.min(top, ts.getBoundingClientRect().top);
-    }
-    var y = Math.max(8, Math.round(top - cssH - 4));
-    var x = Math.max(0, Math.min(window.innerWidth, document.documentElement.clientWidth) - cssW - 8);
-    localStorage.setItem('dshcl-pos', JSON.stringify({ x: x, y: y, h: 'right' }));
-  } catch (e) {}
-})();
-</script>
 <script src="/pet-feedback.js?v=20261209-audit" defer></script>
-<script src="/dsh-closure-pet.web.js?v=20261209-audit"></script>
+<script src="/dsh-closure-pet.web.js?v=20261226-settings" data-startup-notice="off"></script>
 
 </body>
 </html>
