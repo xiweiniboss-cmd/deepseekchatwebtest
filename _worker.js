@@ -1549,14 +1549,22 @@ function isPeakTime(ms, holidays){
   return (h >= 9 && h < 12) || (h >= 14 && h < 18);
 }
 // 桌宠与用量记账共用 isPeakTime，包括后台配置的节假日。
-async function handlePricingPeriod(env) {
-  const { holidays } = await getPricing(env);
+async function handlePricingPeriod(env, includeRates = false) {
+  const pricing = await getPricing(env);
+  const { holidays } = pricing;
   const serverTime = Date.now();
   const peak = isPeakTime(serverTime, holidays);
   const hour = 3600000;
   let nextChangeAt = serverTime - serverTime % hour + hour;
   while (isPeakTime(nextChangeAt, holidays) === peak) nextChangeAt += hour;
-  const response = json({ period: peak ? 'peak' : 'valley', serverTime, nextChangeAt });
+  const data = { period: peak ? 'peak' : 'valley', serverTime, nextChangeAt };
+  if (includeRates) {
+    // Publish only the rates shown in the tour. Search is priced per successful request here.
+    const { flash_hit, flash_miss, flash_out, pro_hit, pro_miss, pro_out, peak_mult, search } = pricing;
+    data.rates = { flash_hit, flash_miss, flash_out, pro_hit, pro_miss, pro_out,
+      peak_mult: peak_mult || 1, search: search / 1000 };
+  }
+  const response = json(data);
   response.headers.set('Cache-Control', 'no-store');
   return response;
 }
@@ -5819,7 +5827,7 @@ async function routeRequest(request, env, ctx) {
     if (url.pathname === '/api/admin/pricing') return handleAdminPricing(request, env);
     if (url.pathname === '/api/admin/feedback-file') return handleAdminFeedbackFile(request, env);
     if (url.pathname === '/admin' || url.pathname === '/admin.html' || url.pathname === '/admin/') return serveAdminPage(request, env);
-    if (url.pathname === '/api/pricing-period' && request.method === 'GET') return handlePricingPeriod(env);
+    if (url.pathname === '/api/pricing-period' && request.method === 'GET') return handlePricingPeriod(env, url.searchParams.get('rates') === '1');
     if (url.pathname === '/api/turnstile-key') {
       return json({ ok: true, siteKey: (env.TURNSTILE_SITE_KEY || '').trim() });
     }
