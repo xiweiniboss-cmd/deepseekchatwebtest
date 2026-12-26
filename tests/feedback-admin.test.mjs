@@ -128,7 +128,10 @@ test('/admin：旧书签 ?key= 换 Cookie 并跳转去掉密码；跨站带来�
   const html = await page.text();
   assert.ok(!/encodeURIComponent\(K\)/.test(html));
   assert.ok(!/key=" *\+/.test(html));
-  assert.ok(html.includes('/api/admin/login'));
+  assert.ok(html.includes('/admin-console.js?'));
+  const script = fs.readFileSync(path.join(here, '..', 'admin-console.js'), 'utf8');
+  assert.ok(script.includes('/api/admin/login'));
+  assert.ok(!script.includes('encodeURIComponent(K)'));
 });
 
 test('退出登录清除 Cookie', async () => {
@@ -377,5 +380,32 @@ test('桌宠计费时段使用北京时间、后台节假日与精确的切换�
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.deepEqual(await response.json(), { period, serverTime: bj(stamp), nextChangeAt: bj(boundary) });
+  }
+});
+
+test('后台入口只从 Pages 读取模板，别名回到同一入口，模板缺失时不会显示聊天首页', async () => {
+  const env = makeEnv();
+  const calls = [];
+  env.ASSETS = { fetch(r) {
+    calls.push([new URL(r.url).pathname, new URL(r.url).search, [...r.headers]]);
+    return siteAssets.fetch(r);
+  } };
+  for (const alias of ['/admin.html','/admin/']) {
+    const r = await call(env, alias);
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get('location'), '/admin');
+  }
+  const r = await call(env, '/admin?err=wrong', {cookie:'fixture'});
+  const html = await r.text();
+  assert.deepEqual(calls, [['/admin','',[]]]);
+  assert.match(html, /id="admin-console"/);
+  assert.match(html, /admin-base\.css/);
+  assert.match(html, /admin-closure\.css/);
+  assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(await (await call(env,'/admin',{method:'HEAD'})).text(),'');
+  for (const fetch of [() => new Response('chat'), () => new Response(null, {status:404}), () => { throw Error('offline'); }]) {
+    const missing = await call(makeEnv({ASSETS:{fetch}}), '/admin');
+    assert.equal(missing.status, 503);
+    assert.equal(missing.headers.get('cache-control'), 'no-store');
   }
 });
