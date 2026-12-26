@@ -54,12 +54,13 @@ async function page(options={}){
    if(route.request().url().startsWith('https://challenges.cloudflare.com/turnstile/')&&needsChallenge) return route.fulfill({contentType:'text/javascript',body:'window.tsWidgets=[];window.turnstile={render(node,o){let id=tsWidgets.push(o);node.appendChild(document.createElement("span"));return id},getResponse(){return "test-solved"},reset(){}};'});
    await route.abort();
  });
- await ctx.addInitScript(({login,sprite,saveData})=>{
+ await ctx.addInitScript(({login,sprite,saveData,firstVisit})=>{
    if(login){localStorage.setItem('ds_token','fixture-token');localStorage.setItem('ds_user','tester');}
-   localStorage.setItem('ds_notice_ver','V2.0-christmas-2026');
+   if(!firstVisit) localStorage.ds_flash_1214_seen='1';
+   if(!firstVisit) localStorage.setItem('ds_notice_ver','V2.0-christmas-2026');
    if(sprite) window.__dshForceSafariAlpha=true;
    if(saveData) Object.defineProperty(navigator,'connection',{value:{saveData:true,effectiveType:'4g'}});
- },{login:!options.loginForm,sprite:!!options.sprite,saveData:!!options.saveData});
+ },{firstVisit:options.firstVisit,login:!options.loginForm,sprite:!!options.sprite,saveData:!!options.saveData});
  const pg=await ctx.newPage();
  const errors=[];pg.on('pageerror',e=>errors.push(e.message));
  await pg.goto(origin+'/');return {ctx,pg,errors}
@@ -67,6 +68,32 @@ async function page(options={}){
 const until=async fn=>{for(let i=0;i<100;i++){if(fn())return;await new Promise(r=>setTimeout(r,35));}throw new Error('fixture timeout');};
 const fence=String.fromCharCode(96).repeat(3);
 try {
+ const first=await page({firstVisit:true});
+ const prompt=first.pg.locator('#flashPrompt');
+ const model=first.pg.locator('#modelSel');
+ assert.equal(await prompt.isVisible(),false);
+ await first.pg.locator('#noticeHide').check();
+ await first.pg.locator('#noticeOk').click();
+ await prompt.locator('svg').waitFor();
+ await prompt.getByText('暂时不需要').click();
+ assert.equal(await model.inputValue(),'deepseek-v4-flash');
+ await first.pg.reload();
+ assert.equal(await prompt.isVisible(),false);
+ await model.selectOption('deepseek-v4-pro');
+ await prompt.getByText('暂时不需要').click();
+ assert.equal(await model.inputValue(),'deepseek-v4-pro');
+ await model.selectOption('deepseek-v4-flash');
+ assert.equal(await prompt.isVisible(),false);
+ await model.selectOption('deepseek-v4-pro');
+ await prompt.getByRole('button',{name:'切换'}).click();
+ await first.pg.waitForFunction(()=>localStorage.ds_model==='deepseek-v4-flash');
+ assert.equal(await model.inputValue(),'deepseek-v4-flash');
+ await model.selectOption('deepseek-v4-pro');
+ await first.pg.keyboard.press('Escape');
+ await prompt.waitFor({state:'hidden'});
+ assert.equal(await model.inputValue(),'deepseek-v4-pro');
+ assert.deepEqual(first.errors,[]);
+ await first.ctx.close();
  const {pg,ctx,errors}=await page();
  // The original welcome footprint must contain the entire wave, including on phones.
  await pg.locator('#newBtn').click();
