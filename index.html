@@ -83,18 +83,6 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 #noticeWrap .nrow{ display:flex; align-items:center; gap:8px; margin:14px 0 12px; font-size:13px; color:var(--muted); cursor:pointer; }
 #noticeWrap .nrow input{ width:16px; height:16px; accent-color:var(--acc); }
 #noticeWrap .btn-ok{ width:100%; border:none; border-radius:12px; padding:13px 0; font-size:15px; font-weight:600; background:var(--acc); color:#fff; cursor:pointer; }
-#loginWrap{ position:fixed; inset:0; z-index:100; background:var(--bg); display:flex; align-items:center; justify-content:center; padding:20px; }
-#loginWrap.hide{ display:none; }
-#loginBox{ background:var(--card); border:1px solid #2c2c36; border-radius:18px; padding:28px 24px; width:100%; max-width:340px; text-align:center; }
-#loginBox h2{ margin:0 0 6px; font-size:20px; }
-#loginBox p{ color:var(--muted); font-size:13px; margin:0 0 18px; line-height:1.7; }
-#loginBox input{ width:100%; background:#101016; border:1px solid #2c2c36; border-radius:12px; color:var(--text); font-size:16px; padding:13px; outline:none; margin-bottom:12px; text-align:center; letter-spacing:1px; }
-#loginBox input:focus{ border-color:var(--acc); }
-#loginBox .lrow{ display:flex; gap:10px; margin-top:6px; }
-#loginBox .lbtn{ flex:1; border:none; border-radius:12px; font-size:15px; padding:13px 0; cursor:pointer; font-weight:600; }
-#loginBox .l-login{ background:var(--acc); color:#fff; }
-#loginBox .l-reg{ background:#2a2a34; color:var(--text); }
-#loginErr{ display:none; color:#ff8ba0; font-size:13px; margin-top:10px; }
 #userBadge{ cursor:pointer; }
 /* The native modal layer stays above the movable pet and its feedback invite. */
 #userModal{ padding:0; border:0; margin:auto; max-width:none; max-height:none; background:transparent; color:var(--text); }
@@ -606,11 +594,11 @@ body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-stick
 @media (max-width:480px){ .ds-welcome{ gap:14px; } .ds-welcome .ds-wl-logo{ width:54px; } .ds-welcome .ds-wl-line{ font-size:19px; height:30px; line-height:30px; } }
 @media (prefers-reduced-motion: reduce){ .ds-welcome{ animation:none; } .ds-welcome .ds-wl-caret{ display:none; } }
 html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-position:center}
-html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rgba(10,11,22,.83)) center/cover no-repeat,var(--cola-wallpaper) var(--cola-wallpaper-position)/cover no-repeat #0a0b16 !important;}
 @media (max-width: 600px) and (orientation: portrait){html.cl-on-cola{--cola-wallpaper-position:74% center}}
 </style>
 
-<link rel="stylesheet" href="closure-on-cola.css?v=20261209-audit">
+<link rel="stylesheet" href="closure-on-cola.css?v=20261227-welcome">
+<link rel="stylesheet" href="/welcome/entry.css?v=1">
 <link rel="stylesheet" href="/pet-feedback.css?v=20261209-audit">
 </head>
 <body>
@@ -754,19 +742,89 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
     <div style="text-align:center;margin-top:10px;font-size:12px;color:var(--muted);">当前网站版本：V2.0</div>
   </div>
 </div>
-<div id="loginWrap">
-  <div id="loginBox">
-    <h2>可乐站·DeepSeek</h2><p style="font-size:13px;color:var(--muted);margin:6px 0 18px">🔐 登录</p>
-    <p>用户名：1-8个字母<br>密码：1-10位数字<br>聊天记录云端保存，换设备不丢</p>
-    <input id="loginUser" maxlength="8" placeholder="用户名" autocomplete="off" autocapitalize="off">
-    <input id="loginPass" type="password" maxlength="10" inputmode="numeric" placeholder="密码">
-    <div class="lrow">
-      <button class="lbtn l-reg" id="regBtn" onclick="doAuth('register')">注册</button>
-      <button class="lbtn l-login" id="loginBtn" onclick="doAuth('login')">登录</button>
+<dialog id="loginWrap" aria-label="可乐站">
+  <div class="entry-top">
+    <div class="entry-brand">
+      <svg width="38" height="38" viewBox="0 0 24 24" shape-rendering="crispEdges" aria-hidden="true">
+        <path fill="#fff" d="M15 1h6v2h-5v4h4v2h2v2h-2v6h-1v5h-1v1H6v-1H5v-5H4v-6H2V9h2V7h10V3h1z"/>
+        <path fill="#92b9fc" d="M5 8h14v1H5zm-1 2h16v1H4zm12 1h3v6h-1v4h-2zM7 21h10v1H7z"/>
+        <path fill="#ff647f" d="M5 11h13v5h-1v5H7v-5H6v-3H5z"/>
+        <path fill="#c4396c" d="M16 11h3v5h-1v5h-2zM7 20h10v1H7z"/>
+        <path fill="#fff" d="M6 12h1v2H6zm1 3h3v-1h3v-1h3v2h-2v1h-3v1H7z"/>
+      </svg>
+      <b>可乐站</b><span>DeepSeek</span>
     </div>
-    <div id="loginTs" style="display:flex;justify-content:center;margin:4px 0 8px;min-height:65px"></div><div id="loginErr"></div>
+    <button id="entrySkip" type="button" hidden>直接登录
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg>
+    </button>
+    <button id="entryBack" type="button" hidden>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 3l-7 7 7 7M1 10h18"/></svg>返回介绍
+    </button>
   </div>
-</div>
+
+  <div id="entryTour" hidden>
+    <div id="entryPages" role="region" tabindex="0" aria-label="网站介绍，共四页">
+      <section class="entry-page" aria-labelledby="entryHello">
+        <div class="entry-copy">
+          <h2 id="entryHello">你好，<br>这里是<span>可乐站</span></h2>
+          <p>和 DeepSeek 聊天、写作、解题。<br>遇到看不懂的图，发上来一起研究。</p>
+          <button class="entry-primary entry-next" type="button">开始探索</button>
+        </div>
+      </section>
+      <section class="entry-page" aria-labelledby="entrySearch">
+        <div class="entry-copy">
+          <h2 id="entrySearch">搜一搜，<br>再<span>想深一点</span></h2>
+          <p>打开联网搜索，查找最新资料。<br>遇到难题，调高推理等级，一步步拆解。</p>
+          <button class="entry-primary entry-next" type="button">继续探索</button>
+        </div>
+      </section>
+      <section class="entry-page" aria-labelledby="entryCloud">
+        <div class="entry-copy">
+          <h2 id="entryCloud">换台设备，<br>也能<span>接着聊</span></h2>
+          <p>聊天记录自动保存在云端。<br>换个设备登录同一账号，接着上次聊。</p>
+          <button class="entry-primary entry-next" type="button">继续探索</button>
+        </div>
+      </section>
+      <section class="entry-page" aria-labelledby="entryHi">
+        <div class="entry-copy">
+          <h2 id="entryHi">第一句，<br>想<span>聊点什么？</span></h2>
+          <p>不妨从一个小问题开始。<br>比如，鲸鱼睡觉的时候会做梦吗？</p>
+          <button class="entry-primary" id="entryJoin" type="button">欢迎加入我们</button>
+        </div>
+      </section>
+    </div>
+    <nav id="entrySteps" aria-label="选择介绍页">
+      <span id="entryCount" aria-hidden="true">01</span>
+      <button type="button" aria-label="第 1 页，认识可乐站" aria-current="step"></button>
+      <button type="button" aria-label="第 2 页，联网搜索和推理"></button>
+      <button type="button" aria-label="第 3 页，云端对话"></button>
+      <button type="button" aria-label="第 4 页，欢迎加入我们"></button>
+      <span aria-hidden="true">04</span>
+    </nav>
+  </div>
+
+  <div id="entryAuth">
+    <form id="loginBox" aria-labelledby="entryFormTitle" method="post">
+      <h2 id="entryFormTitle" tabindex="-1" autofocus>登录或注册</h2>
+      <p>第一次来？填好下面两项，点「注册」。</p>
+      <label for="loginUser">用户名</label>
+      <input id="loginUser" maxlength="8" placeholder="1–8 个英文字母" autocomplete="username" autocapitalize="off" spellcheck="false">
+      <label for="loginPass">密码</label>
+      <div class="entry-password">
+        <input id="loginPass" type="password" maxlength="10" inputmode="numeric" autocomplete="current-password" placeholder="1–10 位数字">
+        <button type="button" id="entryReveal" aria-label="显示密码" aria-pressed="false" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12C4 8 7 5 12 5s8 3 10 7c-2 4-5 7-10 7S4 16 2 12Z"/><circle cx="12" cy="12" r="3"/><path d="m3 3 18 18"/></svg>
+        </button>
+      </div>
+      <div id="loginTs"></div>
+      <div id="loginErr" role="status" aria-live="polite"></div>
+      <div class="entry-actions">
+        <button type="button" id="regBtn">注册</button>
+        <button type="submit" class="entry-primary" id="loginBtn">登录</button>
+      </div>
+    </form>
+  </div>
+</dialog>
 
 <div id="fbToast"></div>
 
@@ -872,6 +930,7 @@ html.cl-on-cola:root #loginWrap{background:linear-gradient(rgba(10,11,22,.83),rg
     <button id="newConvBtn" onclick="newConversation()">＋ 新对话</button>
   </div>
 </div>
+<script src="/welcome/entry.js?v=1"></script>
 <script>
 var $ = function(id){ return document.getElementById(id); };
 var messages = []; // {role, content}
@@ -2330,9 +2389,30 @@ function syncSiteLoad(){
   if (authToken && !document.hidden) pollSiteLoad();
 }
 document.addEventListener('visibilitychange', syncSiteLoad);
-function showLogin(){ if (authToken) { doLogout(); loginErr('登录状态已失效，请重新登录。'); return; } updateChatPause(null); closeUserModal(); var w=document.getElementById('loginWrap'); if(w) w.classList.remove('hide'); ensureLoginTs().catch(function(){}); }
-function hideLogin(){ $('loginWrap').classList.add('hide'); offerFlashOnEntry(); }
-function loginErr(m){ var e=document.getElementById('loginErr'); if(e){ e.textContent=m; e.style.display='block'; } }
+function showLogin(){
+  if (authToken) { doLogout(); loginErr('登录状态已失效，请重新登录。'); return; }
+  updateChatPause(null);
+  closeUserModal();
+  var w = $('loginWrap');
+  w.classList.remove('hide');
+  if (!w.open) w.showModal();
+  if (!$('entryAuth').hidden) ensureLoginTs().catch(function(){});
+}
+function hideLogin(){
+  var w = $('loginWrap');
+  w.classList.add('hide');
+  w.close();
+  $('loginErr').style.display = 'none';
+  if (noticePending) { noticePending = false; openNotice(); }
+  offerFlashOnEntry();
+}
+function loginErr(m){
+  var e = $('loginErr');
+  e.textContent = m;
+  e.style.color = '';
+  e.style.display = 'block';
+}
+var noticePending = false;
 var authAttempt = 0;
 async function doAuth(action){
   var attempt = ++authAttempt, epoch = loginEpoch;
@@ -3136,15 +3216,20 @@ function ensureLoginTs(){
   if (!loginTsInit) loginTsInit = window.colaTurnstile.getSiteKey().then(function(key){
     if (!key) return false;
     return window.colaTurnstile.load().then(function(ts){
-      loginTsId = ts.render($('loginTs'), {sitekey:key, theme:'dark'});
+      var host = $('loginTs');
+      loginTsId = ts.render(host, {sitekey:key, theme:'dark', size:host.clientWidth < 300 ? 'compact' : 'normal'});
       return true;
     });
   }).finally(function(){ loginTsInit = null; });
   return loginTsInit;
 }
 function bindLogin(){
-  var pe=document.getElementById('loginPass');
-  if(pe) pe.addEventListener('keydown',function(ev){ if(ev.key==='Enter' && !ev.isComposing && ev.keyCode !== 229) doAuth('login'); });
+  $('loginWrap').addEventListener('cancel', function(event){ event.preventDefault(); });
+  $('loginBox').addEventListener('submit', function(event){
+    event.preventDefault();
+    doAuth('login');
+  });
+  $('regBtn').addEventListener('click', function(){ doAuth('register'); });
   var ub=document.getElementById('userBadge');
   if(ub) ub.onclick=function(){ showUserModal(); };
 }
@@ -3525,7 +3610,8 @@ function openNotice(){ syncChristmasNotice(); var w = document.getElementById('n
   var holidayVersion = NOTICE_VER + '-christmas-2026';
   var holiday = syncChristmasNotice();
   if (holiday) setTimeout(syncChristmasNotice, Math.max(0, christmasNoticeEnd - Date.now()));
-  if (seen !== holidayVersion && (holiday || seen !== NOTICE_VER)) openNotice();
+  // 等用户进入聊天再显示公告，不遮挡介绍、登录或人机验证。
+  noticePending = seen !== holidayVersion && (holiday || seen !== NOTICE_VER);
   var ok = document.getElementById('noticeOk');
   if (ok) ok.onclick = function(){
     try {
@@ -3543,7 +3629,7 @@ function openNotice(){ syncChristmasNotice(); var w = document.getElementById('n
   var hb=document.getElementById('histBtn'); if(hb) hb.onclick=function(){ openHist(); };
 })();
 if(authToken&&authUser){ ensureChatTs().catch(function(){}); hideLogin(); var _b=document.getElementById('userBadge'); if(_b) _b.textContent=authUser; loadHistory(); }
-else{ showLogin(); }
+else{ window.colaWelcome?.start(); showLogin(); }
 syncSiteLoad();
 </script>
 
