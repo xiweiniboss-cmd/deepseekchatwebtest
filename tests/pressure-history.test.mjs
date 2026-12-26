@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import worker from '../_worker.js';
+import { ensureAlarm, onAlarm } from '../workers/pressure-sampler/clock.mjs';
 
 // Exercise the Worker routes and their actual SQL against an isolated, empty database.
 function fixture(t, start = '2026-12-08T15:59:00Z') {
@@ -59,7 +60,7 @@ test('history requires login and returns thirty ordered Beijing dates without ba
   assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM chat_pressure_daily').get().n, 0);
 });
 
-test('concurrent polls count once per minute, including at Beijing midnight, and expire old days', async t => {
+test('concurrent polls count once per ten-minute window, including at Beijing midnight, and expire old days', async t => {
   const f = fixture(t);
   await f.request(true);
   for (const day of ['2026-11-08', '2026-11-09']) {
@@ -73,10 +74,13 @@ test('concurrent polls count once per minute, including at Beijing midnight, and
   await poll();
   f.advance(60000);
   const task = f.sql.prepare("INSERT INTO chat_load VALUES ('task', ?, 'demo', ?)");
-  for (let i = 0; i < 10; i++) task.run(i, Date.now() + 600000);
+  for (let i = 0; i < 10; i++) task.run(i, Date.now() + 1200000);
   await poll();
-  f.advance(60000);
+  f.advance(599999);
   for (let i = 10; i < 16; i++) task.run(i, Date.now() + 600000);
+  await poll();
+  assert.equal(history(f).at(-1).samples, 1);
+  f.advance(1);
   await poll();
   const { days } = await (await f.request(true)).json();
   assert.deepEqual(days.slice(-2), [
@@ -140,7 +144,7 @@ async function scheduler(t, f, keyDelay = 0) {
     const data = encode({ alg: 'RS256', kid: jwk.kid }) + '.' + encode({
       iss: issuer, aud: url, iat: timestamp, exp: timestamp + 300, nbf: timestamp,
       run_id: '12345678901234567890', run_attempt: '1',
-      repository_id: '1408316394', ref: 'refs/heads/main', event_name: 'schedule',
+      repository_id: '1408316394', ref: 'refs/heads/main', event_name: 'workflow_dispatch',
       workflow_ref: 'xiweiniboss-cmd/deepseekchatwebtest/.github/workflows/pressure-sample.yml@refs/heads/main',
       ...overrides,
     });
@@ -158,13 +162,14 @@ async function scheduler(t, f, keyDelay = 0) {
   };
 }
 
-test('scheduled samples use only signed workflow identity, live D1 measurements and the existing minute deduplication', async t => {
+test('manual samples require a signed workflow dispatch and use live D1 measurements', async t => {
   const f = fixture(t, '2026-12-19T15:59:00Z');
   const { token, sample } = await scheduler(t, f);
   assert.equal((await sample(null, 'GET')).status, 405);
   assert.equal((await sample(null)).status, 401);
   for (const invalid of [{ aud: 'other' }, { iss: 'other' }, { exp: 0 }, { nbf: Date.now() },
-    { workflow_ref: 'other' }, { repository_id: '0' }, { ref: 'refs/heads/other' }, { event_name: 'pull_request' }]) {
+    { workflow_ref: 'other' }, { repository_id: '0' }, { ref: 'refs/heads/other' }, { event_name: 'pull_request' },
+    { event_name: 'push' }, { event_name: 'schedule' }]) {
     assert.equal((await sample(await token(invalid))).status, 401);
   }
   const signed = await token();
@@ -199,6 +204,73 @@ function history(f) {
   return f.sql.prepare('SELECT * FROM chat_pressure_daily ORDER BY day').all();
 }
 
+function clockStorage() {
+  let next = null;
+  return { getAlarm: async () => next, setAlarm: async value => { next = value; } };
+}
+
+test('clock initialization is idempotent and aligns with the next ten-minute boundary', async t => {
+  const f = fixture(t, '2026-12-19T15:50:02Z');
+  const storage = clockStorage();
+  const next = Date.parse('2026-12-19T16:00:00Z');
+  assert.equal(await ensureAlarm(storage), next);
+  f.advance(600000);
+  assert.equal(await ensureAlarm(storage), next);
+  await onAlarm(storage, f.env.DB);
+  assert.equal(await storage.getAlarm(), next + 600000);
+});
+
+test('clock runs without visitors and shares each ten-minute window with live polls', async t => {
+  const f = fixture(t, '2026-12-19T15:50:02Z');
+  const storage = clockStorage();
+  const tick = () => onAlarm(storage, f.env.DB);
+  await tick();
+  assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM chat_load').get().n, 0);
+  const insert = f.sql.prepare("INSERT INTO chat_load VALUES ('task', ?, 'demo', ?)");
+  for (let i = 0; i < 10; i++) insert.run(i, Date.now() + 1200000);
+  insert.run(10, Date.now() + 600000); // expires exactly at the next measurement
+  f.advance(597999);
+  const live = await (await f.request(false)).json();
+  assert.equal(live.activeTasks, 11);
+  await Promise.all(f.pending.splice(0));
+  await tick();
+  assert.deepEqual(history(f).map(r => [r.samples, r.score_sum]), [[1, 0]]);
+  f.advance(2001);
+  assert.equal(history(f).length, 1);
+  await Promise.all([tick(), tick()]);
+  assert.deepEqual(history(f).map(r => [r.day, r.samples, r.score_sum]), [
+    ['2026-12-19', 1, 0], ['2026-12-20', 1, 50],
+  ]);
+  f.advance(600000);
+  await f.request(false);
+  await Promise.all(f.pending.splice(0));
+  await tick();
+  assert.deepEqual(history(f).map(r => [r.samples, r.score_sum]), [[1, 0], [2, 50]]);
+});
+
+test('temporary D1 failure retries the same slot and permanent failure is reported', async t => {
+  const f = fixture(t);
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { f.advance(ms); fn(); });
+  const storage = clockStorage();
+  const tick = () => onAlarm(storage, f.env.DB);
+  const batch = f.env.DB.batch;
+  let writes = 0;
+  f.env.DB.batch = statements => {
+    if (statements.some(s => s.query.includes('INSERT INTO chat_pressure_daily'))) {
+      if (++writes !== 2) throw new Error('storage unavailable');
+    }
+    return batch(statements);
+  };
+  await tick();
+  assert.equal(writes, 2);
+  assert.equal(history(f)[0].samples, 1);
+  f.advance(600000);
+  await assert.rejects(tick(), /storage unavailable/);
+  assert.equal(writes, 5);
+  assert.equal(await storage.getAlarm(), Date.parse('2026-12-08T16:10:00Z'));
+  assert.equal(history(f).length, 1);
+});
+
 test('a lost 204 across a minute and a freshly signed retry leave the first sample intact', async t => {
   const f = fixture(t, '2026-12-19T10:00:59Z');
   const { token, sample } = await scheduler(t, f);
@@ -231,7 +303,7 @@ test('four committed requests, first three responses lost, cross Beijing midnigh
   assert.deepEqual(history(f).map(r => [r.day, r.samples]), [['2026-12-19', 1]]);
 });
 
-test('distinct runs and explicit reruns count independently, still at most once per minute', async t => {
+test('distinct runs and explicit reruns still count at most once per ten-minute window', async t => {
   const f = fixture(t);
   const { token, sample } = await scheduler(t, f);
   const sameMinute = await token({ run_id: '2' });
@@ -245,6 +317,9 @@ test('distinct runs and explicit reruns count independently, still at most once 
   assert.equal((await sample(await token({ run_attempt: '2' }))).status, 204);
   f.advance(60000);
   assert.equal((await sample(await token({ run_id: '12345678901234567891' }))).status, 204);
+  assert.deepEqual(history(f).map(r => r.samples), [1, 1]);
+  f.advance(9 * 60000);
+  assert.equal((await sample(await token({ run_id: '3' }))).status, 204);
   assert.deepEqual(history(f).map(r => r.samples), [1, 2]);
 });
 
