@@ -23,6 +23,13 @@
 }
 #loginWrap::backdrop { background: var(--midnight); }
 #loginWrap.hide, #loginWrap [hidden] { display: none !important; }
+#loginWrap > .cl-pixel-click {
+  position: fixed;
+  z-index: 3;
+  pointer-events: none;
+  user-select: none;
+  image-rendering: pixelated;
+}
 #loginWrap button {
   cursor: pointer;
   font: inherit;
