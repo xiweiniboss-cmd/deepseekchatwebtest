@@ -74,8 +74,14 @@ export function bind(dialog, walk) {
   let atlas, ticker;
 
   function tick(now) {
-    while (active.length && now - active[0].start >= duration) active.shift().ctx.canvas.remove();
-    for (const item of active) draw(item, Math.max(0, now - item.start) / duration);
+    // A long first paint on WebKit can otherwise consume the entire hop between two frames.
+    for (const item of active) {
+      const delta = Math.max(0, now - item.last);
+      item.elapsed += Math.min(delta, 120);
+      item.last += delta;
+    }
+    while (active.length && active[0].elapsed >= duration) active.shift().ctx.canvas.remove();
+    for (const item of active) draw(item, item.elapsed / duration);
     if (active.length) ticker = requestAnimationFrame(tick);
   }
 
@@ -106,7 +112,7 @@ export function bind(dialog, walk) {
     ctx.scale(x > innerWidth / 2 ? -1 : 1, 1);
     if (active.length >= 6) active.shift().ctx.canvas.remove();
     dialog.append(canvas);
-    active.push({ ctx, above, sprite: atlas, start: performance.now() });
+    active.push({ ctx, above, sprite: atlas, last: performance.now(), elapsed: 0 });
     if (active.length === 1) ticker = requestAnimationFrame(tick);
   }
 
