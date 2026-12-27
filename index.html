@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>可乐站·DeepSeek</title>
+<link rel="icon" href="/favicon.ico" type="image/x-icon">
 <style>
 :root{ --acc:#4D6BFE; --bg:#0f0f13; --card:#1a1a21; --text:#f1f1f3; --muted:#9a9aa3; --user:#2a2a34; }
 *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
@@ -593,12 +594,12 @@ body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-stick
 @keyframes ds-wl-in{ from{ opacity:0; transform:translateY(6px); } to{ opacity:1; transform:none; } }
 @media (max-width:480px){ .ds-welcome{ gap:14px; } .ds-welcome .ds-wl-logo{ width:54px; } .ds-welcome .ds-wl-line{ font-size:19px; height:30px; line-height:30px; } }
 @media (prefers-reduced-motion: reduce){ .ds-welcome{ animation:none; } .ds-welcome .ds-wl-caret{ display:none; } }
-html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-position:center}
+html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-v2.jpg')}
 @media (max-width: 600px) and (orientation: portrait){html.cl-on-cola{--cola-wallpaper-position:74% center}}
 </style>
 
 <link rel="stylesheet" href="closure-on-cola.css?v=20261227-welcome">
-<link rel="stylesheet" href="/welcome/entry.css?v=5">
+<link rel="stylesheet" href="/welcome/entry.css?v=6">
 <link rel="stylesheet" href="/pet-feedback.css?v=20261227-guest">
 </head>
 <body>
@@ -860,7 +861,10 @@ html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-posi
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12C4 8 7 5 12 5s8 3 10 7c-2 4-5 7-10 7S4 16 2 12Z"/><circle cx="12" cy="12" r="3"/><path d="m3 3 18 18"/></svg>
         </button>
       </div>
-      <div id="loginTs"></div>
+      <div id="loginTsSlot">
+        <div id="loginTs"></div>
+        <button type="button" id="loginTsRetry" disabled>正在加载人机验证…</button>
+      </div>
       <div id="loginErr" role="status" aria-live="polite"></div>
       <div class="entry-actions">
         <button type="button" id="regBtn">注册</button>
@@ -974,7 +978,7 @@ html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-posi
     <button id="newConvBtn" onclick="newConversation()">＋ 新对话</button>
   </div>
 </div>
-<script src="/welcome/entry.js?v=5"></script>
+<script src="/welcome/entry.js?v=6"></script>
 <script>
 var $ = function(id){ return document.getElementById(id); };
 var messages = []; // {role, content}
@@ -2207,11 +2211,22 @@ async function doSend(sendOpts){
 function fbToast(m){ var t=$('fbToast'); t.textContent=m; t.style.display='block'; clearTimeout(t._t); t._t=setTimeout(function(){t.style.display='none'},2200); }
 window.colaTurnstile = (function(){
   var keyPromise, scriptPromise;
+  async function readSiteKey(){
+    var controller = new AbortController();
+    var timer = setTimeout(function(){ controller.abort(); }, 10000);
+    try {
+      var r = await fetch('/api/turnstile-key', {cache:'no-store', signal:controller.signal});
+      if (!r.ok) throw new Error('无法读取人机验证配置');
+      var data = await r.json();
+      if (!data || !data.ok) throw new Error('人机验证配置无效');
+      return String(data.siteKey || '').trim();
+    } catch (err) {
+      if (controller.signal.aborted) throw new Error('人机验证配置加载超时，请重试');
+      throw err;
+    } finally { clearTimeout(timer); }
+  }
   function getSiteKey(){
-    if (!keyPromise) keyPromise = fetch('/api/turnstile-key', {cache:'no-store'})
-      .then(function(r){ if (!r.ok) throw new Error('无法读取人机验证配置'); return r.json(); })
-      .then(function(data){ if (!data || !data.ok) throw new Error('人机验证配置无效'); return String(data.siteKey || '').trim(); })
-      .catch(function(error){ keyPromise = null; throw error; });
+    if (!keyPromise) keyPromise = readSiteKey().catch(function(error){ keyPromise = null; throw error; });
     return keyPromise;
   }
   function load(){
@@ -2457,46 +2472,80 @@ function loginErr(m){
   e.style.display = 'block';
 }
 var noticePending = false;
-var authAttempt = 0;
+// One request owns both buttons, including validation and the response body.
+var pendingAuth = null;
+function setAuthBusy(action){
+  var busy = !!action;
+  $('loginBox').ariaBusy = String(busy);
+  $('loginUser').readOnly = $('loginPass').readOnly = busy;
+  $('loginBtn').disabled = $('regBtn').disabled = busy;
+  $('loginBtn').textContent = action === 'login' ? '登录中…' : '登录';
+  $('regBtn').textContent = action === 'register' ? '注册中…' : '注册';
+}
+function finishAuth(request){
+  if (pendingAuth !== request) return;
+  pendingAuth = null;
+  clearTimeout(request.timer);
+  setAuthBusy(null);
+  // A submitted Turnstile token cannot be used again, even after a lost response.
+  if (request.widget !== null && request.widget === loginTsId) {
+    try { window.turnstile.reset(request.widget); } catch {}
+  }
+}
+function cancelAuth(){
+  var request = pendingAuth;
+  if (!request) return;
+  finishAuth(request);
+  request.controller.abort();
+}
 async function doAuth(action){
-  var attempt = ++authAttempt, epoch = loginEpoch;
-  function current(){ return attempt === authAttempt && epoch === loginEpoch; }
-  var uEl=document.getElementById('loginUser'), pEl=document.getElementById('loginPass');
-  if(!uEl||!pEl){ loginErr('页面加载异常，请刷新'); return; }
-  var u=uEl.value.trim(), p=pEl.value.trim();
-  var e=document.getElementById('loginErr'); if(e) e.style.display='none';
-  if(!/^[a-zA-Z]{1,8}$/.test(u)){ loginErr('用户名为1-8个字母'); return; }
-  if(!/^[0-9]{1,10}$/.test(p)){ loginErr('密码为1-10位数字'); return; }
-  loginErr('请求中…'); e.style.display='block'; e.style.color='#9a9aa3';
-  try{
+  if (pendingAuth) return;
+  var u = $('loginUser').value.trim(), p = $('loginPass').value.trim();
+  $('loginErr').style.display = 'none';
+  if (!/^[a-zA-Z]{1,8}$/.test(u)) { loginErr('用户名为1-8个字母'); return; }
+  if (!/^[0-9]{1,10}$/.test(p)) { loginErr('密码为1-10位数字'); return; }
+  var epoch = loginEpoch;
+  var request = pendingAuth = {controller:new AbortController(), widget:null};
+  function current(){ return request === pendingAuth && epoch === loginEpoch; }
+  setAuthBusy(action);
+  try {
     var needsChallenge = await ensureLoginTs();
     if (!current()) return;
-    var tsToken='';
-    try { if (loginTsId !== null && window.turnstile) tsToken = turnstile.getResponse(loginTsId); } catch(e){}
-    if (needsChallenge && !tsToken) { loginErr('请先完成人机验证'); e.style.color='#ff8ba0'; return; }
-    var txt, j={};
-    try {
-      var r=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json','X-Device-Id':getDeviceId()},body:JSON.stringify({action:action,username:u,password:p,turnstile:tsToken})});
-      txt=await r.text();
-    } finally {
-      // Turnstile 凭证只可提交一次。即使后续登录失败或断网，重试也要用新凭证。
-      if (tsToken && current()) {
-        try { window.turnstile.reset(loginTsId); } catch(e){}
-      }
+    var token = '';
+    if (needsChallenge) {
+      try { token = window.turnstile.getResponse(loginTsId); } catch {}
+      if (!token) { loginErr('请先完成人机验证'); return; }
+      request.widget = loginTsId;
     }
+    request.timer = setTimeout(function(){
+      if (!current()) return;
+      cancelAuth();
+      loginErr(action === 'register' ? '注册响应超时，账号可能已创建，请先尝试登录。' : '登录超时，请检查网络后重试。');
+    }, 20000);
+    var r = await fetch('/api/auth', {
+      method:'POST', signal:request.controller.signal,
+      headers:{'Content-Type':'application/json','X-Device-Id':getDeviceId()},
+      body:JSON.stringify({action:action,username:u,password:p,turnstile:token})
+    });
+    var txt = await r.text();
     if (!current()) return;
-    try{ j=JSON.parse(txt); }catch(je){ loginErr('服务器返回异常: '+txt.slice(0,80)); e.style.color='#ff8ba0'; return; }
-    if(!j.ok){ loginErr(j.error||'失败'); e.style.color='#ff8ba0'; return; }
+    var j;
+    try { j = JSON.parse(txt); } catch { loginErr('服务器返回异常，请稍后重试'); return; }
+    if (!j.ok) { loginErr(j.error || '请求失败'); return; }
     if (authToken) doLogout();
     resetBalance();
     authToken=j.token; authUser=j.username;
     try{ localStorage.setItem('ds_token',authToken); localStorage.setItem('ds_user',authUser); }catch(e2){}
     hideLogin();
     ensureChatTs().catch(function(){});
-    var b=document.getElementById('userBadge'); if(b) b.textContent=authUser;
+    $('userBadge').textContent=authUser;
     syncSiteLoad();
     loadHistory();
-  }catch(err){ if (!current()) return; loginErr('网络错误: '+(err&&err.message||'')); var e2=document.getElementById('loginErr'); if(e2) e2.style.color='#ff8ba0'; }
+  } catch (err) {
+    if (current()) loginErr('网络错误，' + (err.message || '请稍后重试'));
+  } finally {
+    finishAuth(request);
+  }
 }
 var balanceRequest = null, balanceTimer = null, balancePauseTimer = null, balanceNeedsCheck = false;
 var balanceStamp = null, balanceSeq = 0, balanceEpoch = 0, balanceBoundary = null, loginEpoch = 0;
@@ -3255,19 +3304,53 @@ window.addEventListener('storage',function(event){
     loginErr('其他页面已切换登录状态，请重新登录。');
   }
 });
+var loginTsSize = '';
+function loginChallengeSize(){
+  var width = $('loginTs').getBoundingClientRect().width;
+  return width > 0 ? (width < 300 ? 'compact' : 'normal') : '';
+}
+async function mountLoginChallenge(){
+  var retry = $('loginTsRetry'), host = $('loginTs');
+  retry.disabled = true;
+  retry.textContent = '正在加载人机验证…';
+  try {
+    var key = await window.colaTurnstile.getSiteKey();
+    if (!key) { $('loginTsSlot').hidden = true; return false; }
+    var ts = await window.colaTurnstile.load();
+    // The user may have returned to the tour while the SDK loaded.
+    var size = loginChallengeSize();
+    if (!size) return true;
+    if (loginTsId !== null) ts.remove(loginTsId);
+    loginTsId = null;
+    var id = ts.render(host, {sitekey:key, theme:'dark', size:size});
+    if (id == null) throw new Error('人机验证未能启动，请重试');
+    loginTsId = id;
+    loginTsSize = size;
+    return true;
+  } catch (err) {
+    // A partially rendered widget would cover the retry button.
+    if (loginTsId === null) host.replaceChildren();
+    retry.disabled = false;
+    retry.textContent = '人机验证加载失败，点此重试';
+    throw err;
+  }
+}
 function ensureLoginTs(){
-  if (loginTsId !== null) return Promise.resolve(true);
-  if (!loginTsInit) loginTsInit = window.colaTurnstile.getSiteKey().then(function(key){
-    if (!key) return false;
-    return window.colaTurnstile.load().then(function(ts){
-      var host = $('loginTs');
-      loginTsId = ts.render(host, {sitekey:key, theme:'dark', size:host.clientWidth < 300 ? 'compact' : 'normal'});
-      return true;
-    });
-  }).finally(function(){ loginTsInit = null; });
+  if (loginTsId !== null && loginTsSize === loginChallengeSize()) return Promise.resolve(true);
+  if (!loginTsInit) loginTsInit = mountLoginChallenge().finally(function(){ loginTsInit = null; });
   return loginTsInit;
 }
 function bindLogin(){
+  $('entryBack').addEventListener('click', cancelAuth, true);
+  $('loginTsRetry').addEventListener('click', function(){ ensureLoginTs().catch(function(){}); });
+  if (window.ResizeObserver) {
+    new ResizeObserver(function(entries){
+      var width = entries[0].contentRect.width;
+      if (loginTsId !== null && width > 0 && loginTsSize !== (width < 300 ? 'compact' : 'normal')) {
+        ensureLoginTs().catch(function(){});
+      }
+    }).observe($('loginTs'));
+  }
   $('loginWrap').addEventListener('cancel', function(event){ event.preventDefault(); });
   $('loginBox').addEventListener('submit', function(event){
     event.preventDefault();
@@ -3680,7 +3763,7 @@ syncSiteLoad();
 </script>
 
 <script src="/pet-feedback.js?v=20261227-guest" defer></script>
-<script src="/dsh-closure-pet.web.js?v=20261227-entry" data-startup-notice="off"></script>
+<script src="/dsh-closure-pet.web.js?v=20261227-login" data-startup-notice="off"></script>
 
 </body>
 </html>

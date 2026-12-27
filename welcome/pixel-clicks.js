@@ -69,9 +69,23 @@ function draw({ ctx, above, sprite }, t) {
   }
 }
 
-export function bind(dialog, walk) {
+export function bind(dialog, walk, cache = {}) {
   const active = [];
-  let atlas, ticker;
+  let ticker, idle;
+
+  function sheet() {
+    const scale = density();
+    if (cache.atlas?.scale !== scale) cache.atlas = prepare(walk, scale);
+    return cache.atlas;
+  }
+
+  // Prepare all eight poses outside the first click. Early taps and density
+  // changes still have the synchronous fallback.
+  if (!cache.atlas) {
+    idle = window.requestIdleCallback
+      ? requestIdleCallback(sheet, { timeout: 450 })
+      : setTimeout(sheet, 80);
+  }
 
   function tick(now) {
     // A long first paint on WebKit can otherwise consume the entire hop between two frames.
@@ -90,9 +104,9 @@ export function bind(dialog, walk) {
     if (!dialog.open || !event.detail || event.button !== 0) return;
     if (event.target instanceof HTMLInputElement &&
         document.elementFromPoint(event.clientX, event.clientY)?.closest('label')?.control === event.target) return;
-    const scale = density();
-    if (atlas?.scale !== scale) atlas = prepare(walk, scale);
+    const atlas = sheet();
     if (!atlas) return;
+    const { scale } = atlas;
     const canvas = document.createElement('canvas');
     canvas.width = 2 * Math.round(halfX * scale);
     canvas.height = 2 * Math.round(halfY * scale);
@@ -118,6 +132,10 @@ export function bind(dialog, walk) {
 
   dialog.addEventListener('click', click, { capture: true, passive: true });
   return () => {
+    if (idle !== undefined) {
+      if (window.cancelIdleCallback) cancelIdleCallback(idle);
+      else clearTimeout(idle);
+    }
     dialog.removeEventListener('click', click, true);
     cancelAnimationFrame(ticker);
     for (const { ctx } of active) ctx.canvas.remove();
