@@ -598,8 +598,8 @@ html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-posi
 </style>
 
 <link rel="stylesheet" href="closure-on-cola.css?v=20261227-welcome">
-<link rel="stylesheet" href="/welcome/entry.css?v=3">
-<link rel="stylesheet" href="/pet-feedback.css?v=20261209-audit">
+<link rel="stylesheet" href="/welcome/entry.css?v=4">
+<link rel="stylesheet" href="/pet-feedback.css?v=20261227-guest">
 </head>
 <body>
 <script>
@@ -754,6 +754,9 @@ html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-posi
       </svg>
       <b>可乐站</b><span>DeepSeek</span>
     </div>
+    <button id="entryChat" type="button" aria-haspopup="dialog" aria-controls="clChatWrap" hidden>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H9l-5 3v-3a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3Z"/><path d="M6.5 9h.1m3.4 0h.1m3.4 0h.1"/></svg>在线对话
+    </button>
     <button id="entrySkip" type="button" hidden>直接登录
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg>
     </button>
@@ -971,7 +974,7 @@ html.cl-on-cola{--cola-wallpaper:url('/bg-closure-v2.jpg');--cola-wallpaper-posi
     <button id="newConvBtn" onclick="newConversation()">＋ 新对话</button>
   </div>
 </div>
-<script src="/welcome/entry.js?v=3"></script>
+<script src="/welcome/entry.js?v=4"></script>
 <script>
 var $ = function(id){ return document.getElementById(id); };
 var messages = []; // {role, content}
@@ -3678,7 +3681,7 @@ else{ window.colaWelcome?.start(); showLogin(); }
 syncSiteLoad();
 </script>
 
-<script src="/pet-feedback.js?v=20261209-audit" defer></script>
+<script src="/pet-feedback.js?v=20261227-guest" defer></script>
 <script src="/dsh-closure-pet.web.js?v=20261227-entry" data-startup-notice="off"></script>
 
 </body>

@@ -5,12 +5,14 @@ import vm from 'node:vm';
 const code = fs.readFileSync(new URL('../pet-feedback.js', import.meta.url), 'utf8');
 
 // Exercise the real feedback entry point with deterministic viewport, frames, timers and transport.
-function mountFeedback({session = false, challenge = false, unread = 0} = {}) {
+function mountFeedback({session = false, challenge = false, unread = 0, guest = false} = {}) {
   const ids = new Map(), listeners = {}, documentListeners = {}, frames = new Map(), timers = new Map(), calls = [];
-  let seq = 0, hideCount = 0, x = 100, reads = 0, captcha;
+  let change, seq = 0, hideCount = 0, x = 100, reads = 0, captcha;
   const node = (id='') => {
     const classes = new Set(), events = new Map();
-    return { id, style:{}, value:'', hidden:id === 'clPetPrompt', offsetWidth:150, offsetHeight:65, children:[],
+    return { id, open:id === 'loginWrap' && guest, style:{},
+      showModal(){this.open=true;},close(){this.open=false;},setAttribute(k,v){this[k]=v;},
+      toggleAttribute(k,on){if(on)this[k]='';else delete this[k];}, value:'', hidden:id === 'clPetPrompt', offsetWidth:150, offsetHeight:65, children:[],
       classList:{add:c=>classes.add(c),remove:c=>classes.delete(c),contains:c=>classes.has(c),toggle(c,on){if(on)classes.add(c);else classes.delete(c);}},
       appendChild(a){this.children.push(a);return a;}, querySelector(){return null;}, focus(){}, removeAttribute(){},
       contains(target){return target === this || this.children.includes(target);},
@@ -21,11 +23,14 @@ function mountFeedback({session = false, challenge = false, unread = 0} = {}) {
   const el = id => { if (!ids.has(id)) ids.set(id,node(id)); return ids.get(id); };
   const document = {readyState:'complete',hidden:false,body:node(),createElement:()=>node(),getElementById:el,
     addEventListener:(k,f)=>(documentListeners[k]||=[]).push(f)};
-  const window = {document, innerWidth:480, innerHeight:720,
+  const storage = new Map();
+  const key = 'cl_chat_sess_deepseek_v1';
+  if (session) storage.set(key,JSON.stringify({sessionId:'ch_member', token:'member'}));
+  const window = {document,MutationObserver:class {constructor(fn){change=fn;}observe(){}}, innerWidth:480, innerHeight:720,
     colaTurnstile:{getSiteKey:async()=>challenge?'fixture':'',load:async()=>window.turnstile},
     turnstile:{render(_,opts){captcha=opts;return 'widget';},getResponse:()=>'',reset(){}},
     getDeviceId:()=>'', location:{href:'http://fixture.local/'}, performance:{now:()=>0},
-    localStorage:{getItem:()=>session?'{"sessionId":"s","token":"t"}':null,setItem(){},removeItem(){}},
+    localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     fetch:async (url,opts)=>{calls.push({url,opts});return {ok:true,json:async()=>({ok:true,exists:true,humanRequired:challenge,unreadUser:unread})};},
     __dshClosurePet:{hideBubble(){hideCount++;}}, __dshPetBubbleMuteUntil:999,
     addEventListener:(k,f)=>(listeners[k]||=[]).push(f),
@@ -34,7 +39,7 @@ function mountFeedback({session = false, challenge = false, unread = 0} = {}) {
   };
   window.window=window;
   vm.runInNewContext(code,window);
-  return {el, document, frames, timers, calls, window, get reads(){return reads}, get hides(){return hideCount}, get captcha(){return captcha},
+  return {el, document, storage, setGuest(on){el('loginWrap').open=on;change();},frames, timers, calls, window, get reads(){return reads}, get hides(){return hideCount}, get captcha(){return captcha},
     fire(type,e={}){(listeners[type]||[]).forEach(f=>f(e));},
     doc(type,e={}){(documentListeners[type]||[]).forEach(f=>f(e));},
     move(n){x=n;}, frame(){const copy=[...frames.values()];frames.clear();copy.forEach(f=>f());},
@@ -95,4 +100,83 @@ test('反馈验证码超时或关闭时释放本次等待，不因迟到的回�
   assert.equal([...h.timers.values()].filter(t=>t.ms===90000).length,0);
   h.captcha.callback('late-fixture-token');await settle();
   assert.ok(h.calls.every(c=>c.url!=='/api/chat/send'));
+});
+
+test('首屏游客不读取会员会话，发信后单独保存，未读只提示在首屏入口', async () => {
+  const h=mountFeedback({guest:true,session:true,unread:1});
+  const memberKey='cl_chat_sess_deepseek_v1', guestKey='cl_chat_guest_deepseek_v1';
+  const member=h.storage.get(memberKey);
+  assert.equal(h.calls.length,0);
+  h.el('entryChat').onclick();
+  await settle();
+  assert.equal(h.el('clGuestBadge').hidden,false);
+  assert.equal(h.el('clChatTitle').textContent,'在线对话');
+  assert.equal(h.calls[0].url,'/api/chat/status');
+  const original=h.window.fetch;
+  h.window.fetch=async(url,opts)=>{
+    assert.equal(url,'/api/chat/send');
+    assert.equal(opts.headers['X-Chat-Entry'],'welcome');
+    assert.equal(opts.headers['X-Chat-Token'],undefined);
+    assert.equal(JSON.parse(opts.body).sessionId,'');
+    return Response.json({ok:true,sessionId:'ch_guest_test',token:'new',message:{id:4,body:'hello',sender:'user'}});
+  };
+  h.el('clChatInput').value='hello';
+  h.el('clChatForm').fire('submit',{preventDefault(){}});
+  await settle();
+  assert.equal(JSON.parse(h.storage.get(guestKey)).token,'new');
+  assert.equal(h.storage.get(memberKey),member);
+  assert.equal(h.el('clChatMsgs').children.at(-1).children.at(-1).textContent,'游客');
+  h.el('clChatCloseBtn').onclick();
+  h.window.fetch=original;
+  h.time(25000);await settle();
+  assert.ok('data-unread' in h.el('entryChat'));
+  assert.equal(h.el('clPetPrompt').hidden,true);
+  h.el('entryChat').hidden=true;h.setGuest(true);
+  assert.ok(![...h.timers.values()].some(t=>t.ms===25000));
+  h.el('entryChat').hidden=false;h.setGuest(true);await settle();
+  assert.ok([...h.timers.values()].some(t=>t.ms===25000));
+  h.setGuest(false);await settle();
+  assert.equal(h.el('clChatTitle').textContent,'在线反馈');
+  assert.match(h.calls.at(-1).url,/sessionId=ch_member/);
+  assert.equal(h.calls.at(-1).opts.headers['X-Chat-Token'],'member');
+  h.setGuest(true);await settle();
+  assert.match(h.calls.at(-1).url,/sessionId=ch_guest_test/);
+  assert.equal(h.calls.at(-1).opts.headers['X-Chat-Token'],'new');
+});
+
+test('登录切换隔离游客草稿、异步回复和已关闭的验证码',async()=>{
+  const h=mountFeedback({guest:true,challenge:true});
+  h.el('entryChat').onclick();await settle();
+  const stale=h.captcha;
+  h.el('clChatInput').value='guest draft';
+  h.el('clChatForm').fire('submit',{preventDefault(){}});
+  await settle();h.setGuest(false);await settle();
+  assert.equal(h.el('clChatWrap').open,false);
+  assert.equal(h.el('clChatInput').value,'');
+  h.el('clOpenChatBtn').onclick();await settle();
+  stale.callback('stale');await settle();
+  assert.ok(h.calls.every(c=>c.url!=='/api/chat/send'));
+  assert.equal(h.el('clGuestBadge').hidden,true);
+  assert.equal(h.el('clChatTitle').textContent,'在线反馈');
+});
+
+test('游客发送完成时若已登录，只归档到游客会话，不替换会员的输入和消息', async()=>{
+  const h=mountFeedback({guest:true});
+  h.el('entryChat').onclick();await settle();
+  const original=h.window.fetch;
+  let finish;
+  h.window.fetch=()=>new Promise(resolve=>{finish=resolve;});
+  h.el('clChatInput').value='guest';
+  h.el('clChatForm').fire('submit',{preventDefault(){}});
+  await settle();h.window.fetch=original;
+  h.setGuest(false);
+  h.el('clOpenChatBtn').onclick();await settle();
+  h.el('clChatInput').value='member draft';
+  const rows=h.el('clChatMsgs').children.length;
+  finish(Response.json({ok:true,sessionId:'ch_guest_late',token:'late',message:{id:9,sender:'user',body:'guest'}}));
+  await settle();
+  assert.equal(h.el('clChatMsgs').children.length,rows);
+  assert.equal(h.el('clChatInput').value,'member draft');
+  assert.equal(h.storage.has('cl_chat_sess_deepseek_v1'),false);
+  assert.equal(JSON.parse(h.storage.get('cl_chat_guest_deepseek_v1')).sessionId,'ch_guest_late');
 });

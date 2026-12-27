@@ -55,7 +55,7 @@
   pointer-events: none;
   white-space: nowrap;
 }
-.entry-brand { display: flex; align-items: center; gap: 9px; }
+.entry-brand { margin-right: auto; display: flex; align-items: center; gap: 9px; }
 .entry-brand svg { filter: drop-shadow(0 3px #061443); }
 .entry-brand b { font: 400 28px/1 var(--cl-font); text-shadow: 0 2px #15236c; }
 .entry-brand span {
@@ -81,6 +81,24 @@
   pointer-events: auto;
 }
 .entry-top button svg { width: 15px; height: 15px; }
+#loginWrap .entry-top #entryChat {
+  position: relative;
+  margin-right: clamp(8px, 1vw, 16px);
+  color: var(--ice);
+  background: #0b3055cc;
+  border-color: #7bf5ed80;
+}
+#entryChat[data-unread]::after {
+  content: '';
+  position: absolute;
+  right: -3px;
+  top: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ff7787;
+  box-shadow: 0 0 0 2px var(--midnight);
+}
 #entryTour, #entryPages, #entryAuth { position: absolute; inset: 0; }
 #entryPages, #entryAuth {
   overflow: hidden auto;
@@ -243,6 +261,7 @@
 }
 @media (hover: hover) {
   #loginWrap .entry-primary:hover { filter: brightness(1.09); }
+  #loginWrap .entry-top #entryChat:hover { background: #14476a; }
   #loginWrap .entry-top button:hover, #loginBox #regBtn:hover { background-color: #2b4584; }
   #entrySteps button:hover::after { background: #fff; }
 }
@@ -312,6 +331,22 @@
   #loginBox p { margin: 6px 0 20px; font-size: 14px; }
   #loginBox label { margin: 14px 0 7px; font-size: 14px; }
   #loginBox input { height: 46px; }
+}
+@media (max-width: 482px) {
+  .entry-top:has(#entryChat:not([hidden])) .entry-brand span { display: none; }
+  #loginWrap .entry-top:has(#entryChat:not([hidden])) button { gap: 5px; padding: 0 10px; }
+}
+@media (max-width: 374px) {
+  #loginWrap .entry-top:has(#entryChat:not([hidden])) button { font-size: 13px; padding: 0 8px; }
+  .entry-top:has(#entryChat:not([hidden])) #entrySkip svg { display: none; }
+}
+@media (max-width: 345px) {
+  .entry-top:has(#entryChat:not([hidden])) .entry-brand b { font-size: 19px; }
+  .entry-top:has(#entryChat:not([hidden])) .entry-brand svg { width: 23px; }
+  #loginWrap .entry-top:has(#entryChat:not([hidden])) button { padding: 0 6px; }
+}
+@media (max-width: 304px) {
+  .entry-top:has(#entryChat:not([hidden])) .entry-brand b { display: none; }
 }
 @media (max-width: 365px) {
   .entry-brand span { display: none; }
