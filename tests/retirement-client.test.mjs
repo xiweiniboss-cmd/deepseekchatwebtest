@@ -148,13 +148,79 @@ test('cross-tab switch and late deletion/save leave the new token and history al
   assert.equal(f.requests.length,2);
 });
 
-test('late authentication cannot override the most recent successful login',async()=>{
+test('a stalled challenge configuration times out and the next attempt fetches a fresh key',async()=>{
+  const f=fixture();
+  f.s.doLogout();
+  vm.runInContext(section('window.colaTurnstile = (function(){','var chatTsId'),f.s);
+  let calls=0;
+  f.s.fetch=async(path,{signal})=>{
+    assert.equal(path,'/api/turnstile-key');
+    if (++calls===1) return new Promise((_,reject)=>{
+      signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+    });
+    return Response.json({ok:true,siteKey:'new-key'});
+  };
+  const loader=f.s.window.colaTurnstile;
+  const first=loader.getSiteKey();
+  assert.equal(first,loader.getSiteKey());
+  [...f.timers.values()].find(t=>t.ms===10000).f();
+  await assert.rejects(first,/超时/);
+  assert.equal(await loader.getSiteKey(),'new-key');
+  assert.equal(calls,2);
+  assert.equal(f.timers.size,0);
+});
+
+test('login, registration and Enter share one attempt across verification and submission',async()=>{
+  const f=fixture();
+  f.s.doLogout();
+  f.$('loginPass').value='123';
+  f.$('loginUser').value='alice';
+  const key=Promise.withResolvers();
+  f.s.ensureLoginTs=()=>key.promise;
+  const task=f.s.doAuth('register');
+  assert.equal(f.$('loginBtn').disabled,true);
+  assert.equal(f.$('regBtn').disabled,true);
+  await f.s.doAuth('login');
+  assert.equal(f.requests.length,0);
+  key.resolve(false);
+  await tick();
+  await f.s.doAuth('register');
+  await f.s.doAuth('login');
+  assert.equal(f.requests.length,1);
+  assert.equal(JSON.parse(f.requests[0].body).action,'register');
+  f.requests[0].reply(200,{ok:true,username:'alice',token:'new'});
+  await task;
+  assert.equal(f.s.authToken,'new');
+  assert.equal(f.$('loginBtn').disabled,false);
+  assert.equal(f.$('regBtn').disabled,false);
+  assert.equal(f.timers.size,0);
+});
+
+test('returning to the tour before verification finishes prevents an auth request',async()=>{
+  const f=fixture();
+  f.s.doLogout();
+  f.$('loginPass').value='123';
+  f.$('loginUser').value='alice';
+  const key=Promise.withResolvers();
+  f.s.ensureLoginTs=()=>key.promise;
+  const task=f.s.doAuth('login');
+  f.s.cancelAuth();
+  key.resolve(false);
+  await task;
+  assert.equal(f.requests.length,0);
+  assert.equal(f.$('loginUser').readOnly,false);
+  assert.equal(f.$('loginBtn').disabled,false);
+});
+
+test('a late response after returning to the tour cannot override a new login',async()=>{
   const f=fixture();
   f.s.doLogout();
   f.$('loginPass').value='123';
   f.$('loginUser').value='alice';
   const a=f.s.doAuth('login');
   await tick();
+  f.s.cancelAuth();
+  assert.equal(f.requests[0].signal.aborted,true);
   f.$('loginUser').value='bob';
   const b=f.s.doAuth('login');
   await tick();
@@ -165,6 +231,31 @@ test('late authentication cannot override the most recent successful login',asyn
   await a;
   assert.equal(f.s.authToken,'new');
   assert.equal(f.storage.get('ds_user'),'bob');
+});
+
+test('timed out registration does not retry or overwrite a manual login, even if abort is ignored',async()=>{
+  const f=fixture();
+  f.s.doLogout();
+  f.$('loginPass').value='123';
+  f.$('loginUser').value='alice';
+  const task=f.s.doAuth('register');
+  await tick();
+  const timeout=[...f.timers.values()].find(t=>t.ms===20000);
+  timeout.f();
+  assert.equal(f.requests[0].signal.aborted,true);
+  assert.equal(f.requests.length,1);
+  assert.match(f.$('loginErr').textContent,/注册.*超时.*登录/);
+  assert.equal(f.$('regBtn').disabled,false);
+  const retry=f.s.doAuth('login');
+  await tick();
+  f.requests[0].reply(200,{ok:true,username:'alice',token:'late'});
+  await task;
+  assert.equal(f.s.authToken,null);
+  assert.equal(f.$('loginBtn').disabled,true);
+  f.requests[1].reply(200,{ok:true,username:'alice',token:'new'});
+  await retry;
+  assert.equal(f.s.authToken,'new');
+  assert.equal(f.timers.size,0);
 });
 
 test('a failed or interrupted login refreshes its one-use challenge before retry',async()=>{
