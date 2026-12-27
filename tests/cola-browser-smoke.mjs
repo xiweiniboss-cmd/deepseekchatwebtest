@@ -586,6 +586,44 @@ try {
   await tour.waitFor();
   await moving('whale');
   const originalPet=await petHost.elementHandle();
+  const guest=pg.locator('#entryChat');
+  assert.equal(await guest.isVisible(),true);
+  const guestBounds=await guest.boundingBox(), loginBounds=await pg.locator('#entrySkip').boundingBox();
+  assert.ok(guestBounds.x+guestBounds.width < loginBounds.x && guestBounds.y===loginBounds.y);
+  assert.ok(!seen.slice(startTour).some(([,url])=>url.startsWith('/api/chat/')));
+  await guest.tap();
+  await pg.locator('#clChatWrap').waitFor();
+  assert.equal(await pg.locator('#clChatWrap').evaluate(el=>el.matches(':modal')),true);
+  assert.equal(await pg.locator('#clGuestBadge').innerText(),'游客');
+  assert.equal(await pg.locator('#clChatTitle').innerText(),'在线对话');
+  assert.equal(await pg.locator('.entry-frame canvas').count(),0);
+  await pg.locator('#clChatInput').fill('游客草稿');
+  // Simulate a keyboard above the layout viewport while both the challenge and pick are visible.
+  const composerVisible=await pg.evaluate(async()=>{
+    const viewport=window.visualViewport, sheet=document.querySelector('#clChatWrap .cl-sheet');
+    const pick=document.getElementById('clChatPick'), captcha=document.getElementById('clChatTsWrap');
+    await Promise.all(sheet.getAnimations().map(a=>a.finished));
+    try {
+      pick.hidden=captcha.hidden=false;
+      Object.defineProperty(viewport,'height',{value:180,configurable:true});
+      viewport.dispatchEvent(new Event('resize'));
+      return ['clImgBtn','clChatInput','clChatSendBtn'].every(id=>{
+        const el=document.getElementById(id), r=el.getBoundingClientRect();
+        return r.top>=0 && r.bottom<=180 && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      });
+    } finally {
+      pick.hidden=captcha.hidden=true;
+      delete viewport.height;
+      viewport.dispatchEvent(new Event('resize'));
+    }
+  });
+  assert.ok(composerVisible,'feedback composer stays above the keyboard');
+  await pg.keyboard.press('ArrowDown');
+  await pg.keyboard.press('Escape');
+  await pg.locator('#clChatWrap').waitFor({state:'hidden'});
+  await at(0);await moving('whale');
+  assert.equal(await pg.evaluate(()=>document.activeElement.id),'entryChat');
+
   assert.deepEqual(interactions(startTour),[]);
   await pg.getByRole('button',{name:'和可露希尔打招呼'}).tap();
   await pg.waitForFunction(()=>document.querySelector('#entryPet span').textContent.includes('博士'));
@@ -620,6 +658,7 @@ try {
   }
   await swipe(185,672,0,-488);
   await at(1);await moving('search');
+  assert.equal(await guest.isVisible(),false);
   await swipe(325,360,-246,0);
   await at(2);await moving('cloud');
   await pg.keyboard.press('ArrowDown');
@@ -642,6 +681,7 @@ try {
   assert.equal(await pg.locator('#entryAuth #entryPet').isVisible(),true);
   assert.equal(await tour.isVisible(),false);
   assert.equal(await pg.locator('#entrySkip').isVisible(),false);
+  assert.equal(await guest.isVisible(),false);
   await pg.locator('#entryBack').click();
   await at(4);
   await pg.keyboard.press('Home');
@@ -679,6 +719,8 @@ try {
   await pg.locator('#noticeOk').waitFor();
   assert.equal(await pg.locator('#loginWrap').isVisible(),false);
   assert.equal(await pg.locator('.entry-frame canvas').count(),0);
+  assert.equal(await pg.locator('#clChatInput').inputValue(),'');
+  assert.equal(await pg.locator('#clChatTitle').textContent(),'在线反馈');
   assert.equal(await originalPet.evaluate(el=>!el.inert && el.parentElement.id==='dsh-closure-pet-mount'),true);
   await pg.locator('#noticeHide').check();
   await pg.locator('#noticeOk').click();

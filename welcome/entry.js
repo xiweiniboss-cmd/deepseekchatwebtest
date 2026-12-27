@@ -3,7 +3,7 @@ window.colaWelcome = (function () {
   const get = id => document.getElementById(id);
   const dialog = get('loginWrap');
   const tour = get('entryTour'), pages = get('entryPages'), auth = get('entryAuth');
-  const skip = get('entrySkip'), back = get('entryBack'), reveal = get('entryReveal');
+  const chat = get('entryChat'), skip = get('entrySkip'), back = get('entryBack'), reveal = get('entryReveal');
   const sections = [...pages.querySelectorAll('section')];
   const steps = [];
   const seenKey = 'ds_welcome_v1';
@@ -92,7 +92,7 @@ window.colaWelcome = (function () {
     const page = dialog.open ? (tour.hidden ? auth : sections[current]) : null;
     prepare(page);
     placePet(page);
-    const next = page && !document.hidden && !stillImages() ? page.querySelector('.entry-frame') : null;
+    const next = page && !document.hidden && !get('clChatWrap')?.open && !stillImages() ? page.querySelector('.entry-frame') : null;
     if (scene === next) return;
     stopMotion?.();
     stopMotion = null;
@@ -114,6 +114,7 @@ window.colaWelcome = (function () {
   function mark(index) {
     current = index;
     tour.toggleAttribute('data-first', index === 0);
+    chat.hidden = index !== 0;
     prepare(sections[index]);
     if (index > 0) prepare(sections[index + 1]);
     syncScene();
@@ -188,7 +189,7 @@ window.colaWelcome = (function () {
 
   function showForm() {
     try { localStorage.setItem(seenKey, '1'); } catch {}
-    tour.hidden = skip.hidden = true;
+    tour.hidden = skip.hidden = chat.hidden = true;
     auth.hidden = back.hidden = false;
     pages.autofocus = false;
     get('entryFormTitle').autofocus = true;
@@ -210,6 +211,7 @@ window.colaWelcome = (function () {
   back.hidden = reveal.hidden = false;
 
   return {
+    refreshMotion: syncScene,
     bindPet(host) {
       pet = host;
       chatMount = pet.parentNode;

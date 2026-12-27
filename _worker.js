@@ -5194,7 +5194,9 @@ function createLiveChat(site, opts = {}) {
   };
   const SID_RE = /^ch_[a-z0-9_]{6,64}$/;
   const TOKEN_RE = /^[a-f0-9]{32,96}$/;
-  const CHAT_COOKIE = 'cl_chat_auth';
+  // The shared inbox recognizes this server-issued prefix. The label never grants access.
+  const GUEST_PREFIX = 'ch_guest_';
+  const chatCookie = sid => sid.startsWith(GUEST_PREFIX) ? 'cl_chat_guest_auth' : 'cl_chat_auth';
   const FILE_MAX = 20 * 1024 * 1024;
   const JSON_BODY_MAX = 16 * 1024;
   const FORM_BODY_MAX = FILE_MAX + 512 * 1024;
@@ -5316,11 +5318,11 @@ function createLiveChat(site, opts = {}) {
     return true;
   }
 
-  function lcReadAuthCookie(request) {
+  function lcReadAuthCookie(request, sid) {
     const raw = request.headers.get('Cookie') || '';
     for (const part of raw.split(';')) {
       const idx = part.indexOf('=');
-      if (idx > 0 && part.slice(0, idx).trim() === CHAT_COOKIE) {
+      if (idx > 0 && part.slice(0, idx).trim() === chatCookie(sid)) {
         const val = part.slice(idx + 1).trim();
         const dot = val.indexOf('.');
         if (dot > 0) return { sid: val.slice(0, dot), token: val.slice(dot + 1) };
@@ -5330,13 +5332,13 @@ function createLiveChat(site, opts = {}) {
   }
 
   function lcMakeAuthCookie(sid, token) {
-    return CHAT_COOKIE + '=' + sid + '.' + token + '; Path=/api/chat; Max-Age=2592000; HttpOnly; Secure; SameSite=Strict';
+    return chatCookie(sid) + '=' + sid + '.' + token + '; Path=/api/chat; Max-Age=2592000; HttpOnly; Secure; SameSite=Strict';
   }
 
   function lcTokenFor(request, sid) {
     const hdr = request.headers.get('X-Chat-Token') || '';
     if (hdr) return hdr;
-    const ck = lcReadAuthCookie(request);
+    const ck = lcReadAuthCookie(request, sid);
     if (ck.sid && ck.token && (!sid || ck.sid === sid)) return ck.token;
     return '';
   }
@@ -5581,6 +5583,10 @@ function createLiveChat(site, opts = {}) {
       deviceId = lcStr(jsonBody.deviceId, 64).trim();
       if (!tsToken) tsToken = lcStr(jsonBody.turnstile || jsonBody['cf-turnstile-response'], 2048).trim();
     }
+    const guest = request.headers.get('X-Chat-Entry') === 'welcome';
+    if (sid && guest !== sid.startsWith(GUEST_PREFIX)) {
+      return lcJson({ ok: false, error: '对话已切换，请重新打开' }, 403);
+    }
     if (!token && sid) token = lcTokenFor(request, sid);
 
     if (!body && !file) return lcJson({ ok: false, error: '请先输入消息或选择图片/视频' }, 400);
@@ -5637,7 +5643,7 @@ function createLiveChat(site, opts = {}) {
     let newToken = '';
     let created = false;
     if (!activeSid) {
-      activeSid = 'ch_' + t.toString(36) + '_' + lcRandHex(8);
+      activeSid = (guest ? GUEST_PREFIX : 'ch_') + t.toString(36) + '_' + lcRandHex(8);
       newToken = lcRandHex(24);
       const tokenHash = await lcSha256(newToken);
       const cf = request.cf || {};
