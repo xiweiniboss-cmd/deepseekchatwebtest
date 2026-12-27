@@ -1,7 +1,8 @@
 /* 聊天与附件协议与各解析站的 pet-chat.js 共用。 */
 (function () {
   'use strict';
-  const SESS_KEY = 'cl_chat_sess_deepseek_v1';
+  const MEMBER_KEY = 'cl_chat_sess_deepseek_v1';
+  const GUEST_KEY = 'cl_chat_guest_deepseek_v1';
   function mount() {
     var wrap = document.createElement('div');
     wrap.innerHTML =
@@ -15,12 +16,12 @@
           '</div>' +
         '</div>' +
       '</div>' +
-      '<div id="clChatWrap">' +
+      '<dialog id="clChatWrap" aria-labelledby="clChatTitle">' +
         '<div class="cl-backdrop" id="clChatBackdrop"></div>' +
-        '<div class="cl-sheet" role="dialog" aria-modal="true" aria-labelledby="clChatTitle">' +
+        '<div class="cl-sheet">' +
           '<div class="cl-chat-head">' +
             '<div class="cl-chat-head-info">' +
-              '<h3 id="clChatTitle">在线反馈</h3>' +
+              '<div class="cl-chat-titles"><h3 id="clChatTitle">在线反馈</h3><span id="clGuestBadge" hidden>游客</span></div>' +
               '<div class="cl-chat-head-sub"><span class="cl-online-tag" id="clChatOnlineTag"><i aria-hidden="true"></i><span>正在连线…</span></span></div>' +
             '</div>' +
             '<button type="button" class="cl-chat-x" id="clChatCloseBtn" aria-label="关闭对话"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>' +
@@ -34,13 +35,13 @@
           '<form class="cl-compose" id="clChatForm" novalidate>' +
             '<button type="button" class="cl-img-btn" id="clImgBtn" aria-label="发送图片或视频" title="发送图片或视频（支持直接粘贴截图）"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg></button>' +
             '<input type="file" id="clImgInput" accept="image/png,image/jpeg,image/gif,image/webp,image/heic,image/heif,image/avif,image/bmp,video/mp4,video/quicktime,video/webm,video/ogg,video/x-matroska,video/x-m4v,video/3gpp" hidden>' +
-            '<textarea id="clChatInput" rows="1" maxlength="2000" placeholder="请输入反馈的问题......"></textarea>' +
+            '<textarea id="clChatInput" aria-label="消息内容" rows="1" maxlength="2000" placeholder="请输入反馈的问题......"></textarea>' +
             '<button type="submit" id="clChatSendBtn">发送</button>' +
           '</form>' +
         '</div>' +
-      '</div>' +
-      '<div id="clImgZoom"><button type="button" id="clImgZoomClose" aria-label="关闭大图">×</button><img id="clImgZoomPic" alt="大图预览"></div>' +
-      '<div id="clToast" role="status"></div>';
+        '<div id="clImgZoom"><button type="button" id="clImgZoomClose" aria-label="关闭大图">×</button><img id="clImgZoomPic" alt="大图预览"></div>' +
+        '<div id="clToast" role="status"></div>' +
+      '</dialog>';
 
     while (wrap.firstChild) document.body.appendChild(wrap.firstChild);
 
@@ -49,6 +50,8 @@
     var promptBox = $c('clPetPrompt');
     var promptText = $c('clPromptText');
     var promptOnline = $c('clPromptOnline');
+    var login = $c('loginWrap');
+    var entryChat = $c('entryChat');
     var chatWrap = $c('clChatWrap');
     var chatOnlineTag = $c('clChatOnlineTag');
     var chatMsgs = $c('clChatMsgs');
@@ -71,12 +74,17 @@
       toastEl._t = setTimeout(function () { toastEl.style.display = 'none'; }, 3000);
     }
 
-    var sess = null;
-    try {
-      var raw = JSON.parse(localStorage.getItem(SESS_KEY) || 'null');
-      if (raw && typeof raw.sessionId === 'string' && typeof raw.token === 'string') sess = raw;
-    } catch (e) {}
+    // Keep the two inboxes separate even if a tab signs in or out during a request.
+    function readSession(key) {
+      try {
+        var raw = JSON.parse(localStorage.getItem(key) || 'null');
+        if (raw && typeof raw.sessionId === 'string' && typeof raw.token === 'string' &&
+            raw.sessionId.startsWith('ch_guest_') === (key === GUEST_KEY)) return raw;
+      } catch {}
+      return null;
+    }
 
+    var profile, sess;
     var chatOpen = false;
     var humanRequired = true;
     var humanVerified = false;
@@ -111,29 +119,35 @@
     }
 
     function ensureTurnstileWidget() {
+      var owner = profile;
       return Promise.resolve().then(function () { return captchaLoader().getSiteKey(); }).then(function (key) {
-        if (!key) return '';
+        if (!key || owner !== profile || !chatOpen) return '';
         chatTsWrap.hidden = false;
         return captchaLoader().load().then(function () {
+          if (owner !== profile || !chatOpen) return '';
           if (tsWid === null) {
             tsToken = '';
             chatTsTip.textContent = '发送前请完成人机验证';
             tsWid = window.turnstile.render(chatTsBox, {
               sitekey: key,
-              theme: 'light',
+              size: chatTsBox.clientWidth < 300 ? 'compact' : 'normal',
+              theme: profile.guest ? 'dark' : 'light',
               language: 'zh-cn',
               callback: function (t) {
+                if (owner !== profile) return;
                 tsToken = t || '';
                 chatTsTip.textContent = '人机验证已通过，可以发送消息';
                 flushTsWaiters(true, tsToken);
               },
               'error-callback': function () {
+                if (owner !== profile) return;
                 tsToken = '';
                 chatTsTip.textContent = '人机验证出错，请点下方重试';
                 flushTsWaiters(false, new Error('人机验证未通过，请重新勾选后再发'));
                 return true;
               },
               'expired-callback': function () {
+                if (owner !== profile) return;
                 tsToken = '';
                 chatTsTip.textContent = '验证已过期，请重新完成人机验证';
                 try { window.turnstile.reset(tsWid); } catch (e) {}
@@ -153,8 +167,9 @@
     }
 
     function getTurnstileToken() {
+      var owner = profile;
       return ensureTurnstileWidget().then(function (key) {
-        if (!chatOpen) throw new Error('反馈已关闭');
+        if (owner !== profile || !chatOpen) throw new Error('反馈已关闭');
         if (!key) return '';
         var cur = tsToken;
         if (!cur && tsWid !== null && window.turnstile) {
@@ -175,12 +190,65 @@
       });
     }
 
-    function saveSess(s) {
-      sess = s;
+    function saveSess(s, owner = profile) {
+      if (owner === profile) sess = s;
       try {
-        if (s) localStorage.setItem(SESS_KEY, JSON.stringify(s));
-        else localStorage.removeItem(SESS_KEY);
-      } catch (e) {}
+        if (s) localStorage.setItem(owner.key, JSON.stringify(s));
+        else localStorage.removeItem(owner.key);
+      } catch {}
+    }
+
+    function markUnread(unread) {
+      entryChat.toggleAttribute('data-unread', unread);
+      entryChat.setAttribute('aria-label', unread ? '在线对话，有站长回复' : '在线对话');
+    }
+
+    function clearTranscript() {
+      chatMsgs.textContent = '';
+      lastMsgId = 0;
+      renderedIds = {};
+      markUnread(false);
+    }
+
+    function discardSession() {
+      saveSess(null);
+      clearTranscript();
+      humanVerified = !humanRequired;
+      if (chatOpen) addWelcome();
+    }
+
+    function syncProfile() {
+      var guest = !!login.open;
+      if (profile && profile.guest === guest) return;
+      if (profile) {
+        if (chatOpen) closeChat();
+        hidePrompt();
+        clearTimeout(statusTimer);
+        clearTimeout(toastEl._t);
+        toastEl.style.display = 'none';
+        chatInput.value = '';
+        clearPick();
+        clearTranscript();
+        sending = false;
+        chatSendBtn.disabled = false;
+        chatSendBtn.textContent = '发送';
+        if (tsWid !== null) {
+          try { window.turnstile?.remove?.(tsWid); } catch {}
+          chatTsBox.textContent = '';
+        }
+        tsWid = null;
+        tsToken = '';
+        hideTurnstileBox();
+        humanRequired = true;
+        humanVerified = false;
+      }
+      profile = { guest, key: guest ? GUEST_KEY : MEMBER_KEY };
+      sess = readSession(profile.key);
+      chatWrap.classList.toggle('is-guest', guest);
+      $c('clChatTitle').textContent = guest ? '在线对话' : '在线反馈';
+      $c('clGuestBadge').hidden = !guest;
+      chatInput.placeholder = guest ? '输入消息，或粘贴截图' : '请输入反馈的问题......';
+      markUnread(false);
     }
 
     function formatLastSeen(minutes) {
@@ -219,7 +287,9 @@
       row.className = 'cl-msg is-sys';
       var bub = document.createElement('div');
       bub.className = 'cl-bub';
-      bub.textContent = '博士好！我是可露希尔。使用聊天站时遇到问题，直接发文字或截图就行——站长在线时会实时回复你，暂离时也会保存为留言，回头上线就能看到回复！';
+      bub.textContent = profile.guest
+        ? '你好，我是可露希尔。登录或注册遇到问题，可以直接给站长留言。用这个浏览器再打开对话，就能看到回复。'
+        : '博士好！我是可露希尔。使用聊天站时遇到问题，直接发文字或截图就行——站长在线时会实时回复你，暂离时也会保存为留言，回头上线就能看到回复！';
       row.appendChild(bub);
       chatMsgs.appendChild(row);
     }
@@ -270,7 +340,7 @@
       row.appendChild(bub);
       var meta = document.createElement('div');
       meta.className = 'cl-c-meta';
-      meta.textContent = (isAdmin ? '站长' : '我') + (m.createdAt ? ' · ' + fmtChatTime(m.createdAt) : '');
+      meta.textContent = (isAdmin ? '站长' : profile.guest ? '游客' : '我') + (m.createdAt ? ' · ' + fmtChatTime(m.createdAt) : '');
       row.appendChild(meta);
       chatMsgs.appendChild(row);
       return true;
@@ -287,6 +357,7 @@
       pickUrl = '';
       $c('clImgInput').value = '';
       chatPick.hidden = true;
+      chatPickName.textContent = '';
       chatPickImg.removeAttribute('src');
     }
 
@@ -307,12 +378,13 @@
     }
 
     async function refreshStatus(announce) {
+      var owner = profile, requested = sess;
       try {
         var u = '/api/chat/status' + (sess ? '?sessionId=' + encodeURIComponent(sess.sessionId) : '');
         var hdr = sess ? { 'X-Chat-Token': sess.token } : {};
         var r = await fetch(u, { headers: hdr, cache: 'no-store', credentials: 'same-origin' });
         var j = await r.json().catch(function () { return null; });
-        if (!j || !j.ok) return;
+        if (owner !== profile || requested !== sess || !j || !j.ok) return;
         paintOnline(j);
         if (typeof j.humanRequired === 'boolean') humanRequired = j.humanRequired;
         if (typeof j.humanVerified === 'boolean') humanVerified = j.humanVerified;
@@ -321,10 +393,11 @@
           else hideTurnstileBox();
         }
         if (sess && j.exists === false) {
-          saveSess(null); lastMsgId = 0; renderedIds = {}; humanVerified = !humanRequired; return;
+          discardSession(); return;
         }
         var unread = Number(j.unreadUser) || 0;
-        if (unread > 0 && !chatOpen && announce) {
+        if (profile.guest) markUnread(!chatOpen && unread > 0);
+        else if (unread > 0 && !chatOpen && announce) {
           invite('博士，站长回复你啦！快点开看看～');
         }
       } catch (e) {}
@@ -332,6 +405,7 @@
 
     async function pollMessages(initial) {
       if (!sess) { await refreshStatus(false); return; }
+      var owner = profile, requested = sess;
       try {
         var r = await fetch('/api/chat/messages?sessionId=' + encodeURIComponent(sess.sessionId) + '&afterId=' + lastMsgId, {
           headers: { 'X-Chat-Token': sess.token },
@@ -339,12 +413,13 @@
           credentials: 'same-origin',
         });
         var j = await r.json().catch(function () { return null; });
+        if (owner !== profile || requested !== sess) return;
         if (!j || !j.ok) {
-          if (r.status === 403) { saveSess(null); lastMsgId = 0; renderedIds = {}; humanVerified = false; }
+          if (r.status === 403) { discardSession(); }
           return;
         }
         paintOnline(j);
-        if (j.exists === false) { saveSess(null); lastMsgId = 0; renderedIds = {}; humanVerified = false; return; }
+        if (j.exists === false) { discardSession(); return; }
         var added = false;
         (j.messages || []).forEach(function (m) {
           if (appendMsg(m)) added = true;
@@ -364,34 +439,53 @@
       }, sess ? 2500 : 25000);
     }
 
+    // A software keyboard can shrink only the visual viewport, leaving 100dvh unchanged.
+    var viewport = window.visualViewport;
+    function fitChat() {
+      if (!viewport) return;
+      chatWrap.style.top = viewport.offsetTop + 'px';
+      chatWrap.style.height = viewport.height + 'px';
+      chatWrap.classList.toggle('is-short', viewport.height <= 470);
+    }
+
     function openChat() {
+      if (chatOpen) return;
       hidePrompt();
       chatOpen = true;
       clearTimeout(statusTimer);
+      markUnread(false);
       addWelcome();
-      chatWrap.classList.add('show');
-      document.body.style.overflow = 'hidden';
+      fitChat();
+      viewport?.addEventListener('resize', fitChat);
+      viewport?.addEventListener('scroll', fitChat);
+      chatWrap.showModal();
+      if (profile.guest) window.colaWelcome?.refreshMotion();
       refreshStatus(false);
       if (sess) pollMessages(true);
-      if (humanRequired && !humanVerified) {
-        ensureTurnstileWidget().catch(function () {});
-      }
+      if (humanRequired && !humanVerified) ensureTurnstileWidget().catch(function () {});
       startChatPoll();
-      setTimeout(function () { chatInput.focus(); }, 60);
+      chatInput.focus({ preventScroll: true });
     }
 
     function closeChat() {
+      if (!chatOpen) return;
       chatOpen = false;
       flushTsWaiters(false, new Error('反馈已关闭'));
       clearTimeout(pollTimer);
+      imgZoom.classList.remove('show');
+      imgZoomPic.removeAttribute('src');
+      viewport?.removeEventListener('resize', fitChat);
+      viewport?.removeEventListener('scroll', fitChat);
+      chatWrap.close();
+      if (profile.guest) window.colaWelcome?.refreshMotion();
       startStatusPoll();
-      chatWrap.classList.remove('show');
-      document.body.style.overflow = '';
-      document.getElementById('dsh-closure-pet-hit')?.focus({ preventScroll: true });
+      var trigger = profile.guest ? entryChat : $c('dsh-closure-pet-hit');
+      trigger?.focus({ preventScroll: true });
     }
 
     async function sendMsg() {
-      if (sending) return;
+      if (!chatOpen || sending) return;
+      var owner = profile;
       var text = chatInput.value.trim();
       if (!text && !pickFile) { chatInput.focus(); return; }
       sending = true;
@@ -405,12 +499,13 @@
             turnstileToken = await getTurnstileToken();
             usedTs = !!turnstileToken;
           } catch (ve) {
-            showToast((ve && ve.message) || '请先完成人机验证后再发送');
+            if (owner === profile && chatOpen) showToast((ve && ve.message) || '请先完成人机验证后再发送');
             return;
           }
         }
+        if (!chatOpen || owner !== profile) return;
         chatSendBtn.textContent = '发送中…';
-        var headers = {};
+        var headers = owner.guest ? { 'X-Chat-Entry': 'welcome' } : {};
         if (sess) headers['X-Chat-Token'] = sess.token;
         if (turnstileToken) headers['X-Turnstile-Token'] = turnstileToken;
         var dev = getDeviceId();
@@ -437,6 +532,8 @@
         }
         var r = await fetch('/api/chat/send', init);
         var j = await r.json().catch(function () { return null; });
+        if (j?.ok && j.sessionId && j.token) saveSess({ sessionId: j.sessionId, token: j.token }, owner);
+        if (owner !== profile) return;
         if (usedTs) resetTurnstileWidget();
         if (!j || !j.ok) {
           if (j && (j.code === 'HUMAN_REQUIRED' || j.code === 'HUMAN_FAILED')) {
@@ -446,40 +543,42 @@
           showToast('发送失败：' + ((j && j.error) || ('HTTP ' + r.status)));
           return;
         }
-        if (j.sessionId && j.token) { saveSess({ sessionId: j.sessionId, token: j.token }); startChatPoll(); }
+        if (j.sessionId && j.token) {
+          if (chatOpen) startChatPoll();
+          else startStatusPoll();
+        }
         if (j.humanVerified) { humanVerified = true; hideTurnstileBox(); }
         paintOnline(j);
         chatInput.value = '';
         clearPick();
         if (j.message) { appendMsg(j.message); scrollBottom(true); }
       } catch (e) {
+        if (owner !== profile) return;
         if (usedTs) resetTurnstileWidget();
         showToast('网络错误，请稍后重试');
       } finally {
-        sending = false;
-        chatSendBtn.disabled = false;
-        chatSendBtn.textContent = '发送';
+        if (owner === profile) {
+          sending = false;
+          chatSendBtn.disabled = false;
+          chatSendBtn.textContent = '发送';
+        }
       }
     }
 
     $c('clPromptClose').onclick = function () { hidePrompt(); };
-    $c('clOpenChatBtn').onclick = function () { openChat(); };
+    $c('clOpenChatBtn').onclick = function () { if (!profile.guest) openChat(); };
+    entryChat.onclick = function () { if (profile.guest && !entryChat.hidden) openChat(); };
+    chatWrap.addEventListener('cancel', function (e) {
+      e.preventDefault();
+      if (imgZoom.classList.contains('show')) imgZoom.classList.remove('show');
+      else closeChat();
+    });
     $c('clChatBackdrop').onclick = closeChat;
     $c('clChatCloseBtn').onclick = closeChat;
     $c('clImgZoomClose').onclick = function () { imgZoom.classList.remove('show'); };
     imgZoom.addEventListener('click', function (e) { if (e.target === imgZoom) imgZoom.classList.remove('show'); });
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Tab' && chatOpen) {
-        const active = [...chatWrap.querySelectorAll('button:not(:disabled), textarea, iframe')].filter(el => el.getClientRects().length);
-        const first = active[0], last = active[active.length - 1];
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-        if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-      }
-      if (e.key === 'Escape') {
-        hidePrompt();
-        if (imgZoom.classList.contains('show')) imgZoom.classList.remove('show');
-        else if (chatOpen) closeChat();
-      }
+      if (e.key === 'Escape' && !chatOpen) hidePrompt();
     });
     $c('clChatForm').addEventListener('submit', function (e) { e.preventDefault(); sendMsg(); });
     chatInput.addEventListener('keydown', function (e) {
@@ -560,6 +659,7 @@
       }, 420);
     }
     window.addEventListener('cola-pet-feedback', function () {
+      if (profile.guest) return;
       invite('博士，遇到什么问题了吗？要我帮你联系站长吗？');
       refreshStatus(false);
       startStatusPoll();
@@ -592,24 +692,34 @@
       if (hit && hit.contains(event.target)) return;
       hidePrompt();
     }, true);
+    function needsStatus() {
+      return !chatOpen && !document.hidden && (sess || !promptBox.hidden) && (!profile.guest || !entryChat.hidden);
+    }
     function startStatusPoll() {
       clearTimeout(statusTimer);
-      if (chatOpen || document.hidden || (!sess && promptBox.hidden)) return;
+      if (!needsStatus()) return;
       statusTimer = setTimeout(async function () {
-        if (!document.hidden && !chatOpen && (sess || !promptBox.hidden)) await refreshStatus(true);
+        if (needsStatus()) await refreshStatus(true);
         startStatusPoll();
       }, 25000);
     }
-    document.addEventListener('visibilitychange', function () {
+    function syncPolling() {
       clearTimeout(pollTimer);
       clearTimeout(statusTimer);
-      if (!document.hidden) {
-        if (!promptBox.hidden) schedulePlace();
-        if (chatOpen) { pollMessages(false); startChatPoll(); }
-        else if (sess || !promptBox.hidden) { refreshStatus(true); startStatusPoll(); }
-      }
-    });
-    if (sess && !document.hidden) { refreshStatus(true); startStatusPoll(); }
+      if (document.hidden) return;
+      if (!promptBox.hidden) schedulePlace();
+      if (chatOpen) { pollMessages(false); startChatPoll(); }
+      else if (needsStatus()) { refreshStatus(true); startStatusPoll(); }
+    }
+    function onEntryChange() {
+      syncProfile();
+      syncPolling();
+    }
+    document.addEventListener('visibilitychange', syncPolling);
+    var entryObserver = new MutationObserver(onEntryChange);
+    entryObserver.observe(login, { attributes: true, attributeFilter: ['open'] });
+    entryObserver.observe(entryChat, { attributes: true, attributeFilter: ['hidden'] });
+    onEntryChange();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
