@@ -4644,7 +4644,9 @@
     document.removeEventListener("keydown", unlockAudio, true);
     document.removeEventListener("touchstart", unlockAudio, true);
   }
-  function unlockAudio() {
+  function unlockAudio(event) {
+    // Ordinary login interactions do not play pet audio.
+    if (document.getElementById("loginWrap")?.open && !event.target.closest?.("#entryPet")) return;
     var api = window.__dshClosurePet;
     if (!api || typeof api.playSound !== "function") return;
     try {

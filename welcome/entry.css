@@ -256,7 +256,21 @@
 #loginBox #entryReveal { position: absolute; right: 0; top: 0; width: 48px; height: 100%; color: #acc1ee; }
 #entryReveal svg { width: 20px; margin: auto; }
 #entryReveal[aria-pressed=false] path:last-child { display: none; }
-#loginTs:not(:empty) { display: flex; justify-content: center; margin-top: 18px; }
+#loginTsSlot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
+  margin-top: 18px;
+}
+#loginTs, #loginTsRetry { grid-area: 1 / 1; }
+#loginTs { display: flex; align-items: center; justify-content: center; min-height: 70px; }
+@container (width < 300px) {
+  #loginTs { min-height: 145px; }
+}
+#loginTsRetry { place-self: center; color: var(--ice); font-size: 14px; padding: 10px 0; }
+#loginTsRetry:disabled { color: #bdcdee; cursor: default; }
+#loginTs:not(:empty) + #loginTsRetry { display: none; }
+#loginBox .entry-actions button:disabled { opacity: .7; cursor: wait; }
 #loginErr { display: none; margin-top: 15px; font-size: 14px; color: #ff9dad; overflow-wrap: anywhere; }
 .entry-actions { display: grid; grid-template-columns: 1fr 1.4fr; gap: 14px; margin-top: 26px; }
 #loginBox .entry-actions button { font-size: 17px; min-height: 48px; }
@@ -314,7 +328,7 @@
     justify-content: center;
     padding: var(--form-start) var(--form-gap) max(24px, env(safe-area-inset-bottom));
   }
-  #entryAuth:has(#loginTs:not(:empty)) {
+  #entryAuth:has(#loginTsSlot:not([hidden])) {
     --form-start: clamp(74px, 100dvh - 490px, 43dvh);
   }
   #entryAuth .entry-art {
@@ -396,19 +410,19 @@
 
 /* Reserve room for the taller compact Turnstile widget on narrow phones. */
 @media (max-width: 372px) {
-  #entryAuth:has(#loginTs:not(:empty)) { --form-start: clamp(72px, 100dvh - 542px, 43dvh); }
+  #entryAuth:has(#loginTsSlot:not([hidden])) { --form-start: clamp(72px, 100dvh - 542px, 43dvh); }
 }
 @media (max-height: 650px) and (max-aspect-ratio: 6/5), (max-height: 470px) {
-  #loginBox:has(#loginTs:not(:empty)) { padding-block: 14px 16px; }
-  #loginBox:has(#loginTs:not(:empty)) p { margin: 3px 0 9px; }
-  #loginBox:has(#loginTs:not(:empty)) label { margin: 9px 0 4px; }
-  #loginBox:has(#loginTs:not(:empty)) input { height: 42px; }
-  #loginTs:not(:empty) { margin-top: 12px; }
-  #loginTs:not(:empty) ~ .entry-actions { margin-top: 14px; }
+  #loginBox:has(#loginTsSlot:not([hidden])) { padding-block: 14px 16px; }
+  #loginBox:has(#loginTsSlot:not([hidden])) p { margin: 3px 0 9px; }
+  #loginBox:has(#loginTsSlot:not([hidden])) label { margin: 9px 0 4px; }
+  #loginBox:has(#loginTsSlot:not([hidden])) input { height: 42px; }
+  #loginTsSlot:not([hidden]) { margin-top: 12px; }
+  #loginTsSlot:not([hidden]) ~ .entry-actions { margin-top: 14px; }
 }
 @media (max-height: 470px) and (min-aspect-ratio: 6/5) {
-  #loginBox:has(#loginTs:not(:empty)) p { display: none; }
-  #loginBox:has(#loginTs:not(:empty)) h2 { font-size: 22px; }
+  #loginBox:has(#loginTsSlot:not([hidden])) p { display: none; }
+  #loginBox:has(#loginTsSlot:not([hidden])) h2 { font-size: 22px; }
 }
 
 /* The promotion lives in the first section and scrolls away with its illustration. */

@@ -68,10 +68,10 @@ function floatLayer(frame, [box, contour, dx, dy, turn, duration, pivot = 'cente
     width: w / W * 100 + '%', height: h / H * 100 + '%', transformOrigin: pivot
   });
   const end = `translate(${dx / w * 100}%, ${dy / h * 100}%) rotate(${turn}deg)`;
-  layer.animate([{ transform: 'none' }, { transform: end }], {
+  const animation = layer.animate([{ transform: 'none' }, { transform: end }], {
     duration, delay: -duration * .21, iterations: Infinity, direction: 'alternate', easing: 'ease-in-out'
   });
-  return layer;
+  return { layer, animation };
 }
 
 const gold = '#ffe38d', ice = '#96edff';
@@ -226,7 +226,7 @@ export function play(frame, name) {
   const g = fx.getContext('2d');
   if (!g || !scene || !frame.animate || !window.Path2D) return;
   const layers = scene.layers.map(data => floatLayer(frame, data));
-  frame.append(...layers, fx);
+  frame.append(...layers.map(item => item.layer), fx);
   const start = performance.now();
   let tick, last = -Infinity;
   function paint(now) {
@@ -251,8 +251,8 @@ export function play(frame, name) {
   paint(start);
   return () => {
     cancelAnimationFrame(tick);
-    for (const layer of layers) {
-      for (const animation of layer.getAnimations()) animation.cancel();
+    for (const { layer, animation } of layers) {
+      animation.cancel();
       layer.remove();
     }
     fx.remove();

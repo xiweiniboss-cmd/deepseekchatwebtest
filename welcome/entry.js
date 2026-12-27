@@ -21,6 +21,7 @@ window.colaWelcome = (function () {
       total.before(step);
       steps.push(step);
     });
+    watchPages();
   }
 
   async function loadRates() {
@@ -41,10 +42,13 @@ window.colaWelcome = (function () {
     }
   }
 
+  // The first slide and the form use the same whale and are never visible together.
+  let whale;
   function prepare(page) {
     if (!page) return;
     const art = page.querySelector('.entry-art');
     if (art.firstElementChild) return;
+    if (page.dataset.art === 'whale' && whale) return move(whale, art);
     const frame = document.createElement('div');
     frame.className = 'entry-frame';
     const image = new Image();
@@ -53,6 +57,7 @@ window.colaWelcome = (function () {
     image.src = '/welcome/' + page.dataset.art + '.webp';
     frame.append(image);
     art.append(frame);
+    if (page.dataset.art === 'whale') whale = frame;
     if (page.classList.contains('entry-models')) loadRates();
   }
 
@@ -60,8 +65,8 @@ window.colaWelcome = (function () {
   const stillImages = () => reduced.matches || navigator.connection?.saveData;
   const dock = get('entryPet'), greeting = dock.querySelector('span');
   let pet, chatMount, greetingTimer;
-  let scene, stopMotion, motionModule;
-  let clickSprite, stopClicks;
+  let scene, stopMotion, motionModule, scrolling = false;
+  let clickSprite, stopClicks, clickCache = {};
 
   // Keep the playing media and the chat settings intact when crossing the modal boundary.
   function move(node, parent) {
@@ -90,15 +95,15 @@ window.colaWelcome = (function () {
   });
 
   async function startClicks() {
-    // Keep only the source image between visits. The raster sheet belongs to the active dialog.
+    // Keep the decoded source, but only share the raster sheet within this login session.
     if (!clickSprite) {
       clickSprite = new Image();
       clickSprite.fetchPriority = 'low';
       clickSprite.src = '/welcome/closure-walk.svg';
     }
     try {
-      const [clicks] = await Promise.all([import('/welcome/pixel-clicks.js?v=1'), clickSprite.decode()]);
-      if (scene && !stopClicks) stopClicks = clicks.bind(dialog, clickSprite);
+      const [clicks] = await Promise.all([import('/welcome/pixel-clicks.js?v=2'), clickSprite.decode()]);
+      if (scene && !stopClicks) stopClicks = clicks.bind(dialog, clickSprite, clickCache);
     } catch {
       clickSprite = null;
     }
@@ -106,9 +111,11 @@ window.colaWelcome = (function () {
 
   function syncScene() {
     const page = dialog.open ? (tour.hidden ? auth : sections[current]) : null;
+    if (!page || stillImages()) clickCache = {};
     prepare(page);
     placePet(page);
     const next = page && !document.hidden && !get('clChatWrap')?.open && !stillImages() ? page.querySelector('.entry-frame') : null;
+    if (tour.hidden || !next) scrolling = false;
     if (scene === next) return;
     // The click effect spans all login slides, but ends when the dialog is inactive.
     if (!scene && next) startClicks();
@@ -119,12 +126,18 @@ window.colaWelcome = (function () {
     stopMotion?.();
     stopMotion = null;
     scene = next;
-    if (!next) return;
+    playScene();
+  }
+  function playScene() {
+    if (scrolling || !scene || stopMotion) return;
+    const next = scene;
     // Loading or decoding may finish after the visitor has moved to a different page.
-    motionModule ||= import('/welcome/motion.js?v=1');
+    motionModule ||= import('/welcome/motion.js?v=2');
     Promise.all([motionModule, next.firstElementChild.decode()])
       .then(([motion]) => {
-        if (scene === next && !stopMotion) stopMotion = motion.play(next, page.dataset.art);
+        if (scene === next && !scrolling && !stopMotion) {
+          stopMotion = motion.play(next, next.closest('[data-art]').dataset.art);
+        }
       })
       .catch(() => {}); // The original illustration remains usable offline.
   }
@@ -137,8 +150,6 @@ window.colaWelcome = (function () {
     current = index;
     tour.toggleAttribute('data-first', index === 0);
     chat.hidden = index !== 0;
-    prepare(sections[index]);
-    if (index > 0) prepare(sections[index + 1]);
     syncScene();
     get('entryCount').textContent = String(index + 1).padStart(2, '0');
     steps.forEach((step, i) => {
@@ -152,19 +163,49 @@ window.colaWelcome = (function () {
     const target = sections[index];
     if (!target) return;
     prepare(target);
-    pages.scrollTo({ top: target.offsetTop, behavior: instant ? 'instant' : 'auto' });
+    // Skip intermediate scenes on a jump. Adjacent pages still scroll naturally.
+    const jump = instant || Math.abs(index - current) > 1;
+    pages.scrollTo({ top: target.offsetTop, behavior: jump ? 'instant' : 'auto' });
   }
 
-  // Native vertical scrolling owns the page position, including trackpad and wheel input.
-  pages.addEventListener('scroll', () => {
-    if (tour.hidden) return;
-    const center = pages.scrollTop + pages.clientHeight / 2;
-    const next = sections.findIndex(section => section.offsetTop + section.offsetHeight > center);
-    if (next >= 0 && next !== current) mark(next);
-  }, { passive: true });
+  function watchPages() {
+    // Avoid constructing new animation layers halfway through a native scroll.
+    if ('onscrollend' in pages) {
+      pages.addEventListener('scroll', () => { scrolling = !tour.hidden; }, { passive: true });
+      pages.addEventListener('scrollend', () => {
+        scrolling = false;
+        playScene();
+      });
+    }
+    // Load artwork when it starts to enter the scroller, including native swipes.
+    const art = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (tour.hidden || entry.intersectionRatio <= 0) continue;
+        prepare(entry.target);
+        art.unobserve(entry.target);
+      }
+    }, { root: pages, threshold: .001 });
+    sections.forEach(page => art.observe(page));
 
-  // A visitor who never leaves the first page only needs the first illustration.
-  pages.addEventListener('scroll', () => prepare(sections[1]), { passive: true, once: true });
+    // Observe a narrow strip at the viewport centre. A tall page can fill the
+    // viewport without ever reaching a 50% intersection ratio.
+    let centre;
+    new ResizeObserver(([entry]) => {
+      centre?.disconnect();
+      const height = entry.contentRect.height;
+      if (!height) return;
+      const inset = Math.max(0, Math.floor(height / 2) - 1);
+      centre = new IntersectionObserver((entries, observer) => {
+        if (tour.hidden || observer !== centre) return;
+        const visible = entries.find(e => e.isIntersecting);
+        if (!visible) return;
+        const next = sections.indexOf(visible.target);
+        if (next !== current) mark(next);
+      }, { root: pages, rootMargin: '-' + inset + 'px 0px' });
+      sections.forEach(page => centre.observe(page));
+    }).observe(pages);
+  }
+
   pages.querySelectorAll('.entry-next').forEach((button, i) => {
     button.addEventListener('click', () => go(i + 1));
   });
@@ -202,6 +243,8 @@ window.colaWelcome = (function () {
     pages.autofocus = true;
     get('entryFormTitle').autofocus = false;
     if (!steps.length) makeSteps();
+    // Restore the first illustration before it can scroll back into view.
+    if (whale) prepare(sections[0]);
     mark(current);
     if (dialog.open) {
       go(current, true);
@@ -215,9 +258,9 @@ window.colaWelcome = (function () {
     auth.hidden = back.hidden = false;
     pages.autofocus = false;
     get('entryFormTitle').autofocus = true;
-    auth.scrollTop = 0;
     syncScene();
     get('entryFormTitle').focus({ preventScroll: true });
+    auth.scrollTop = 0;
     ensureLoginTs().catch(() => {});
   }
   skip.addEventListener('click', showForm);

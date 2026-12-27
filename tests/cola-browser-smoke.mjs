@@ -45,7 +45,7 @@ const server=http.createServer(async(q,r)=>{
  }
  const file=path.join(root,u.pathname==='/'?'index.html':u.pathname);
  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {r.writeHead(404);return r.end();}
- const m={'.svg':'image/svg+xml','.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'application/javascript; charset=utf-8','.jpg':'image/jpeg','.woff2':'font/woff2','.webm':'video/webm','.webp':'image/webp','.mp4':'video/mp4','.ogg':'audio/ogg','.json':'application/json'};
+ const m={'.ico':'image/x-icon','.svg':'image/svg+xml','.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'application/javascript; charset=utf-8','.jpg':'image/jpeg','.woff2':'font/woff2','.webm':'video/webm','.webp':'image/webp','.mp4':'video/mp4','.ogg':'audio/ogg','.json':'application/json'};
  r.writeHead(200,{'Content-Type':m[path.extname(file)]||'application/octet-stream','Cache-Control':'public,max-age=120'});
  fs.createReadStream(file).pipe(r);
 });
@@ -56,7 +56,22 @@ async function page(options={}){
  const ctx=await browser.newContext({viewport:{width:390,height:844},hasTouch:!!options.touch,deviceScaleFactor:2,serviceWorkers:'block'});
  await ctx.route('**/*',async(route)=>{
    if(route.request().url().startsWith(origin+'/')) return route.continue();
-   if(route.request().url().startsWith('https://challenges.cloudflare.com/turnstile/')&&needsChallenge) return route.fulfill({contentType:'text/javascript',body:'window.tsWidgets=[];window.turnstile={render(node,o){let id=tsWidgets.push(o);node.appendChild(document.createElement("span"));return id},getResponse(){return "test-solved"},reset(){}};'});
+   if(route.request().url().startsWith('https://challenges.cloudflare.com/turnstile/')&&needsChallenge) return route.fulfill({contentType:'text/javascript',body:`
+     window.tsWidgets=[];
+     window.turnstile={
+       render(node,options){
+         const box=document.createElement('div');
+         box.style.height=options.size==='compact'?'145px':'70px';
+         node.append(box);
+         if (window.failFirstRender) {
+           window.failFirstRender=false;
+           throw new Error('incomplete verification widget');
+         }
+         return tsWidgets.push({box,options});
+       },
+       remove(id){tsWidgets[id-1].box.remove()},
+       getResponse(){return 'test-solved'},reset(){}
+     };`});
    await route.abort();
  });
  await ctx.addInitScript(({login,sprite,saveData,firstVisit})=>{
@@ -670,6 +685,13 @@ try {
   assert.equal(await pg.locator('#entryTotal').textContent(),'05');
   assert.equal(await pg.locator('#entryModels').evaluate(el=>el.closest('section')===document.querySelectorAll('.entry-page')[3]),true);
   assert.equal(seen.slice(startTour).some(([,url])=>url==='/welcome/models.webp'),false);
+  await pg.locator('#entrySteps button').last().tap();
+  await at(4);await moving('join');
+  await pg.locator('#entrySteps button').first().tap();
+  await at(0);await moving('whale');
+  assert.ok(!seen.slice(startTour).some(([,url])=>/^\/welcome\/(search|cloud|models)\.webp$/.test(url)),
+    'jumping between the first and last scenes should skip the middle artwork');
+  assert.ok(!seen.slice(startTour).some(([,url])=>url==='/bg-closure-v2.jpg'),'defer wallpaper until chat');
   // Keep this independent of the wall clock, including after Christmas.
   await pg.evaluate(()=>{
     const original=Date.now;
@@ -721,6 +743,7 @@ try {
   assert.equal(await guest.isVisible(),false);
   await pg.locator('#entryBack').click();
   await at(4);
+  assert.equal(await pg.locator('.entry-page:first-child .entry-frame img').count(),1,'restore artwork before swiping back');
   await pg.keyboard.press('Home');
   await at(0);
   await pg.emulateMedia({reducedMotion:'reduce'});
@@ -757,6 +780,7 @@ try {
   assert.equal((await registration).postDataJSON().action,'register');
   await pg.locator('#noticeOk').waitFor();
   assert.equal(await pg.locator('#loginWrap').isVisible(),false);
+  await until(()=>seen.slice(startTour).some(([,url])=>url==='/bg-closure-v2.jpg'));
   assert.equal(await pg.locator('.entry-frame canvas').count(),0);
   assert.equal(await clicks.count(),0,'registering immediately removes in-flight click effects');
   assert.equal(await pg.locator('#clChatInput').inputValue(),'');
@@ -794,16 +818,54 @@ try {
  const login=await page({loginForm:true});
  assert.equal(await login.pg.locator('#entrySkip').isVisible(),true);
  assert.equal(await login.pg.evaluate(()=>Boolean(window.tsWidgets)),false);
+ await login.pg.setViewportSize({width:360,height:740});
+ const keyGate=Promise.withResolvers();
+ await login.pg.route('**/api/turnstile-key',async route=>{await keyGate.promise;await route.continue()});
+ const initialFrame=await login.pg.locator('.entry-page:first-child .entry-frame').elementHandle();
  await login.pg.locator('#entrySkip').click();
+ assert.ok(await initialFrame.evaluate(frame=>frame.closest('#entryAuth')!==null),'reuse the animated whale');
+ await login.pg.evaluate(()=>Promise.all([document.fonts.ready,...document.querySelector('#loginBox').getAnimations().map(a=>a.finished)]));
+ const positions=()=>login.pg.evaluate(()=>['loginUser','loginPass','loginBtn'].map(id=>document.getElementById(id).getBoundingClientRect().top));
+ const positionsBeforeChallenge=await positions();
+ await login.pg.evaluate(()=>{window.failFirstRender=true});
+ keyGate.resolve();
+ await login.pg.locator('#loginTsRetry:enabled').waitFor();
+ assert.deepEqual(await positions(),positionsBeforeChallenge,'a failed render must keep the form in place');
+ await login.pg.locator('#loginTsRetry').click();
  await login.pg.waitForFunction(()=>window.tsWidgets&&tsWidgets.length===1);
+ assert.equal(await login.pg.evaluate(()=>tsWidgets[0].options.size),'compact');
+ assert.deepEqual(await positions(),positionsBeforeChallenge,'verification must not displace the fields or buttons');
  await login.pg.waitForFunction(()=>window.__dshClosurePet?.animation==='Idle');
  await login.pg.waitForTimeout(2400);
  assert.deepEqual(interactions(before),[],'login blocks interaction preloading');
  await login.pg.locator('#loginUser').fill('tester');await login.pg.locator('#loginPass').fill('12345');
+ const gate=Promise.withResolvers();
+ const sent=login.pg.waitForRequest(r=>r.url()===origin+'/api/auth');
+ await login.pg.route('**/api/auth',async route=>{
+   await gate.promise;
+   await route.fulfill({json:{ok:true,username:'tester',token:'cancelled'}});
+ },{times:1});
+ await login.pg.locator('#loginBtn').click();
+ await sent;
+ assert.ok(await login.pg.locator('#regBtn').isDisabled());
+ await login.pg.locator('#entryBack').click();
+ await login.pg.locator('#entryChat').click();
+ await login.pg.locator('#clChatInput').fill('保留这条游客草稿');
+ await login.pg.locator('#clChatTsBox > div').waitFor({state:'attached'});
+ gate.resolve();
+ await login.pg.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ assert.equal(await login.pg.locator('#clChatInput').inputValue(),'保留这条游客草稿');
+ assert.ok(await login.pg.locator('#clChatWrap').isVisible());
+ await login.pg.locator('#clChatCloseBtn').click();
+ await login.pg.locator('#entrySkip').click();
  await login.pg.locator('#loginPass').press('Enter');
- await login.pg.waitForFunction(()=>window.tsWidgets&&tsWidgets.length===2);
+ // The guest widget also uses this SDK. Count live mounts after the account switch.
+ await login.pg.locator('#loginWrap').waitFor({state:'hidden'});
+ await login.pg.locator('#chatTs > div').waitFor({state:'attached'});
+ assert.deepEqual(await login.pg.evaluate(()=>tsWidgets.filter(w=>w.box.isConnected).map(w=>w.box.parentElement.id)),
+   ['loginTs','chatTs']);
  assert.equal(seen.slice(before).filter(x=>x[1]==='/api/turnstile-key').length,1);
  assert.deepEqual(login.errors,[]);
- console.log('PASS real Chromium login/chat: both challenges use one fixture key fetch and one SDK setup.');
+ console.log('PASS real Chromium login/chat: login, guest and chat challenges share one key and SDK. Guest widget is removed on login.');
  await login.ctx.close();
 } finally {await browser.close();server.close();}
