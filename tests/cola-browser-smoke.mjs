@@ -45,7 +45,7 @@ const server=http.createServer(async(q,r)=>{
  }
  const file=path.join(root,u.pathname==='/'?'index.html':u.pathname);
  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {r.writeHead(404);return r.end();}
- const m={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'application/javascript; charset=utf-8','.jpg':'image/jpeg','.woff2':'font/woff2','.webm':'video/webm','.webp':'image/webp','.mp4':'video/mp4','.ogg':'audio/ogg','.json':'application/json'};
+ const m={'.svg':'image/svg+xml','.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'application/javascript; charset=utf-8','.jpg':'image/jpeg','.woff2':'font/woff2','.webm':'video/webm','.webp':'image/webp','.mp4':'video/mp4','.ogg':'audio/ogg','.json':'application/json'};
  r.writeHead(200,{'Content-Type':m[path.extname(file)]||'application/octet-stream','Cache-Control':'public,max-age=120'});
  fs.createReadStream(file).pipe(r);
 });
@@ -122,6 +122,8 @@ try {
  await first.pg.keyboard.press('Escape');
  await prompt.waitFor({state:'hidden'});
  assert.equal(await model.inputValue(),'deepseek-v4-pro');
+ assert.ok(!seen.some(([,url])=>/\/(pixel-clicks\.js|closure-walk\.svg)$/.test(url)),
+   'signed-in startup must not download login click assets');
  assert.deepEqual(first.errors,[]);
  await first.ctx.close();
  const {pg,ctx,errors}=await page();
@@ -586,6 +588,23 @@ try {
   await tour.waitFor();
   await moving('whale');
   const originalPet=await petHost.elementHandle();
+  const clicks=pg.locator('.cl-pixel-click');
+  await pg.touchscreen.tap(88,256);
+  await pg.waitForFunction(()=>{
+    const canvas=document.querySelector('#loginWrap > .cl-pixel-click');
+    if(!canvas||getComputedStyle(canvas).pointerEvents!=='none')return false;
+    return canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data.some(v=>v);
+  });
+  assert.equal(await clicks.count(),1,'one tap creates one visible pixel animation');
+  await pg.evaluate(()=>{
+    const root=document.getElementById('loginWrap');
+    for(let i=0;i<9;i++)root.dispatchEvent(new MouseEvent('click',{detail:1,clientX:230,clientY:90}));
+  });
+  assert.equal(await clicks.count(),6,'rapid taps share a bounded set of overlays');
+  await clicks.first().waitFor({state:'detached',timeout:3000});
+  assert.equal(await clicks.count(),0);
+  await pg.locator('#entryHello').click();
+  assert.equal(await clicks.count(),1);
   const guest=pg.locator('#entryChat');
   assert.equal(await guest.isVisible(),true);
   const guestBounds=await guest.boundingBox(), loginBounds=await pg.locator('#entrySkip').boundingBox();
@@ -597,6 +616,8 @@ try {
   assert.equal(await pg.locator('#clGuestBadge').innerText(),'游客');
   assert.equal(await pg.locator('#clChatTitle').innerText(),'在线对话');
   assert.equal(await pg.locator('.entry-frame canvas').count(),0);
+  await pg.locator('#clChatInput').tap();
+  assert.equal(await clicks.count(),0,'the guest conversation has no login effects');
   await pg.locator('#clChatInput').fill('游客草稿');
   // Simulate a keyboard above the layout viewport while both the challenge and pick are visible.
   const composerVisible=await pg.evaluate(async()=>{
@@ -689,6 +710,7 @@ try {
   await pg.emulateMedia({reducedMotion:'reduce'});
   await pg.waitForFunction(()=>!document.querySelector('.entry-frame canvas'));
   await pg.getByRole('button',{name:'开始探索'}).click();
+  assert.equal(await clicks.count(),0,'reduced motion clears and disables click effects');
   await at(1);
   await pg.keyboard.press('ArrowUp');
   await at(0);
@@ -705,6 +727,7 @@ try {
   await pg.keyboard.press('Escape');
   assert.equal(await form.isVisible(),true,'Escape must not reveal unauthenticated chat');
   await pg.locator('#regBtn').click();
+  assert.equal(await clicks.count(),1,'the form resumes the effect after reduced motion');
   assert.match(await pg.locator('#loginErr').innerText(),/用户名/);
   await pg.locator('#loginUser').fill('tester');
   await pg.locator('#loginPass').fill('abc');
@@ -719,12 +742,15 @@ try {
   await pg.locator('#noticeOk').waitFor();
   assert.equal(await pg.locator('#loginWrap').isVisible(),false);
   assert.equal(await pg.locator('.entry-frame canvas').count(),0);
+  assert.equal(await clicks.count(),0,'registering immediately removes in-flight click effects');
   assert.equal(await pg.locator('#clChatInput').inputValue(),'');
   assert.equal(await pg.locator('#clChatTitle').textContent(),'在线反馈');
   assert.equal(await originalPet.evaluate(el=>!el.inert && el.parentElement.id==='dsh-closure-pet-mount'),true);
   await pg.locator('#noticeHide').check();
   await pg.locator('#noticeOk').click();
   await pg.locator('#flashPrompt button[value="flash"]').click();
+  await pg.locator('#input').tap();
+  assert.equal(await clicks.count(),0,'the signed-in app never handles login clicks');
   await pg.evaluate(()=>doLogout());
   await form.waitFor();
   await moving('whale');
@@ -732,6 +758,12 @@ try {
   assert.equal(await pg.locator('#loginPass').getAttribute('type'),'password');
   assert.equal(await pg.locator('#loginPass').inputValue(),'');
   assert.equal(await pg.locator('#loginErr').isVisible(),false);
+  await pg.locator('label[for=loginUser]').tap();
+  assert.equal(await clicks.count(),1,'a label and its forwarded input click trigger one effect after logout');
+  assert.equal(await pg.evaluate(()=>document.activeElement.id),'loginUser');
+  for (const file of ['/welcome/pixel-clicks.js','/welcome/closure-walk.svg']) {
+    assert.equal(seen.slice(startTour).filter(([,url])=>url===file).length,1,'reuse '+file+' on return');
+  }
   await pg.reload();
   await form.waitFor();
   assert.equal(await tour.isVisible(),false);

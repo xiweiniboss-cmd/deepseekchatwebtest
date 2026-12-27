@@ -61,6 +61,7 @@ window.colaWelcome = (function () {
   const dock = get('entryPet'), greeting = dock.querySelector('span');
   let pet, chatMount, greetingTimer;
   let scene, stopMotion, motionModule;
+  let clickSprite, stopClicks;
 
   // Keep the playing media and the chat settings intact when crossing the modal boundary.
   function move(node, parent) {
@@ -88,12 +89,33 @@ window.colaWelcome = (function () {
     if (!stillImages()) window.__dshClosurePet?.play('interact');
   });
 
+  async function startClicks() {
+    // Keep only the source image between visits. The raster sheet belongs to the active dialog.
+    if (!clickSprite) {
+      clickSprite = new Image();
+      clickSprite.fetchPriority = 'low';
+      clickSprite.src = '/welcome/closure-walk.svg';
+    }
+    try {
+      const [clicks] = await Promise.all([import('/welcome/pixel-clicks.js?v=1'), clickSprite.decode()]);
+      if (scene && !stopClicks) stopClicks = clicks.bind(dialog, clickSprite);
+    } catch {
+      clickSprite = null;
+    }
+  }
+
   function syncScene() {
     const page = dialog.open ? (tour.hidden ? auth : sections[current]) : null;
     prepare(page);
     placePet(page);
     const next = page && !document.hidden && !get('clChatWrap')?.open && !stillImages() ? page.querySelector('.entry-frame') : null;
     if (scene === next) return;
+    // The click effect spans all login slides, but ends when the dialog is inactive.
+    if (!scene && next) startClicks();
+    if (!next) {
+      stopClicks?.();
+      stopClicks = null;
+    }
     stopMotion?.();
     stopMotion = null;
     scene = next;
