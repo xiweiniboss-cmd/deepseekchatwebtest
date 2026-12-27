@@ -603,6 +603,22 @@ try {
   assert.equal(await clicks.count(),6,'rapid taps share a bounded set of overlays');
   await clicks.first().waitFor({state:'detached',timeout:3000});
   assert.equal(await clicks.count(),0);
+  // Drive one hop synchronously through a slow first paint, then normal frames.
+  const survivedStall=await pg.evaluate(()=>{
+    const request=window.requestAnimationFrame, root=document.getElementById('loginWrap');
+    let frame;
+    try {
+      window.requestAnimationFrame=fn=>{frame=fn;};
+      root.dispatchEvent(new MouseEvent('click',{detail:1,clientX:140,clientY:165}));
+      const canvas=root.querySelector('.cl-pixel-click'), start=performance.now();
+      frame(start);
+      frame(start+1100);
+      const resumed=canvas.isConnected;
+      for(let t=1120;t<=1900 && canvas.isConnected;t+=20)frame(start+t);
+      return resumed && !canvas.isConnected;
+    } finally { window.requestAnimationFrame=request; }
+  });
+  assert.ok(survivedStall,'a long frame must not skip the entire effect or prevent cleanup');
   await pg.locator('#entryHello').click();
   assert.equal(await clicks.count(),1);
   const guest=pg.locator('#entryChat');
