@@ -42,7 +42,7 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 #effortSlider::-moz-range-progress{ height:12px; border-radius:8px; background:linear-gradient(90deg,#6d28d9,#4a9eff); }
 #effortSlider::-moz-range-thumb{ width:22px; height:22px; border:none; border-radius:50%; background:#fff; }
 #effortTicks{ display:flex; justify-content:space-between; font-size:11px; color:var(--muted); padding:0 2px; }
-#effortTicks span.on{ color:var(--acc); font-weight:600; }
+#effortTicks button.on{ color:var(--acc); font-weight:600; }
 #webBox{ display:flex; align-items:center; cursor:pointer; font-family:inherit; }
 #webBox .webLabel{ color:var(--muted); white-space:nowrap; }
 #webBox[aria-checked="true"] .webLabel{ color:var(--cl-cyan, var(--acc)); font-weight:600; }
@@ -310,19 +310,10 @@ header .dot{ width:9px; height:9px; border-radius:50%; background:#3ddc84; }
 #deleteInput:focus{ outline:2px solid #ff8999; outline-offset:1px; }
 #deleteMessage{ margin:8px 0 4px; font-size:13px; min-height:1.65em; color:#ffc2ca; }
 #userModal #deleteConfirmation .account-actions button{ margin-top:8px; }
-#histWrap{ display:none; position:fixed; inset:0; z-index:80; }
-#histWrap.show{ display:block; }
-#histWrap .backdrop{ position:absolute; inset:0; background:rgba(0,0,0,.6); }
-#histWrap .drawer{ position:absolute; left:0; top:0; bottom:0; width:78%; max-width:300px; background:var(--card); border-right:1px solid #2c2c36; display:flex; flex-direction:column; }
-#histWrap .dhead{ padding:16px; border-bottom:1px solid #2c2c36; font-size:16px; font-weight:600; display:flex; justify-content:space-between; align-items:center; }
-#histWrap .dhead button{ background:none; border:none; color:var(--muted); font-size:20px; cursor:pointer; }
-#histList{ flex:1; overflow-y:auto; padding:10px; }
-.hist-item{ background:#1a1a21; border:1px solid #2c2c36; border-radius:12px; padding:12px; margin-bottom:8px; cursor:pointer; }
-.hist-item.active{ border-color:var(--acc); }
-.hist-item .t{ font-size:14px; margin-bottom:4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.hist-item .d{ font-size:12px; color:var(--muted); display:flex; justify-content:space-between; }
-.hist-item .del{ color:#ff8ba0; font-size:12px; padding:2px 6px; }
-#newConvBtn{ margin:10px; background:var(--acc); color:#fff; border:none; border-radius:12px; padding:12px; font-size:15px; cursor:pointer; font-weight:600; }
+#histWrap{ position:fixed; inset:0 auto 0 0; margin:0; width:min(92vw,402px); max-width:none; height:100%; height:100dvh; max-height:none; padding:0; border:0; background:var(--bg); color:var(--text); }
+#histWrap::backdrop{ background:#03051499; }
+#histWrap .drawer{ display:flex; flex-direction:column; height:100%; padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left); }
+#histList{ flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
 #chatTsWrap{ display:flex; justify-content:center; padding:6px 0 2px; min-height:70px; }
 #chatTsWrap.ts-hide{ display:none; }
 #chatTsWrap .ts-tip{ font-size:12px; color:var(--muted); text-align:center; padding:8px; }
@@ -376,46 +367,7 @@ header .hact #userBadge:empty{ display:none !important; }
 #siteLoadToggleLevel{ color:var(--pressure-color); font-weight:600; }
 #siteLoadToggle[aria-expanded="true"], #siteLoadToggle:active{ background:var(--user); }
 #siteLoadToggle:focus-visible{ outline:2px solid var(--load-focus); outline-offset:2px; }
-#siteLoadPanel{ position:absolute; inset-inline-end:0; bottom:calc(100% + 8px); width:min(100%, 360px); z-index:55; padding:16px; border:1px solid var(--user); border-radius:16px; background:var(--card); box-shadow:0 12px 32px rgba(0,0,0,.36); }
-#siteLoadPanel{ max-height:calc(100vh - 176px); max-height:calc(100dvh - 176px); overflow-y:auto; overscroll-behavior:contain; }
-#siteLoadPanel:focus-visible{ outline:2px solid var(--load-focus); outline-offset:2px; }
-#siteLoadPanel:not([hidden]){ animation:site-load-open .16s ease-out; }
-.site-load-heading{ display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px 8px; }
-#siteLoadTitle{ margin:0; font-size:16px; font-weight:600; }
-#siteLoadStatus{ color:var(--muted); font-size:13px; white-space:nowrap; margin-inline-start:auto; }
-.site-pressure-reading{ display:flex; align-items:baseline; gap:10px; margin-top:16px; white-space:nowrap; }
-#sitePressureLevel{ display:inline-flex; align-items:center; gap:9px; color:var(--pressure-color); font-size:28px; font-weight:600; line-height:1.2; }
-#sitePressureLevel::before{ content:''; width:8px; height:8px; border-radius:50%; background:currentColor; }
-.site-pressure-score{ color:var(--muted); font:13px/1.2 var(--cl-font-mono, monospace); }
-#sitePressureScale{ --pressure-fill:0%; height:6px; margin-top:12px; border-radius:1px; overflow:hidden; background:var(--user); }
-#sitePressureScale::before{ content:''; display:block; width:var(--pressure-fill); height:100%; background:var(--pressure-color); }
-.site-pressure-labels{ display:grid; grid-template-columns:5fr 3fr 2fr; margin-top:5px; color:var(--muted); font-size:11px; text-align:center; }
-.site-load-metrics{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:14px 0 0; padding-top:10px; border-top:1px solid var(--user); }
-.site-load-metrics > div{ display:flex; align-items:baseline; justify-content:space-between; gap:4px; white-space:nowrap; }
-.site-load-metrics dt{ color:var(--muted); font-size:12px; }
-.site-load-metrics dd{ margin:0; color:var(--text); font-size:15px; font-weight:650; font-variant-numeric:tabular-nums; }
-.pressure-history{ position:relative; margin-top:12px; padding-top:10px; border-top:1px solid var(--user); color:var(--muted); font-size:12px; }
-.pressure-history h3{ margin:0; font:inherit; }
-#pressureDays{ display:grid; grid-template-columns:repeat(30,minmax(0,1fr)); gap:2px; margin-top:8px; }
-#pressureDays button{ appearance:none; min-width:0; height:22px; padding:0; border:1px solid #555563; border-radius:0; background:#292934; cursor:pointer; }
-#pressureDays [data-level="low"]{ background:var(--load-focus); border-color:transparent; }
-#pressureDays [data-level="medium"]{ background:#ffd080; border-color:transparent; }
-#pressureDays [data-level="high"]{ background:#ff8ba0; border-color:transparent; }
-#pressureDays button:is(:focus-visible,:hover){ outline:1px solid var(--text); outline-offset:0; }
-.pressure-history-axis{ display:flex; justify-content:space-between; margin-top:4px; font-size:11px; }
-#pressureHistoryHint{ position:absolute; inset-inline-end:0; top:10px; color:var(--text); }
-#registrationCapacity{ --capacity-color:var(--load-focus); margin-top:12px; padding-top:10px; border-top:1px solid var(--user); font-size:12px; color:var(--muted); }
-#registrationCapacity[data-state="near"]{ --capacity-color:#ffd080; }
-#registrationCapacity[data-state="full"]{ --capacity-color:#ff8ba0; }
-.registration-row{ display:flex; align-items:baseline; justify-content:space-between; white-space:nowrap; }
-.registration-count{ color:var(--text); font:13px/1.2 var(--cl-font-mono, monospace); }
-#registrationFull{ color:var(--capacity-color); margin-inline-start:6px; }
-.registration-track{ height:6px; margin-top:8px; border-radius:1px; overflow:hidden; background:var(--user); }
-.registration-track::before{ content:''; display:block; height:100%; width:var(--capacity-fill, 0%); background:var(--capacity-color); }
-/* 查看负载时把桌宠放到输入区下层，以免遮住数字。 */
-body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-sticker{ z-index:60 !important; }
-@keyframes site-load-open{ from{ transform:translateY(4px); opacity:0; } to{ transform:none; opacity:1; } }
-@media (prefers-reduced-motion:reduce){ #siteLoadPanel:not([hidden]){ animation:none; } #siteLoadToggle{ transition:none; } }
+@media (prefers-reduced-motion:reduce){ #siteLoadToggle{ transition:none; } }
 #effortWrap{ flex:none; }
 #effortBtn svg{ flex:none; }
 #effortBtn .ds-chev{ opacity:.6; transition:transform .2s; }
@@ -426,16 +378,15 @@ body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-stick
 #effortBtn.max #effortBtnName{ background:linear-gradient(90deg,#7b93ff,#b49cff); -webkit-background-clip:text; background-clip:text; color:transparent; }
 #effortBtn:focus-visible{ outline:2px solid rgba(77,107,254,.7); outline-offset:2px; }
 #webBox{ flex:none; flex-direction:row; align-self:auto; height:34px; gap:8px; padding:0 6px 0 12px; border-radius:999px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.09); font-size:13px; }
-#webBox .switch{ width:38px; height:22px; }
-#webBox .switch .knob{ top:3px; left:3px; width:16px; height:16px; }
-#webBox .switch.on .knob{ left:19px; }
+#webBox .switch{ --travel:14px; width:38px; height:22px; }
+#webBox .switch .knob{ top:50%; left:3px; transform:translateY(-50%); width:16px; height:16px; transition:none; }
+#webBox .switch.on .knob{ left:3px; transform:translate(var(--travel),-50%); }
 @media (max-width:600px){
   /* 加大触控区域时，工具栏的四个控件保持等高。 */
   #toolRow #modelSel, #toolRow .ds-chip, #webBox{ height:44px !important; }
   #webBox{ font-size:14px; gap:6px; padding-inline:6px; }
-  #webBox .switch{ width:46px; height:28px; }
+  #webBox .switch{ --travel:18px; width:46px; height:28px; }
   #webBox .switch .knob{ top:50%; transform:translateY(-50%); width:20px; height:20px; }
-  #webBox .switch.on .knob{ left:calc(100% - 23px); }
 }
 @media (max-width:440px){
   #toolRow{ gap:6px; }
@@ -455,7 +406,7 @@ body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-stick
 #thinkHead #effortName{ font-size:13px; }
 #effortWrap.fast #effortBtnName::after,
 #effortWrap.fast #effortName::after,
-#effortTicks span:first-child::after{
+#effortTicks button:first-child::after{
   content:""; display:inline-block; width:.87em; height:1.08em; margin-left:3px; vertical-align:-.13em;
   background:currentColor;
   --bolt:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 25'%3E%3Cpath d='M14 1 1.5 15H9L6 24 18.5 10H11Z' stroke='black' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -527,9 +478,9 @@ body.site-load-open #dsh-closure-pet, body.site-load-open #dsh-closure-pet-stick
 #sendBtn .ico-stop{ display:none; }
 #sendBtn.stop .ico-send{ display:none; }
 #sendBtn.stop .ico-stop{ display:block; }
-#imgPreview{ padding-left:52px; }
-#imgPrevImg{ border:1px solid rgba(255,255,255,.12); }
-#imgRemove{ left:auto !important; right:auto; margin-left:-12px; }
+#imgPreview{ max-width:760px; margin:8px auto 0; position:relative; }
+#imgPrevImg{ display:block; width:76px; height:62px; object-fit:contain; border:1px solid var(--cl-px-line); border-radius:10px; background:#0d1020; }
+#imgRemove{ position:absolute; top:8px; left:82px; width:44px; height:44px; font-size:22px; border-radius:12px; border:1px solid #fa848e52; background:#451f3b; color:#ffbdca; cursor:pointer; }
 #sendBtn:active, #imgBtn:active{ transform:scale(.94); }
 .act-btn{ border-radius:999px; padding:4px 11px; }
 /* ===== 代码文件卡片（AI 代码以附件文件形式呈现） ===== */
@@ -598,7 +549,7 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
 @media (max-width: 600px) and (orientation: portrait){html.cl-on-cola{--cola-wallpaper-position:74% center}}
 </style>
 
-<link rel="stylesheet" href="closure-on-cola.css?v=20261227-welcome">
+<link rel="stylesheet" href="closure-on-cola.css?v=20261229-chat">
 <link rel="stylesheet" href="/welcome/entry.css?v=6">
 <link rel="stylesheet" href="/pet-feedback.css?v=20261227-guest">
 </head>
@@ -637,15 +588,20 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
       <div id="tokRateBar" hidden title="最近一次回复的生成速度"></div>
     </div>
     <div class="hact">
-      <button id="noticeBtn" class="hbtn" title="查看公告">📢</button>
-      <button id="histBtn" class="hbtn" title="历史对话">🕐</button>
-      <button id="newBtn" class="hbtn" title="新对话">＋</button>
+      <button id="noticeBtn" class="hbtn" title="查看公告" aria-label="查看公告"><svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" aria-hidden="true"><path d="M5 10a7 7 0 0 1 14 0c0 6 2 6 2 8H3c0-2 2-2 2-8Zm5 11h4M12 1v2"/></svg></button>
+      <button id="histBtn" class="hbtn" title="搜索历史对话 (Ctrl / ⌘ K)" aria-label="历史对话" aria-haspopup="dialog" aria-controls="histWrap" aria-keyshortcuts="Control+k Meta+k"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7M12 6v6l4 2"/></svg></button>
+      <button id="newBtn" class="hbtn" title="新对话" aria-label="新对话">＋</button>
       <button type="button" id="userBadge" title="用户中心" aria-haspopup="dialog" aria-controls="userModal"></button>
     </div>
   </div>
 </header>
 <div id="chat">
   <div class="hint ds-welcome" aria-hidden="true"></div>
+</div>
+<div class="latest-anchor">
+  <button id="jumpLatest" type="button" hidden aria-label="回到最新消息">
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 2v15m-6-6 6 6 6-6"/></svg>最新消息
+  </button>
 </div>
 <div id="chatTsWrap"><div id="chatTs"></div></div>
 <div id="inputBar">
@@ -661,58 +617,29 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
       <div id="effortMaxHint" class="effort-hint" aria-hidden="true">消耗额度更高，极有可能显示异常，谨慎使用。<span>（如显示异常，消耗的额度不退还。）</span></div>
       <div id="thinkHead"><span>推理等级</span><span id="effortName">快速</span></div>
       <div id="effortRail"><span class="ds-stars" aria-hidden="true"><i class="l0" style="--y:57.6%;--s:1.6px;--d:2.15s;--dl:-1.45s;--o:0.41"></i><i class="l0" style="--y:33.1%;--s:1.2px;--d:2.08s;--dl:-0.59s;--o:0.4"></i><i class="l0" style="--y:72.7%;--s:1.4px;--d:2.11s;--dl:-1.98s;--o:0.44"></i><i class="l0" style="--y:48.2%;--s:1.3px;--d:2.01s;--dl:-1.2s;--o:0.49"></i><i class="l0" style="--y:23.8%;--s:1.4px;--d:2.14s;--dl:-0.22s;--o:0.36"></i><i class="l0" style="--y:63.3%;--s:1.5px;--d:2.13s;--dl:-1.55s;--o:0.37"></i><i class="l0" style="--y:38.9%;--s:1.3px;--d:2.08s;--dl:-0.91s;--o:0.48"></i><i class="l1" style="--y:78.4%;--s:1.9px;--d:2.18s;--dl:-0.14s;--o:0.64"></i><i class="l1" style="--y:54.0%;--s:2.0px;--d:2.27s;--dl:-1.52s;--o:0.62"></i><i class="l1" style="--y:29.5%;--s:2.2px;--d:2.23s;--dl:-0.67s;--o:0.64"></i><i class="l1" style="--y:69.1%;--s:2.1px;--d:2.21s;--dl:-1.99s;--o:0.62"></i><i class="l1" style="--y:44.7%;--s:1.9px;--d:2.17s;--dl:-1.0s;--o:0.55"></i><i class="l1" style="--y:20.2%;--s:2.2px;--d:2.3s;--dl:-0.26s;--o:0.59"></i><i class="l2" style="--y:59.8%;--s:2.8px;--d:2.41s;--dl:-1.67s;--o:0.7"></i><i class="l2" style="--y:35.3%;--s:2.6px;--d:2.55s;--dl:-0.93s;--o:0.76"></i><i class="l2" style="--y:74.9%;--s:2.9px;--d:2.55s;--dl:-2.51s;--o:0.76"></i><i class="l2" style="--y:50.4%;--s:2.6px;--d:2.44s;--dl:-1.44s;--o:0.75"></i><i class="l2" style="--y:26.0%;--s:2.7px;--d:2.45s;--dl:-0.57s;--o:0.77"></i><i class="l2" style="--y:65.5%;--s:2.6px;--d:2.45s;--dl:-2.1s;--o:0.78"></i><i class="l3" style="--y:41.1%;--s:3.7px;--d:2.58s;--dl:-1.06s;--o:0.91"></i><i class="l3" style="--y:80.6%;--s:3.5px;--d:2.71s;--dl:-0.21s;--o:0.96"></i><i class="l3" style="--y:56.2%;--s:3.6px;--d:2.56s;--dl:-1.82s;--o:0.98"></i><i class="l3" style="--y:31.7%;--s:3.5px;--d:2.75s;--dl:-0.7s;--o:0.9"></i><i class="l3" style="--y:71.3%;--s:3.3px;--d:2.62s;--dl:-2.51s;--o:0.99"></i></span><input type="range" id="effortSlider" min="0" max="3" step="1" value="0" aria-label="推理等级"></div>
-      <div id="effortTicks"><span>快速</span><span>低</span><span>高</span><span>最高</span></div>
+      <div id="effortTicks" role="group" aria-label="选择推理等级"><button type="button">快速</button><button type="button">低</button><button type="button">高</button><button type="button">最高</button></div>
     </div>
     </div>
     <button type="button" id="webBox" role="switch" aria-checked="false" aria-describedby="webCostHint"><span class="webLabel">联网搜索</span><span id="webSwitch" class="switch" aria-hidden="true"><span class="knob"></span></span></button>
     <div id="webCostHint" hidden>启用联网搜索将按deepseek官方价格进行额外收费</div>
     <div id="siteLoad" hidden>
-      <button id="siteLoadToggle" class="ds-chip" type="button" aria-label="实时压力" aria-expanded="false" aria-controls="siteLoadPanel">
+      <button id="siteLoadToggle" class="ds-chip" type="button" aria-label="实时压力" aria-haspopup="dialog" aria-expanded="false" aria-controls="siteLoadPanel">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-7 4 14 3-7h5"/></svg>
         <span>压力</span><span id="siteLoadToggleLevel" hidden></span>
       </button>
-      <section id="siteLoadPanel" aria-labelledby="siteLoadTitle" tabindex="0" hidden>
-        <div class="site-load-heading">
-          <h2 id="siteLoadTitle">实时压力</h2>
-          <span id="siteLoadStatus" role="status"></span>
-        </div>
-        <div class="site-pressure-reading">
-          <span id="sitePressureLevel">等待采样</span>
-          <span class="site-pressure-score"><span id="sitePressureScore">—</span> / 100</span>
-        </div>
-        <div id="sitePressureScale" aria-hidden="true"></div>
-        <div class="site-pressure-labels" aria-hidden="true"><span>低</span><span>中</span><span>高</span></div>
-        <dl class="site-load-metrics">
-          <div title="正在搜索或生成回复的任务数，同一账号的多个任务分别计数"><dt>并发任务</dt><dd id="loadActiveTasks">—</dd></div>
-          <div title="最近 90 秒上报过心跳的账号"><dt>在线用户</dt><dd id="loadOnline">—</dd></div>
-        </dl>
-        <section class="pressure-history" aria-labelledby="pressureHistoryTitle">
-          <h3 id="pressureHistoryTitle">近 30 天运行情况</h3>
-          <span id="pressureHistoryHint" role="status"></span>
-          <div id="pressureDays"></div>
-          <div class="pressure-history-axis"><span>30 天前</span><span>今天</span></div>
-        </section>
-        <div id="registrationCapacity">
-          <div class="registration-row">
-            <span>注册用户</span>
-            <span><span class="registration-count"><span id="registrationCount">—</span> / <span id="registrationLimit">100</span></span><span id="registrationFull" hidden>已满</span></span>
-          </div>
-          <div class="registration-track" aria-hidden="true"></div>
-        </div>
-      </section>
     </div>
   </div>
   <button id="recoverDraft" type="button" class="act-btn" hidden></button>
   <div id="balanceNotice" role="status"></div>
   <div id="inputWrap">
     <button type="button" id="imgBtn" title="上传图片（仅 Flash 可看图）" aria-label="上传图片"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M12 5v14M5 12h14"/></svg></button>
-    <textarea id="input" rows="1" placeholder="输入消息…"></textarea>
+    <textarea id="input" aria-label="输入消息" rows="1" placeholder="输入消息…"></textarea>
     <button type="button" id="sendBtn" title="发送" aria-label="发送"><svg class="ico-send" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M4 12h13"/><path d="M13 6l6 6-6 6"/></svg><svg class="ico-stop" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" fill="currentColor"/></svg></button>
   </div>
   <input type="file" id="imgInput" accept="image/*" style="display:none">
-  <div id="imgPreview" style="display:none;max-width:760px;margin:8px auto 0;position:relative">
-    <img id="imgPrevImg" style="max-height:120px;border-radius:10px">
-    <button id="imgRemove" style="position:absolute;top:-8px;left:110px;background:#e5484d;color:#fff;border:none;border-radius:50%;width:24px;height:24px;font-size:14px;cursor:pointer">×</button>
+  <div id="imgPreview" style="display:none">
+    <img id="imgPrevImg" alt="待发送图片">
+    <button id="imgRemove" type="button" aria-label="移除图片">×</button>
   </div>
 </div>
 <dialog id="flashPrompt" aria-labelledby="flashTitle" aria-describedby="flashDesc">
@@ -970,14 +897,115 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
     </section>
   </div>
 </dialog>
-<div id="histWrap">
-  <div class="backdrop" onclick="closeHist()"></div>
-  <div class="drawer">
-    <div class="dhead"><span>🕐 历史对话</span><button onclick="closeHist()">✕</button></div>
-    <div id="histList"></div>
-    <button id="newConvBtn" onclick="newConversation()">＋ 新对话</button>
+<dialog id="siteLoadPanel" hidden aria-labelledby="siteLoadTitle">
+  <div class="pressure-surface">
+    <div id="pressureGrip">
+      <h2 id="siteLoadTitle">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>实时压力
+      </h2>
+      <span id="siteLoadStatus" role="status"></span>
+      <button id="pressureClose" type="button" aria-label="关闭实时压力" autofocus>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+      </button>
+    </div>
+    <div class="pressure-now">
+      <div class="pressure-dial">
+        <svg id="sitePressureScale" viewBox="0 0 260 184" aria-hidden="true">
+          <defs>
+            <linearGradient id="pressureSpectrum" gradientUnits="userSpaceOnUse" x1="26" y1="120" x2="234" y2="120">
+              <stop stop-color="#49ebc4"/><stop offset=".37" stop-color="#68e8ec"/>
+              <stop offset=".65" stop-color="#91adff"/><stop offset=".84" stop-color="#ffc590"/>
+              <stop offset="1" stop-color="#ff829a"/>
+            </linearGradient>
+            <path id="pressureArc" d="M31.33 157.91A105 105 0 1 1 228.67 157.91"/>
+          </defs>
+          <g fill="none" stroke-linecap="round">
+            <use href="#pressureArc" stroke="url(#pressureSpectrum)" stroke-width="18" opacity=".33" class="dial-aura"/>
+            <use href="#pressureArc" stroke="url(#pressureSpectrum)" stroke-width="10"/>
+            <use href="#pressureArc" stroke="white" stroke-width="1" opacity=".35" transform="translate(0 -4)"/>
+          </g>
+          <path d="M46.37 152.44A89 89 0 1 1 213.63 152.44" pathLength="200" stroke-dasharray=".7 3.3" stroke-dashoffset=".35" fill="none" stroke="currentColor" stroke-width="6" opacity=".38"/>
+          <path d="M48.25 151.76A87 87 0 1 1 211.75 151.76" pathLength="200" stroke-dasharray="1 19" stroke-dashoffset=".5" fill="none" stroke="currentColor" stroke-width="10" opacity=".72"/>
+          <g class="dial-hand">
+            <circle cx="130" cy="17" r="13" fill="#04142d" opacity=".25"/>
+            <circle cx="130" cy="17" r="10.5" fill="white"/>
+            <circle cx="130" cy="17" r="6.5" fill="var(--accent)"/>
+          </g>
+          <g class="dial-ends" text-anchor="middle"><text x="32" y="181">0</text><text x="228" y="181">100</text></g>
+        </svg>
+        <div class="dial-value">
+          <strong id="sitePressureScore">—</strong>
+          <span id="sitePressureLevel">等待采样</span>
+        </div>
+      </div>
+      <dl class="pressure-stats">
+        <div title="正在搜索或生成回复的任务数">
+          <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>并发任务</dt>
+          <dd id="loadActiveTasks">—</dd>
+        </div>
+        <div title="近 90 秒内活跃的账号">
+          <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 20v-1a6 6 0 0 1 6-5h2a6 6 0 0 1 6 5v1M16 4a4 4 0 0 1 0 8m2 3q4 1 4 5"/></svg>在线用户</dt>
+          <dd id="loadOnline">—</dd>
+        </div>
+        <div id="registrationCapacity" title="注册用户数与注册上限">
+          <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM6 16q3-5 6 0M15 9h3m-3 5h3"/><circle cx="9" cy="10" r="2"/></svg>注册用户</dt>
+          <dd><span id="registrationCount">—</span><span class="pressure-limit"> / <span id="registrationLimit">100</span></span></dd>
+          <span id="registrationFull" hidden>已满</span>
+        </div>
+      </dl>
+    </div>
+    <section class="pressure-trend" aria-labelledby="pressureHistoryTitle">
+      <div class="trend-head">
+        <h3 id="pressureHistoryTitle">日均压力</h3>
+        <div id="pressureSpan" role="group" aria-label="趋势时间范围">
+          <button type="button" data-days="7" aria-pressed="false">7 天</button>
+          <button type="button" data-days="30" aria-pressed="true">30 天</button>
+        </div>
+      </div>
+      <div id="pressureHistoryHint"></div>
+      <div id="pressureGraph" hidden>
+        <div class="trend-grid" aria-hidden="true">
+          <span id="pressureMax"></span><span id="pressureMid"></span><span>0</span>
+        </div>
+        <div class="trend-plot">
+          <svg id="pressureTrace" viewBox="0 0 300 90" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="pressureWash" x2="0" y2="1">
+                <stop stop-color="#54dfef" stop-opacity=".26"/><stop offset="1" stop-color="#65acfb" stop-opacity=".01"/>
+              </linearGradient>
+              <linearGradient id="pressureLine" gradientUnits="userSpaceOnUse" x2="300" y2="0">
+                <stop stop-color="#55e6c9"/><stop offset=".54" stop-color="#71cdfc"/><stop offset="1" stop-color="#ac9bff"/>
+              </linearGradient>
+            </defs>
+            <path id="pressureArea" fill="url(#pressureWash)"/>
+            <path id="pressureCurve" fill="none" stroke="url(#pressureLine)" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
+          </svg>
+          <div id="pressurePoints" aria-hidden="true"></div>
+          <div id="pressureGuide" aria-hidden="true"></div>
+          <input id="pressureDays" type="range" aria-label="按日期查看日均压力" min="0" max="29" step="1" value="29">
+        </div>
+        <div class="trend-dates" aria-hidden="true"><span></span><span></span><span>今天</span></div>
+      </div>
+      <div id="pressureEmpty" role="status"><span>正在获取趋势…</span><button type="button" id="pressureRetry" hidden>重试</button></div>
+    </section>
   </div>
-</div>
+</dialog>
+<dialog id="histWrap" aria-labelledby="histTitle">
+  <div class="drawer">
+    <div class="dhead">
+      <h2 id="histTitle"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7M12 6v6l4 2"/></svg>历史对话</h2>
+      <button id="histClose" type="button" aria-label="关闭历史对话" autofocus>×</button>
+    </div>
+    <label class="history-search">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+      <input id="histSearch" type="search" placeholder="搜索对话标题" aria-label="搜索对话标题" aria-controls="histList" autocomplete="off">
+      <kbd>Esc</kbd>
+    </label>
+    <div class="history-summary" id="histSummary" role="status"></div>
+    <div id="histList"></div>
+    <button id="newConvBtn" type="button" onclick="newConversation()">＋ 新对话</button>
+  </div>
+</dialog>
 <script src="/welcome/entry.js?v=6"></script>
 <script>
 var $ = function(id){ return document.getElementById(id); };
@@ -1451,13 +1479,14 @@ function addMsg(role, html, ts, msgIdx, speed, batch){
   if (role === 'ai' && typeof msgIdx === 'number') attachActions(d, msgIdx);
   if (speed) setMsgSpeed(d, speed.toks, speed.ms, !!batch);
   pinMsgFooter(d);
+  if (!batch) d.classList.add('arriving');
   (batch || $('chat')).appendChild(d);
   if (!batch) scrollChatToEnd();
   return d;
 }
 function chatNearEnd(){
   var chat = $('chat');
-  return chat.scrollHeight - chat.scrollTop - chat.clientHeight < 100;
+  return chat.scrollHeight - chat.scrollTop - chat.clientHeight < 44;
 }
 function scrollChatToEnd(){ var chat = $('chat'); chat.scrollTop = chat.scrollHeight; }
 // ---------- AI消息操作：复制 / 重新回答 ----------
@@ -1576,8 +1605,11 @@ function syncThinkUI(){
   else s.removeAttribute('aria-describedby');
   var eb = $('effortBtn');
   if (eb) { $('effortBtnName').textContent = EFFORTS[effortIdx].n; eb.classList.toggle('lvl', effortIdx > 0); eb.classList.toggle('max', effortIdx === EFFORTS.length - 1); }
-  var ts = document.querySelectorAll('#effortTicks span');
-  for (var i = 0; i < ts.length; i++) ts[i].classList.toggle('on', i === effortIdx);
+  var ts = document.querySelectorAll('#effortTicks button');
+  for (var i = 0; i < ts.length; i++) {
+    ts[i].classList.toggle('on', i === effortIdx);
+    ts[i].setAttribute('aria-pressed', String(i === effortIdx));
+  }
   $('modelSel').value = curModel;
   $('imgBtn').classList.toggle('off', curModel !== 'deepseek-v4-flash');
   syncWebSwitch();
@@ -1597,6 +1629,9 @@ function setEffort(i){
   try { localStorage.setItem('ds_effort', EFFORTS[i].k); } catch(e){}
   syncThinkUI();
 }
+$('effortTicks').querySelectorAll('button').forEach(function(button, index){
+  button.onclick = function(){ setEffort(index); };
+});
 $('effortSlider').oninput = function(){ setEffort(parseInt(this.value, 10)); };
 // 推理等级卡片：点按钮展开，点外面 / Esc 关闭
 function setEffortCard(open, refocus){
@@ -1643,11 +1678,13 @@ $('imgBtn').onclick = function(){
   $('imgInput').click();
 };
 $('imgRemove').onclick = clearImage;
-$('imgInput').onchange = function(){
-  var f = this.files[0];
+$('imgInput').onchange = function(){ selectImage(this.files[0]); };
+function selectImage(f){
   if (!f) return;
+  if (curModel !== 'deepseek-v4-flash') { fbToast('Pro 不能看图，把模型换成 Flash 就能传图'); return; }
+  if (f.type && !f.type.startsWith('image/')) { fbToast('请选择一张图片'); return; }
+  if (f.size > 10*1024*1024) { fbToast('图片太大，请选 10 MB 以内的'); return; }
   clearImage();
-  if (f.size > 10*1024*1024) { alert('图片太大，请选10MB以内的'); return; }
   var selected = imageSelection;
   imageBusy = true;
   var objectUrl = URL.createObjectURL(f);
@@ -1684,7 +1721,7 @@ $('imgInput').onchange = function(){
     } catch(e) { fail(); }
   };
   img.src = objectUrl;
-};
+}
 var flashPromptSeen = false;
 function offerFlashOnEntry(){
   if (flashPromptSeen || !$('loginWrap').classList.contains('hide') || $('noticeWrap').classList.contains('show')) return;
@@ -1868,12 +1905,20 @@ async function doSend(sendOpts){
   var btn = $('sendBtn'); btn.classList.add('stop'); btn.setAttribute('aria-label', '停止'); btn.setAttribute('title', '停止');
   var aiTs = Date.now();
   var aiDiv = addMsg('ai', '', aiTs);
+  var waiting = document.createElement('span');
+  waiting.className = 'reply-wait';
+  waiting.setAttribute('role', 'status');
+  waiting.textContent = reqEffortIdx > 0 ? '正在思考' : '正在生成';
+  waiting.appendChild(document.createElement('i'));
+  aiDiv.prepend(waiting);
   if (webOn) {
     var wb = document.createElement('div');
     wb.style.cssText = 'font-size:12px;color:#4a9eff;margin-bottom:6px';
     wb.textContent = '🌐 联网搜索已开启';
     aiDiv.appendChild(wb);
   }
+  scrollChatToEnd();
+  var followReceipt = false;
   var thinkDiv = null, bodyDiv = null, bodyRenderer = null;
   var thinkText = '', bodyText = '', earlyAnswerThink = '';
   var renderFrame = null, thinkDirty = false, bodyDirty = false;
@@ -1909,6 +1954,7 @@ async function doSend(sendOpts){
     renderFrame = null;
     var attached = activeConv === owner && aiDiv.isConnected;
     var follow = attached && chatNearEnd();
+    if (waiting.isConnected && (thinkDirty || bodyDirty)) waiting.remove();
     if (thinkDirty) {
       thinkDiv.querySelector('.think-body').textContent = thinkText.slice(-2000);
       thinkDirty = false;
@@ -1921,6 +1967,9 @@ async function doSend(sendOpts){
     if (follow) scrollChatToEnd();
   }
   function flushReply(){
+    // 先记住阅读位置，再收起思考过程、补上操作栏和用量。
+    followReceipt = activeConv === owner && aiDiv.isConnected && chatNearEnd();
+    waiting.remove();
     if (renderFrame !== null) cancelAnimationFrame(renderFrame);
     if (thinkDirty || bodyRenderer) renderReply(true);
     updateLiveRate();
@@ -2182,7 +2231,6 @@ async function doSend(sendOpts){
   }
   if (replyMessage) {
     if (receipt) replyMessage.receipt = receipt;
-    var followReceipt = activeConv === owner && aiDiv.isConnected && chatNearEnd();
     addMsgReceipt(aiDiv, receipt);
     if (activeConv === owner && (replacing || !aiDiv.isConnected)) renderMessages();
     else if (followReceipt) scrollChatToEnd();
@@ -2258,7 +2306,7 @@ function ensureChatTs(){
   if (chatTsReady) return Promise.resolve();
   if (!chatTsInit) chatTsInit = window.colaTurnstile.getSiteKey().then(function(key){
     var el = $('chatTs');
-    if (!key) { chatTsReady = true; return; }
+    if (!key) { setChatTsVisible(false); chatTsReady = true; return; }
     chatTsHasKey = true;
     return window.colaTurnstile.load().then(function(ts){
       function resetPending(){ if (chatTsResume && chatTsId !== null) ts.reset(chatTsId); }
@@ -2299,83 +2347,56 @@ function assessSitePressure(activeTasks, statsMs){
 }
 
 function setSiteLoadOpen(open){
-  if (open) $('webCostHint').hidden = true;
-  siteLoadPanel.hidden = !open;
+  if (open === siteLoadPanel.open) return;
+  if (open && !authToken) return;
   siteLoadToggle.setAttribute('aria-expanded', String(open));
   document.body.classList.toggle('site-load-open', open);
-  if (open) refreshPressureHistory();
-  else {
-    if (pressureHistoryRequest) pressureHistoryRequest.abort();
-    $('pressureHistoryHint').textContent = '';
+  if (open) {
+    $('webCostHint').hidden = true;
+    if ($('thinkBox').classList.contains('open')) setEffortCard(false);
+    siteLoadPanel.hidden = false;
+    siteLoadPanel.showModal();
+    siteLoadPanel.scrollTop = 0;
+    loadPressureTrend();
+  } else {
+    if (pressureExit) { pressureExit.cancel(); pressureExit = null; }
+    siteLoadPanel.classList.remove('is-closing');
+    if (pressureView) pressureView.close();
+    siteLoadPanel.close();
+    siteLoadPanel.hidden = true;
   }
 }
-siteLoadToggle.addEventListener('click', function(){
-  if ($('thinkBox').classList.contains('open')) setEffortCard(false);
-  setSiteLoadOpen(siteLoadPanel.hidden);
-});
-function dismissSiteLoadOutside(event){
-  if (!siteLoadPanel.hidden && !$('siteLoad').contains(event.target)) setSiteLoadOpen(false);
-}
-document.addEventListener('pointerdown', dismissSiteLoadOutside, true);
-document.addEventListener('focusin', dismissSiteLoadOutside);
-document.addEventListener('keydown', function(event){
-  if (event.key !== 'Escape' || event.defaultPrevented || siteLoadPanel.hidden) return;
-  event.preventDefault();
-  setSiteLoadOpen(false);
-  siteLoadToggle.focus();
-});
-var pressureHistoryRequest = null;
-var pressureDays = $('pressureDays');
-function showPressureDay(event){
-  if (event.target.matches('button')) $('pressureHistoryHint').textContent = event.target.getAttribute('aria-label');
-}
-pressureDays.addEventListener('pointerover', showPressureDay);
-pressureDays.addEventListener('focusin', showPressureDay);
-pressureDays.addEventListener('click', showPressureDay);
-function clearPressureHint(){
-  if (pressureDays.childElementCount) $('pressureHistoryHint').textContent = '';
-}
-pressureDays.addEventListener('pointerleave', clearPressureHint);
-pressureDays.addEventListener('focusout', clearPressureHint);
-
-async function refreshPressureHistory(){
-  if (pressureHistoryRequest) pressureHistoryRequest.abort();
-  var request = new AbortController();
-  pressureHistoryRequest = request;
-  var timeout = setTimeout(function(){ request.abort(); }, 8000);
-  var hint = $('pressureHistoryHint');
-  if (!pressureDays.childElementCount) hint.textContent = '加载中…';
-  try {
-    var response = await fetch('/api/chat-load/history', { headers:authHeaders(), signal:request.signal });
-    if (!response.ok) throw new Error();
-    var data = await response.json();
-    if (!data.ok || !Array.isArray(data.days) || data.days.length !== 30) throw new Error();
-    if (pressureHistoryRequest !== request || siteLoadPanel.hidden) return;
-    var labels = { low:'低', medium:'中', high:'高', 'no-data':'无数据' };
-    hint.textContent = '';
-    data.days.forEach(function(day, index){
-      var bar = pressureDays.children[index];
-      if (!bar) {
-        bar = document.createElement('button');
-        bar.type = 'button';
-        pressureDays.appendChild(bar);
-      }
-      var date = day.day.split('-');
-      var label = Number(date[1]) + '月' + Number(date[2]) + '日 · ' + labels[day.level];
-      bar.dataset.level = day.level;
-      bar.setAttribute('aria-label', label);
-      if (bar.matches(':hover, :focus')) hint.textContent = label;
-    });
-  } catch {
-    if (pressureHistoryRequest === request && !siteLoadPanel.hidden) {
-      pressureDays.replaceChildren();
-      hint.textContent = '历史暂不可用';
-    }
-  } finally {
-    clearTimeout(timeout);
-    if (pressureHistoryRequest === request) pressureHistoryRequest = null;
+var pressureView, pressureExit;
+// 只有用户主动收起面板时才播放退出动效。退出账号立即关闭并取消请求。
+function dismissPressure(){
+  if (!siteLoadPanel.open || pressureExit) return;
+  if (!siteLoadPanel.animate || document.hidden || navigator.connection?.saveData ||
+      matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)').matches) {
+    setSiteLoadOpen(false);
+    return;
   }
+  var pull = siteLoadPanel.classList.contains('is-pulling');
+  siteLoadPanel.classList.add('is-closing');
+  pressureExit = siteLoadPanel.animate(
+    [{}, {opacity:0,transform:pull ? 'translateY(90px)' : 'translateY(16px) scale(.975)'}],
+    {duration:155,easing:'cubic-bezier(.35,0,.68,.45)',fill:'forwards'}
+  );
+  pressureExit.onfinish = function(){ setSiteLoadOpen(false); };
 }
+function loadPressureTrend(){
+  if (!siteLoadPanel.open) return;
+  if (pressureView) { pressureView.refresh(); return; }
+  import('/pressure-panel.js?v=1').then(function(view){
+    pressureView = view;
+    if (siteLoadPanel.open) view.refresh();
+  }).catch(function(){
+    $('pressureEmpty').firstElementChild.textContent = '趋势图暂不可用，请刷新页面';
+  });
+}
+siteLoadToggle.addEventListener('click', function(){ setSiteLoadOpen(true); });
+$('pressureClose').onclick = dismissPressure;
+siteLoadPanel.oncancel = function(event){ event.preventDefault(); dismissPressure(); };
+siteLoadPanel.onclick = function(event){ if (event.target === siteLoadPanel) dismissPressure(); };
 function renderRegistrationCapacity(data){
   var limitText = $('registrationLimit');
   if (data && Number.isInteger(data.registerLimit) && data.registerLimit > 0) limitText.textContent = data.registerLimit;
@@ -2384,7 +2405,6 @@ function renderRegistrationCapacity(data){
   var full = count !== null && count >= limit;
   var box = $('registrationCapacity');
   box.dataset.state = full ? 'full' : count >= limit * 0.9 ? 'near' : 'normal';
-  box.style.setProperty('--capacity-fill', (count === null ? 0 : Math.min(100, count / limit * 100)) + '%');
   $('registrationCount').textContent = count === null ? '—' : count;
   $('registrationFull').hidden = !full;
 }
@@ -2403,18 +2423,23 @@ function siteLoadStatusText(data, status){
 function renderSiteLoad(data, status){
   renderRegistrationCapacity(data);
   var reading = data && assessSitePressure(data.activeTasks, data.statsMs);
-  $('siteLoad').dataset.level = reading ? reading.level : 'unavailable';
+  siteLoadPanel.dataset.level = $('siteLoad').dataset.level = reading ? reading.level : 'unavailable';
   $('siteLoadToggleLevel').hidden = !reading;
   $('siteLoadToggleLevel').textContent = reading ? reading.label : '';
   siteLoadToggle.setAttribute('aria-label', reading ? '实时压力，' + reading.label + '压力' : '实时压力');
   $('sitePressureScore').textContent = reading ? reading.score : '—';
-  $('sitePressureLevel').textContent = reading ? reading.label : status === '更新中…' ? '等待采样' : '暂无评分';
-  $('sitePressureScale').style.setProperty('--pressure-fill', (reading ? reading.score : 0) + '%');
+  $('sitePressureLevel').textContent = reading ? {low:'压力较低',medium:'中等压力',high:'压力较高'}[reading.level]
+    : status === '更新中…' ? '等待采样' : '暂无评分';
+  $('sitePressureScale').style.setProperty('--angle', ((reading ? reading.score : 0) * 2.2 - 110) + 'deg');
   $('loadActiveTasks').textContent = reading ? data.activeTasks.toLocaleString() : '—';
   $('loadOnline').textContent = data ? data.online.toLocaleString() : '—';
-  if (data && !siteLoadPanel.hidden) refreshPressureHistory();
+  if (data && siteLoadPanel.open) loadPressureTrend();
   var text = siteLoadStatusText(data, status);
-  if ($('siteLoadStatus').textContent !== text) $('siteLoadStatus').textContent = text;
+  var statusNode = $('siteLoadStatus');
+  statusNode.title = text;
+  statusNode.setAttribute('aria-label', text);
+  statusNode.textContent = data && lastSiteLoadTime && text === '更新于 ' + lastSiteLoadTime
+    ? lastSiteLoadTime.slice(-5) + ' 更新' : status || text;
 }
 async function pollSiteLoad(){
   var request = new AbortController();
@@ -2461,6 +2486,8 @@ function hideLogin(){
   var w = $('loginWrap');
   w.classList.add('hide');
   w.close();
+  // 只在进入对话后加载增强交互。加载失败时仍能发送、搜索和选择图片。
+  import('/chat-tools.js?v=1').catch(function(){});
   $('loginErr').style.display = 'none';
   if (noticePending) { noticePending = false; openNotice(); }
   offerFlashOnEntry();
@@ -3281,6 +3308,9 @@ function doLogout(){
   }
   $('loginPass').value = $('loginUser').value = '';
   convRecords.clear(); convListCache = [];
+  if ($('histWrap').open) closeHist();
+  $('histSearch').value = '';
+  $('histSummary').textContent = '';
   $('histList').textContent = '';
   clearImage();
   $('input').value = '';
@@ -3497,14 +3527,52 @@ function renderHistList(){
     if (!conv.deleted && conv.drafts?.length && !list.some(function(c){return c.id===id;}))
       list.unshift({id:id,title:'[本地草稿]',t:Date.now()});
   });
-  if(!list.length){ el.innerHTML='<div style="text-align:center;color:var(--muted);padding:20px;font-size:14px">暂无历史对话</div>'; return; }
-  var h='';
-  list.forEach(function(c){
-    var d=new Date(c.t); var ds=(d.getMonth()+1)+'-'+d.getDate()+' '+d.getHours()+':'+String(d.getMinutes()).padStart(2,'0');
-    var t=String(c.title||'新对话').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    h+='<div class="hist-item'+(c.id===activeConv.id?' active':'')+'" onclick="openConv(\''+c.id+'\')"><div class="t">'+t+'</div><div class="d"><span>'+ds+'</span><span class="del" onclick="event.stopPropagation();delConv(\''+c.id+'\')">删除</span></div></div>';
+  var query = $('histSearch').value.trim().toLowerCase();
+  var matches = list.filter(function(c){ return String(c.title || '新对话').toLowerCase().includes(query); });
+  var summary = query ? '匹配 ' + matches.length + ' 条对话' : '最近对话 · ' + list.length;
+  if ($('histSummary').textContent !== summary) $('histSummary').textContent = summary;
+  var focused = document.activeElement;
+  var keepFocus = el.contains(focused);
+  var fragment = document.createDocumentFragment();
+  var nextFocus;
+  matches.forEach(function(c){
+    var row = document.createElement('div');
+    row.className = 'hist-item' + (c.id === activeConv.id ? ' active' : '');
+    var open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'hist-open';
+    if (c.id === activeConv.id) open.setAttribute('aria-current','true');
+    var title = document.createElement('span');
+    title.className = 't';
+    title.textContent = c.title || '新对话';
+    var date = new Date(c.t);
+    var time = document.createElement('span');
+    time.className = 'd';
+    time.textContent = (c.id === activeConv.id ? '当前对话 · ' : '') +
+      (date.toDateString() === new Date().toDateString() ? '今天 ' : (date.getMonth()+1)+' 月 '+date.getDate()+' 日 ') +
+      date.getHours()+':'+String(date.getMinutes()).padStart(2,'0');
+    open.append(title,time);
+    open.title = title.textContent;
+    open.onclick = function(){ openConv(c.id); };
+    var del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'del';
+    del.textContent = '删除';
+    del.setAttribute('aria-label','删除对话 ' + title.textContent);
+    del.onclick = function(){ delConv(c.id); };
+    row.dataset.id = c.id;
+    if (keepFocus && focused.parentElement.dataset.id === c.id) nextFocus = focused.classList.contains('del') ? del : open;
+    row.append(open,del);
+    fragment.appendChild(row);
   });
-  el.innerHTML=h;
+  if (!matches.length) {
+    var empty = document.createElement('p');
+    empty.className = 'hist-empty';
+    empty.textContent = query ? '没有匹配的对话，换个关键词试试' : '还没有历史对话';
+    fragment.appendChild(empty);
+  }
+  el.replaceChildren(fragment);
+  if (keepFocus) (nextFocus || $('histSearch')).focus({preventScroll:true});
 }
 function useConversationList(data){
   var fresh = new Map(data.filter(function(x){ return x && x.id; }).map(function(x){ return [x.id,x]; }));
@@ -3530,8 +3598,24 @@ async function refreshConvList(){
     if(token === authToken && seq === listRequest && j.ok) useConversationList(j.convs || []);
   }catch(e){}
 }
-function openHist(){ refreshConvList(); var w=$('histWrap'); if(w) w.classList.add('show'); }
-function closeHist(){ var w=$('histWrap'); if(w) w.classList.remove('show'); }
+function openHist(){
+  var w = $('histWrap');
+  if (w.open || !authToken) return;
+  $('histSearch').value = '';
+  renderHistList();
+  w.classList.add('show');
+  w.showModal();
+  $('histList').scrollTop = 0;
+  if (matchMedia('(pointer:fine)').matches) $('histSearch').focus({preventScroll:true});
+  refreshConvList();
+}
+function closeHist(){
+  var w = $('histWrap');
+  if (!w || !w.open) return;
+  w.classList.remove('show');
+  w.close();
+  $('histSearch').value = '';
+}
 async function openConv(id){
   var seq = cancelConvNavigation();
   closeHist();
@@ -3755,7 +3839,28 @@ function openNotice(){ syncChristmasNotice(); var w = document.getElementById('n
 // 新对话按钮 & 历史按钮
 (function(){
   var nb=document.getElementById('newBtn'); if(nb) nb.onclick=function(){ newConversation(); };
-  var hb=document.getElementById('histBtn'); if(hb) hb.onclick=function(){ openHist(); };
+  $('histBtn').onclick = openHist;
+  $('histClose').onclick = closeHist;
+  var dialog = $('histWrap'), search = $('histSearch');
+  dialog.onclick = function(e){ if (e.target === dialog) closeHist(); };
+  dialog.oncancel = function(e){ e.preventDefault(); closeHist(); };
+  search.oninput = function(){ renderHistList(); $('histList').scrollTop = 0; };
+  dialog.addEventListener('keydown', function(e){
+    if (e.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeHist(); return; }
+    var rows = Array.from($('histList').querySelectorAll('.hist-open'));
+    if (e.key === 'Enter' && e.target === search) {
+      e.preventDefault();
+      if (rows.length) rows[0].click();
+      return;
+    }
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    var at = rows.indexOf(e.target);
+    if (!rows.length || (at < 0 && e.target !== search)) return;
+    e.preventDefault();
+    if (e.key === 'ArrowUp') (at === 0 ? search : rows[at < 0 ? rows.length-1 : at-1]).focus();
+    else rows[Math.min(at+1,rows.length-1)].focus();
+  });
 })();
 if(authToken&&authUser){ ensureChatTs().catch(function(){}); hideLogin(); var _b=document.getElementById('userBadge'); if(_b) _b.textContent=authUser; loadHistory(); }
 else{ window.colaWelcome?.start(); showLogin(); }
@@ -3763,7 +3868,7 @@ syncSiteLoad();
 </script>
 
 <script src="/pet-feedback.js?v=20261227-guest" defer></script>
-<script src="/dsh-closure-pet.web.js?v=20261227-login" data-startup-notice="off"></script>
+<script src="/dsh-closure-pet.web.js?v=20261229-dock" data-startup-notice="off"></script>
 
 </body>
 </html>

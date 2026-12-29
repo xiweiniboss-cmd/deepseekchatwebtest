@@ -868,4 +868,170 @@ try {
  assert.deepEqual(login.errors,[]);
  console.log('PASS real Chromium login/chat: login, guest and chat challenges share one key and SDK. Guest widget is removed on login.');
  await login.ctx.close();
+ needsChallenge=false;
+ await checkChatTools();
 } finally {await browser.close();server.close();}
+
+// Reuse the local fixtures. No real credentials, clipboard contents or inference requests.
+async function checkChatTools(){
+ const {pg,ctx,errors}=await page({touch:true});
+ pg.setDefaultTimeout(7000);
+ try {
+  const loc=s=>pg.locator(s);
+  const input=loc('#input');
+  const start=requests.length;
+  await loc('.starter').first().waitFor();
+  await pg.setViewportSize({width:320,height:568});
+  await pg.waitForFunction(()=>document.getElementById('dsh-closure-pet')?.offsetWidth<=116);
+  await pg.waitForFunction(()=>[...document.querySelectorAll('.starter,.starter-shuffle')].every(el=>{
+   const r=el.getBoundingClientRect();
+   return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+  assert.equal(await loc('.starter').count(),4);
+  await loc('.starter').first().click();
+  assert.match(await input.inputValue(),/润色/);
+  await loc('.starter').nth(1).click();
+  assert.doesNotMatch(await input.inputValue(),/润色/);
+  await input.fill('自己的草稿');
+  await loc('.starter-shuffle').click();
+  await loc('.starter').first().click();
+  assert.match(await input.inputValue(),/^自己的草稿\n请用生活/);
+  assert.equal(requests.length,start);
+  await input.fill('');
+  await pg.setViewportSize({width:390,height:844});
+  await loc('#effortBtn').click();
+  await loc('#effortTicks button').nth(2).click();
+  assert.equal(await loc('#effortSlider').inputValue(),'2');
+  assert.equal(await loc('#effortTicks button[aria-pressed=true]').textContent(),'高');
+  await loc('#effortTicks button').first().click();
+  await pg.keyboard.press('Escape');
+  assert.equal(await loc('#effortBtn').getAttribute('aria-expanded'),'false');
+  await loc('#webBox').click();
+  assert.equal(await loc('#webBox').getAttribute('aria-checked'),'true');
+  const days=Array.from({length:30},(_,i)=>({
+   day:'2026-11-'+String(i+1).padStart(2,'0'),
+   samples:i%15===0?0:70, average:i%15===0?null:i, level:i%15===0?'no-data':'low'
+  }));
+  let loads=0,offline=false;
+  await pg.route('**/api/chat-load/history',r=>{
+   loads++;
+   return offline ? r.fulfill({status:503,json:{ok:false}}) : r.fulfill({json:{ok:true,days}});
+  });
+  await loc('#siteLoadToggle').click();
+  await loc('#pressureDays').waitFor();
+  assert.equal(await loc('#siteLoadPanel').evaluate(el=>el.open && el.scrollWidth<=el.clientWidth),true);
+  assert.equal((await loc('#pressureCurve').getAttribute('d')).match(/M/g).length,2,'leave a gap for missing days');
+  await loc('#pressureDays').focus();
+  await pg.keyboard.press('ArrowLeft');
+  assert.match(await loc('#pressureHistoryHint').textContent(),/11月29日 · 28 分/);
+  await pg.keyboard.press('Home');
+  assert.match(await loc('#pressureHistoryHint').textContent(),/11月1日 · 暂无采样/);
+  await loc('#pressureSpan [data-days="7"]').click();
+  assert.equal(await loc('#pressureDays').getAttribute('max'),'6');
+  assert.equal(await loc('#pressurePoints i').count(),7);
+  assert.equal(loads,1,'reuse the 30 day response');
+  await pg.waitForFunction(()=>document.querySelector('#loadActiveTasks').textContent==='0');
+  await pg.evaluate(()=>renderSiteLoad({registered:100,registerLimit:100,activeTasks:18,statsMs:11,online:19,updatedAt:Date.now()}));
+  assert.equal(await loc('#loadActiveTasks').textContent(),'18');
+  assert.equal(await loc('#sitePressureScore').textContent(),'90');
+  assert.equal(await loc('#siteLoadPanel').getAttribute('data-level'),'high');
+  assert.equal(await loc('#registrationFull').isVisible(),true);
+  await pg.waitForFunction(()=>!document.querySelector('.pressure-digit'));
+  await pg.keyboard.press('Escape');
+  await loc('#siteLoadPanel').waitFor({state:'hidden'});
+  offline=true;
+  await loc('#siteLoadToggle').click();
+  await loc('#pressureRetry').waitFor();
+  offline=false;
+  await loc('#pressureRetry').click();
+  await loc('#pressureDays').waitFor();
+  await loc('#pressureClose').click();
+  await loc('#siteLoadPanel').waitFor({state:'hidden'});
+
+  // Drag and paste must use the same single-image preview as the file picker.
+  const transfer=(type,count=1,text='')=>pg.evaluate(({type,count,text})=>{
+   const dt=new DataTransfer();
+   if(text) dt.setData('text/plain',text);
+   const data=document.createElement('canvas').toDataURL().split(',')[1];
+   for(let i=0;i<count;i++)dt.items.add(new File([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],'local.png',{type:'image/png'}));
+   const event=new Event(type,{cancelable:true,bubbles:true});
+   Object.defineProperty(event,type==='paste'?'clipboardData':'dataTransfer',{value:dt});
+   document.getElementById('input').dispatchEvent(event);
+   return event.defaultPrevented;
+  },{type,count,text});
+  assert.equal(await transfer('dragover'),true);
+  assert.equal(await loc('#inputWrap.is-dropping').count(),1);
+  await transfer('drop',2);
+  assert.equal(await loc('#inputWrap.is-dropping').count(),0);
+  assert.equal(await pg.evaluate(()=>pendingImage===null&&!imageBusy),true);
+  await transfer('drop');
+  await pg.waitForFunction(()=>!imageBusy && !!pendingImage);
+  await loc('#imgRemove').click();
+  assert.equal(await transfer('paste',1,'原文'),false);
+  assert.equal(await transfer('paste'),true);
+  await pg.waitForFunction(()=>!imageBusy && !!pendingImage);
+  await loc('#imgRemove').click();
+  assert.equal(requests.length,start);
+
+  const firstStream=streams.length;
+  const atEnd=()=>pg.waitForFunction(()=>chatNearEnd()&&document.querySelector('#jumpLatest').hidden);
+  await input.fill('滚动测试');
+  await loc('#sendBtn').click();
+  await until(()=>streams.length===firstStream+1);
+  await loc('.reply-wait').waitFor();
+  const stream=streams[firstStream];
+  stream.add('第一段长回复。\n'.repeat(75));
+  stream.add('下一段');
+  await pg.waitForFunction(()=>document.querySelector('#chat').textContent.includes('第一段长回复'));
+  await loc('.reply-wait').waitFor({state:'detached'});
+  await atEnd();
+  await pg.evaluate(()=>{document.querySelector('#chat').scrollTop=0;});
+  await loc('#jumpLatest').waitFor();
+  stream.add('继续输出。\n'.repeat(18)+'保留阅读位置');
+  stream.add('。');
+  await pg.waitForFunction(()=>document.querySelector('#chat').textContent.includes('保留阅读位置'));
+  assert.equal(await loc('#chat').evaluate(el=>el.scrollTop),0);
+  await loc('#jumpLatest').click();
+  await atEnd();
+  stream.add('\n结束。');
+  stream.end();
+  await loc('#chat .musage').waitFor();
+  await atEnd();
+  await pg.waitForFunction(()=>document.querySelector('.musage').getBoundingClientRect().bottom<=
+    document.getElementById('dsh-closure-pet').getBoundingClientRect().top+1);
+
+  const now=Date.now();
+  const records=[{id:'tools-1',title:'第一条 <b>标题</b>',t:now},{id:'tools-2',title:'JavaScript 旅行',t:now-100}];
+  conversations.set('tools-2',[{role:'user',content:'历史测试',t:now},{role:'assistant',content:'已载入旧消息',t:now}]);
+  await pg.route('**/api/convs',r=>r.fulfill({json:{ok:true,convs:records}}));
+  await input.focus();
+  await pg.keyboard.press('Control+k');
+  await pg.waitForFunction(()=>document.activeElement.id==='histSearch');
+  await pg.waitForFunction(()=>document.querySelector('#histList').textContent.includes('第一条'));
+  assert.equal(await loc('#histList b').count(),0);
+  const search=loc('#histSearch');
+  await search.fill('不存在');
+  assert.equal(await loc('.hist-empty').count(),1);
+  await search.fill(' javaSCRIPT ');
+  assert.equal(await loc('.hist-open').count(),1);
+  await search.press('ArrowDown');
+  assert.equal(await loc('.hist-open:focus').count(),1);
+  await pg.keyboard.press('ArrowUp');
+  await pg.keyboard.press('Escape');
+  assert.equal(await loc('#histWrap[open]').count(),0);
+  assert.equal(await pg.evaluate(()=>document.activeElement.id),'input');
+  await pg.emulateMedia({reducedMotion:'reduce'});
+  await pg.keyboard.press('Meta+k');
+  await search.fill('旅行');
+  assert.equal(await loc('#histWrap').evaluate(el=>getComputedStyle(el).animationName),'none');
+  await search.press('Enter');
+  await pg.waitForFunction(()=>document.querySelector('#chat').textContent.includes('已载入旧消息'));
+  assert.equal(await loc('.arriving').count(),0);
+  await loc('#histBtn').click();
+  await loc('#newConvBtn').click();
+  await loc('.starter').first().waitFor();
+  assert.equal(await loc('.starter').first().evaluate(el=>getComputedStyle(el).animationName),'none');
+  assert.deepEqual(errors,[]);
+  console.log('PASS suggestion drafts, touch targets, effort, pressure, drop/paste, stream following, history search and reduced motion.');
+ } finally { await ctx.close(); }
+}
