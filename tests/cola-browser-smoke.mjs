@@ -39,8 +39,9 @@ const server=http.createServer(async(q,r)=>{
    const f=[]; for await (const c of q) f.push(c);
    const body=JSON.parse(Buffer.concat(f));requests.push(body);
    r.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});r.flushHeaders();
-   const decode=text=>r.write('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\n');
-   streams.push({add:decode,end(){r.end('data: [DONE]\n\n');}});
+   const event=payload=>r.write('data: '+JSON.stringify(payload)+'\n\n');
+   const decode=text=>event({choices:[{delta:{content:text}}]});
+   streams.push({add:decode,event,end(){r.end('data: [DONE]\n\n');}});
    return;
  }
  const file=path.join(root,u.pathname==='/'?'index.html':u.pathname);
@@ -91,7 +92,13 @@ try {
  const interactions=from=>seen.slice(from).filter(([,url])=>/\/interact_[12]\.(webm|webp|mp4)$/.test(url)).map(([,url])=>path.basename(url));
  const first=await page({firstVisit:true});
  const prompt=first.pg.locator('#flashPrompt');
- const model=first.pg.locator('#modelSel');
+ const model=first.pg.locator('#modelName');
+ const selectModel=async id=>{
+   const trigger=first.pg.locator('#effortBtn');
+   if(await trigger.getAttribute('aria-expanded')==='false') await trigger.click();
+   await first.pg.locator('#modelBtn').click();
+   await first.pg.locator('#modelOptions [data-model="'+id+'"]').click();
+ };
  assert.equal(await prompt.isVisible(),false);
  await first.pg.waitForFunction(()=>window.__dshClosurePet?.animation==='Idle');
  await first.pg.waitForTimeout(2400);
@@ -115,28 +122,28 @@ try {
  await slider('音效').press('Home');
  await slider('大小').press('Home');
  assert.deepEqual(await first.pg.evaluate(()=>[__dshClosurePet.settings.volume,__dshClosurePet.settings.size]),[0,0.6]);
- assert.equal(await model.inputValue(),'deepseek-v4-flash');
+ assert.equal(await model.textContent(),'V4.1 Flash');
  await first.pg.reload();
  await first.pg.waitForFunction(()=>window.__dshClosurePet?.phase==='running');
  assert.deepEqual(await first.pg.evaluate(()=>[__dshClosurePet.settings.volume,__dshClosurePet.settings.size]),[0,0.6]);
  console.log('PASS notice and model prompt delay both interaction clips, panel size and mute persist on reload.');
  assert.equal(await prompt.isVisible(),false);
- await model.selectOption('deepseek-v4-pro');
+ await selectModel('deepseek-v4-pro');
  assert.deepEqual(await hop(),['flashWhaleHop','3']);
  await first.pg.emulateMedia({reducedMotion:'reduce'});
  assert.equal((await hop())[0],'none');
  await prompt.getByText('暂时不需要').click();
- assert.equal(await model.inputValue(),'deepseek-v4-pro');
- await model.selectOption('deepseek-v4-flash');
+ assert.equal(await model.textContent(),'V4 Pro');
+ await selectModel('deepseek-v4-flash');
  assert.equal(await prompt.isVisible(),false);
- await model.selectOption('deepseek-v4-pro');
+ await selectModel('deepseek-v4-pro');
  await prompt.getByRole('button',{name:'切换'}).click();
  await first.pg.waitForFunction(()=>localStorage.ds_model==='deepseek-v4-flash');
- assert.equal(await model.inputValue(),'deepseek-v4-flash');
- await model.selectOption('deepseek-v4-pro');
+ assert.equal(await model.textContent(),'V4.1 Flash');
+ await selectModel('deepseek-v4-pro');
  await first.pg.keyboard.press('Escape');
  await prompt.waitFor({state:'hidden'});
- assert.equal(await model.inputValue(),'deepseek-v4-pro');
+ assert.equal(await model.textContent(),'V4 Pro');
  assert.ok(!seen.some(([,url])=>/\/(pixel-clicks\.js|closure-walk\.svg)$/.test(url)),
    'signed-in startup must not download login click assets');
  assert.deepEqual(first.errors,[]);
@@ -327,6 +334,9 @@ try {
  assert(await pg.evaluate(()=>firstCard===document.querySelector('.code-file')&&firstCard.classList.contains('open')));
  const renderParity=await pg.evaluate(marker=>{
   const cases=['only plain','first \u0060in\u0060 sample\nmore',marker+'js\nconst a=1;\n'+marker,
+   '## 标题\n\n两处**加粗**，保留 \u0060**原文**\u0060 和 **<标签>**。',
+   '# 标题\n## 小标题\n内容\n\n### 再来\n\n**未闭合的加粗',
+   '正文中 # 保持原文。\n'+marker+'js\nconst star="**";\n'+marker+'\n## 说明\n\n完。',
    'first\n'+marker+'py\nx=2\n'+marker+'\n'+marker+'py\nz=9\n'+marker,
    'first\n'+marker+'js\nopened',marker+'html\n<h1>hello</h1>\n'+marker,
    'ñ😀 & <safe>\n'+marker+'yaml\nkey: latest\n'+marker+'\njoin'];
@@ -869,6 +879,8 @@ try {
  console.log('PASS real Chromium login/chat: login, guest and chat challenges share one key and SDK. Guest widget is removed on login.');
  await login.ctx.close();
  needsChallenge=false;
+ await checkModelPicker();
+ await checkTranscript();
  await checkChatTools();
 } finally {await browser.close();server.close();}
 
@@ -1033,5 +1045,195 @@ async function checkChatTools(){
   assert.equal(await loc('.starter').first().evaluate(el=>getComputedStyle(el).animationName),'none');
   assert.deepEqual(errors,[]);
   console.log('PASS suggestion drafts, touch targets, effort, pressure, drop/paste, stream following, history search and reduced motion.');
+ } finally { await ctx.close(); }
+}
+
+async function checkModelPicker(){
+ const {pg,ctx,errors}=await page({viewport:{width:1024,height:768}});
+ const loc=selector=>pg.locator(selector);
+ const active=()=>pg.evaluate(()=>document.activeElement.id);
+ const prefs=()=>pg.evaluate(()=>[localStorage.ds_model,localStorage.ds_effort,localStorage.ds_web]);
+ const trigger=loc('#effortBtn'), box=loc('#thinkBox'), slider=loc('#effortSlider');
+ const flash='deepseek-v4-flash', pro='deepseek-v4-pro';
+ try {
+  await loc('.starter').first().waitFor();
+  assert.equal(await loc('#recoverDraft').isVisible(),false);
+  assert.equal(await loc('#toolRow select').count(),0);
+  assert.equal(await loc('#effortBtn svg').count(),1);
+  assert.equal(await loc('#effortBtn .ds-chev').count(),1);
+  assert.equal(await trigger.getAttribute('aria-label'),'模型与推理等级，V4.1 Flash，快速');
+  await loc('#input').fill('保留这份草稿');
+  await pg.keyboard.press('Control+Shift+m');
+  await slider.waitFor();
+  assert.equal(await active(),'effortSlider');
+  await slider.press('End');
+  assert.equal(await loc('#effortMaxHint').isVisible(),true);
+  assert.equal(await slider.getAttribute('aria-describedby'),'effortMaxHint');
+  await slider.press('ArrowLeft');
+  assert.equal(await loc('#effortMaxHint').isVisible(),false);
+  await loc('#effortFast').click();
+  assert.equal(await slider.inputValue(),'0');
+  await loc('#effortFast').click();
+  assert.equal(await slider.inputValue(),'2');
+  await loc('#modelBtn').click();
+  await pg.keyboard.press('ArrowDown');
+  assert.equal(await pg.evaluate(()=>document.activeElement.dataset.model),pro);
+  assert.equal(await loc('#modelOptions [aria-pressed=true]').getAttribute('data-model'),flash);
+  await pg.keyboard.press('Escape');
+  assert.equal(await active(),'modelBtn');
+  await pg.keyboard.press('Escape');
+  assert.equal(await active(),'input');
+  assert.equal(await loc('#input').inputValue(),'保留这份草稿');
+  await loc('#webBox').click();
+  await trigger.click();
+  await loc('#modelBtn').click();
+  await pg.keyboard.press('End');
+  await pg.keyboard.press('Enter');
+  await loc('#flashPrompt[open]').waitFor();
+  await pg.keyboard.press('Escape');
+  await loc('#flashPrompt').waitFor({state:'hidden'});
+  assert.equal(await trigger.getAttribute('aria-expanded'),'true');
+  assert.equal(await loc('#imgBtn.off').count(),1);
+  assert.deepEqual(await prefs(),[pro,'high','1']);
+  await loc('#input').click();
+  assert.equal(await trigger.getAttribute('aria-expanded'),'false');
+  await pg.reload();
+  await loc('.starter').first().waitFor();
+  assert.equal(await trigger.getAttribute('aria-label'),'模型与推理等级，V4 Pro，高');
+  assert.equal(await loc('#webBox').getAttribute('aria-checked'),'true');
+  // Inspect the real request body at the local fixture, without provider calls.
+  const index=streams.length;
+  await loc('#input').fill('模型选择测试');
+  await loc('#sendBtn').click();
+  await until(()=>streams.length===index+1);
+  const request=requests.at(-1);
+  streams[index].add('已收到');
+  streams[index].end();
+  assert.deepEqual([request.model,request.effort,request.websearch],[pro,'high',true]);
+  await loc('#chat .musage').waitFor();
+  await pg.emulateMedia({reducedMotion:'reduce'});
+  await pg.keyboard.press('Meta+Shift+m');
+  await slider.waitFor();
+  assert.equal(await box.evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
+  await loc('#effortReset').click();
+  assert.deepEqual(await prefs(),[flash,'off','1']);
+  assert.equal(await loc('#imgBtn.off').count(),0);
+  await loc('#modelBtn').click();
+  await loc('#modelBack').click();
+  await loc('#webBox').focus();
+  assert.equal(await trigger.getAttribute('aria-expanded'),'false');
+  assert.equal(await box.isVisible(),false);
+  // Older installs retained the effort only. Keep their original model mapping.
+  await pg.evaluate(()=>{localStorage.removeItem('ds_model');localStorage.ds_effort='low';});
+  await pg.reload();
+  await loc('.starter').first().waitFor();
+  assert.equal(await trigger.getAttribute('aria-label'),'模型与推理等级，V4 Pro，低');
+  await trigger.click();
+  await pg.keyboard.press('Control+k');
+  await loc('#histWrap[open]').waitFor();
+  assert.equal(await trigger.getAttribute('aria-expanded'),'false');
+  await pg.keyboard.press('Control+Shift+m');
+  assert.equal(await trigger.getAttribute('aria-expanded'),'false');
+  assert.deepEqual(errors,[]);
+  console.log('PASS combined model picker, focus return, independent preferences, legacy settings, reset and outgoing body.');
+ } finally { await ctx.close(); }
+}
+
+async function checkTranscript(){
+ const {pg,ctx,errors}=await page({touch:true,viewport:{width:390,height:844}});
+ const loc=s=>pg.locator(s);
+ const start=streams.length;
+ try {
+  await loc('.starter').first().waitFor();
+  await pg.evaluate(()=>{
+   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.lastCopy=value;}}});
+  });
+  await loc('#effortBtn').tap();
+  await loc('#effortTicks button').nth(2).tap();
+  await loc('#webBox').tap();
+  await loc('#input').fill('保留原文 **文字**');
+  await loc('#sendBtn').tap();
+  await until(()=>streams.length===start+1);
+  const first=streams[start];
+  assert.equal(await loc('.user .msg-body').textContent(),'保留原文 **文字**');
+  assert.equal(await loc('.msg .web-note').count(),1);
+  assert.equal(await loc('#sendBtn.stop').getAttribute('aria-label'),'停止');
+  first.event({choices:[{delta:{reasoning_content:'思路一。'}}]});
+  const toggle=loc('.think-toggle');
+  await toggle.waitFor();
+  await toggle.press('Enter');
+  await pg.waitForFunction(()=>document.querySelector('.think-body').textContent.length>0);
+  assert.equal(await loc('.think-body').textContent(),'思路一。');
+  await loc('.think-body').tap();
+  assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+  await toggle.press('Space');
+  assert.equal(await loc('.think-body').isVisible(),false);
+  first.event({choices:[{delta:{reasoning_content:'对照。'.repeat(510)}}]});
+  await loc('.think-skip').waitFor();
+  const parts=['## 本周','计划\n\n先**检查','行李**，再看 <b>路线</b>。\n',fence+'js\nconst note="**原文**";\n'+fence,'\n完成。'];
+  for(const part of parts) first.add(part);
+  first.event({cola_receipt:{inputTokens:46,totalTokens:175,costMicros:603},usage:{completion_tokens:129}});
+  first.end();
+  await loc('.msg-actions').waitFor();
+  assert.equal(await loc('.think-skip').isVisible(),false);
+  assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+  assert.equal(await loc('.msg-body .answer-title').textContent(),'本周计划');
+  assert.equal(await loc('.msg-body strong:not(.answer-title)').textContent(),'检查行李');
+  assert.equal(await loc('.msg-body b').count(),0);
+  assert.equal(await loc('.code-file-body code').textContent(),'const note="**原文**";');
+  assert.equal(await loc('.msg-actions .act-btn svg').count(),2);
+  const copy=loc('.copy-reply');
+  await copy.tap();
+  await pg.waitForFunction(()=>window.lastCopy);
+  assert.equal(await pg.evaluate(()=>window.lastCopy),parts.join(''));
+  assert.equal(await copy.getAttribute('aria-label'),'已复制');
+  assert.equal(await loc('.musage').textContent(),'175 tokens · ¥0.000603');
+  await loc('.musage').tap();
+  assert.deepEqual(await loc('.usage-detail dd').allTextContents(),['46 tokens','175 tokens','¥0.000603']);
+  await pg.setViewportSize({width:320,height:568});
+  assert.ok(await pg.evaluate(()=>['#inputWrap','#chat','.msg.ai','.code-file','.usage-detail'].every(s=>{
+   const el=document.querySelector(s);return el.clientWidth>=el.scrollWidth-1;
+  })));
+  await loc('.musage').tap();
+  assert.equal(await loc('.usage-detail').isVisible(),false);
+  await pg.waitForFunction(()=>document.querySelector('.copy-reply').getAttribute('aria-label')==='复制');
+  assert.equal(await loc('.copy-reply svg').count(),1);
+  await loc('#input').fill('中断测试');
+  await loc('#sendBtn').tap();
+  await until(()=>streams.length===start+2);
+  const second=streams[start+1];
+  // A new thinking row must not break bottom-follow or push the next line behind the pet.
+  const atBottom=()=>pg.waitForFunction(()=>{
+    const chat=document.querySelector('#chat');
+    return chat.scrollTop>0 && chat.scrollHeight-chat.scrollTop-chat.clientHeight<5;
+  },null,{timeout:3000});
+  second.event({choices:[{delta:{reasoning_content:'仅有思考，尚无正文。'}}]});
+  await loc('.msg.ai').last().locator('.think-toggle').waitFor();
+  await atBottom();
+  second.event({choices:[{delta:{},finish_reason:'length'}]});
+  second.end();
+  await loc('.retry-note').waitFor();
+  assert.equal(await loc('.retry-note button').count(),3);
+  assert.equal(await loc('.msg.ai').last().locator('.think-toggle').getAttribute('aria-expanded'),'true');
+  assert.equal(await loc('.msg.ai').last().locator('.msg-actions').count(),0);
+  await atBottom();
+  await loc('#input').fill('继续测试');
+  await loc('#sendBtn').tap();
+  await until(()=>streams.length===start+3);
+  const third=streams[start+2];
+  third.event({choices:[{delta:{reasoning_content:'思路。'}}]});
+  await loc('.msg.ai').last().locator('.think-toggle').waitFor();
+  third.add('第一行。\n');
+  await loc('.msg.ai').last().locator('.msg-body').waitFor();
+  await atBottom();
+  third.add('正文。\n'.repeat(14)+'最后一行。');
+  await loc('.msg.ai').last().getByText('最后一行。',{exact:false}).waitFor();
+  await atBottom();
+  third.end();
+  await loc('.msg.ai').last().locator('.msg-actions').waitFor();
+  await atBottom();
+  assert.equal(await pg.evaluate(()=>/[\p{Extended_Pictographic}]/u.test(document.querySelector('#chat').textContent+document.querySelector('#inputBar').textContent)),false);
+  assert.deepEqual(errors,[]);
+  console.log('PASS transcript: streamed reasoning, keyboard, files, literal markup, raw copy, receipts and retry actions.');
  } finally { await ctx.close(); }
 }

@@ -28,6 +28,14 @@ document.addEventListener('keydown', event => {
   }
 });
 
+// 桌面版模型选择快捷键。输入法组词、其他弹窗及登录界面保持原有按键行为。
+document.addEventListener('keydown', event => {
+  if (event.isComposing || event.defaultPrevented || event.altKey || !(event.metaKey || event.ctrlKey) ||
+      !event.shiftKey || event.key.toLowerCase() !== 'm' || !chatAvailable()) return;
+  event.preventDefault();
+  if (!event.repeat) setEffortCard(!byId('thinkBox').classList.contains('open'), true);
+});
+
 // 图标是固定路径。示例只写入本地草稿，永不自动发送。
 const starters = [
   [

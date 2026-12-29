@@ -31,14 +31,18 @@ await page.goto(origin + '/'); await page.waitForTimeout(3500);
 const search = page.getByRole('switch', { name: '联网搜索' });
 await page.waitForSelector('#siteLoadToggleLevel');
 await page.evaluate(() => document.fonts.ready);
-for (const width of [320, 360, 375, 440, 441, 390]) {
+for (const width of [320, 342, 343, 360, 374, 375, 402, 403, 440, 441, 510, 511, 390]) {
   await page.setViewportSize({ width, height: 844 });
   const box = await search.boundingBox();
-  const track = await page.locator('#webSwitch').boundingBox();
-  const pressure = await page.locator('#siteLoadToggle').boundingBox();
-  assert.ok(box.height >= 44 && track.width >= 44 && track.height >= 26);
-  assert.equal(pressure.y, box.y, 'toolbar wrapped at ' + width);
-  assert.ok(pressure.x + pressure.width <= width);
+  let right = 0;
+  for (const id of ['imgBtn','webBox','siteLoadToggle','effortBtn','sendBtn']) {
+    const button = await page.locator('#'+id).boundingBox();
+    assert.ok(button.height >= 44 && button.width >= 44, id+' touch target at '+width);
+    assert.equal(button.y, box.y, id+' wrapped at '+width);
+    assert.ok(button.x >= right && button.x + button.width <= width, id+' overflow at '+width);
+    right = button.x + button.width;
+  }
+  assert.ok(await page.locator('#inputWrap').evaluate(el => el.scrollWidth <= el.clientWidth), 'composer overflow at '+width);
 }
 await search.locator('.webLabel').tap();
 assert.equal(await search.getAttribute('aria-checked'), 'true');
@@ -48,6 +52,33 @@ assert.equal(await search.getAttribute('aria-checked'), 'false');
 assert.equal(await page.evaluate(() => localStorage.getItem('ds_web')), '0');
 
 const cdp = await ctx.newCDPSession(page);
+// Real touch drags both ways. A transformed thumb must not widen the popover.
+await page.tap('#effortBtn');
+await page.locator('#effortRail').waitFor();
+await page.evaluate(() => Promise.all(document.querySelector('#thinkBox').getAnimations({subtree:true}).map(a => a.finished)));
+const rail = await page.locator('#effortRail').boundingBox();
+const moveRail = (type, fraction) => cdp.send('Input.dispatchTouchEvent', {
+  type, touchPoints: type === 'touchEnd' ? [] : [{ x: rail.x + 22 + fraction * (rail.width - 44), y: rail.y + rail.height / 2 }]
+});
+for (const toMax of [true, false]) {
+  await moveRail('touchStart', toMax ? 0 : 1);
+  for (let step = 1; step <= 12; step++) {
+    await moveRail('touchMove', toMax ? step / 12 : 1 - step / 12);
+    if (step === 6) {
+      await page.waitForFunction(() => Math.abs(Number(document.getElementById('effortRail').style.getPropertyValue('--drag')) - .5) < .03);
+    }
+  }
+  await moveRail('touchEnd');
+  assert.equal(await page.locator('#effortRail.dragging').count(), 0);
+  await page.waitForFunction(max => document.querySelector('#effortSlider').value === (max ? '3' : '0'), toMax);
+  await page.evaluate(() => Promise.all(document.querySelector('#thinkBox').getAnimations({subtree:true}).map(a => a.finished)));
+  assert.equal(await page.locator('#effortMaxHint').isVisible(), toMax);
+  assert.ok(await page.locator('#thinkBox').evaluate(box => box.scrollWidth <= box.clientWidth));
+}
+await page.tap('#modelBtn');
+await page.tap('#modelBack');
+await page.tap('#effortBtn');
+await page.locator('#thinkBox').waitFor({state:'hidden'});
 const tap = async (x, y) => { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await page.waitForTimeout(30); await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); };
 const center = async sel => { const b = await page.locator(sel).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
 await page.evaluate(() => {
@@ -72,7 +103,7 @@ await tap(empty.x, empty.y); await page.waitForTimeout(100); await tap(empty.x, 
 assert.deepEqual(await page.evaluate(() => window.__ts.splice(0)), [false, true]);
 
 // 3. fast double tap on buttons / switches / inputs: nothing is swallowed
-for (const sel of ['#newBtn', '#sendBtn', '#imgBtn', '#webSwitch', '#input']) {
+for (const sel of ['#newBtn', '#sendBtn', '#imgBtn', '#webBox', '#input']) {
   await page.evaluate(() => { window.__ts.length = 0; window.__clicks = {}; });
   const p = await center(sel);
   await tap(p.x, p.y); await page.waitForTimeout(90); await tap(p.x, p.y); await page.waitForTimeout(150);

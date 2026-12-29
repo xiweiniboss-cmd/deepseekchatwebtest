@@ -143,38 +143,6 @@ html.cl-on-cola header .h1sub {
   text-shadow: 0 0 10px rgba(53, 224, 208, 0.35);
 }
 
-html.cl-on-cola #modelSel {
-  flex: none;
-  margin: 0 !important;
-  width: auto !important;
-  height: 34px !important;
-  padding: 0 28px 0 12px !important;
-  border: 1px solid var(--cl-px-line) !important;
-  border-radius: 11px !important;
-  corner-shape: round;
-  background-color: #181b35e8 !important;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='7'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%2335e0d0' stroke-width='1.4' fill='none'/%3E%3C/svg%3E") !important;
-  background-repeat: no-repeat !important;
-  background-position: right 10px center !important;
-  color: #d9fdf7 !important;
-  font-family: var(--cl-font) !important;
-  font-size: 12.5px !important;
-  box-shadow: none !important;
-  cursor: pointer;
-  -webkit-appearance: none;
-  appearance: none;
-}
-html.cl-on-cola #modelSel option {
-  background: #12142a;
-  color: #ece7f7;
-}
-@media (max-width: 440px) {
-  html.cl-on-cola #modelSel {
-    padding: 0 16px 0 6px !important;
-    background-position: right 4px center !important;
-  }
-}
-
 html.cl-on-cola header .hact {
   grid-column: 2;
   display: flex;
@@ -299,232 +267,316 @@ html.cl-on-cola #tokRateBar.approx {
   html.cl-on-cola header { padding-inline: 8px !important; }
 }
 
-/* ---------- 气泡 ---------- */
-html.cl-on-cola .msg.user {
-  background: linear-gradient(130deg, #463875, #393462) !important;
-  color: #ece7f7 !important;
-  border: 1px solid #ac93ff60 !important;
-  border-radius: 17px 17px 5px 17px !important;
-  corner-shape: round;
-  box-shadow:
-    0 0 0 1px rgba(6, 7, 15, 0.6),
-    0 0 18px rgba(126, 14, 228, 0.18) !important;
+/* 对话区保留壁纸，长正文使用系统字体。 */
+#chat {
+  gap:18px;padding-block:22px 16px;scrollbar-width:thin;
+  scrollbar-color:#abbbe640 transparent;overscroll-behavior-y:contain
 }
-html.cl-on-cola .msg.ai {
-  background: #11152de0 !important;
-  border: 1px solid #9492df44 !important;
-  border-radius: 17px 17px 17px 5px !important;
-  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.28);
-  color: #ece7f7;
+.msg {
+  color:var(--dialog-ink);font:16px/1.75 var(--dialog-font);letter-spacing:.005em;
+  text-align:left;white-space:normal;word-break:normal;overflow-wrap:anywhere
 }
-html.cl-on-cola .msg.ai pre {
-  border: 0 !important;
-  border-radius: 2px !important;
-  background:
-    repeating-linear-gradient(180deg, rgba(255, 255, 255, 0.02) 0 1px, transparent 1px 4px),
-    #07081a !important;
-  color: #d9fdf7 !important;
-  box-shadow: inset 3px 0 0 #7e0ee4 !important;
-  font-family: var(--cl-font-mono) !important;
+.msg.user {
+  max-width:min(84%,570px);padding:11px 17px 9px;border-radius:21px 21px 7px 21px;
+  background:linear-gradient(135deg,#364875f7,#353564f7);border:1px solid #c4d8ff38;
+  box-shadow:inset 0 1px #ffffff0a,0 4px 16px #03091924
 }
-html.cl-on-cola .msg.ai code {
-  font-family: var(--cl-font-mono) !important;
-  color: #d9fdf7;
+.msg.ai {
+  padding:16px 21px 10px;border-radius:22px;
+  background:linear-gradient(145deg,#151d34eb,#10142aed 70%);
+  border:1px solid #cbdaff1f;box-shadow:inset 0 1px #effaff08,0 4px 20px #03091918
 }
-html.cl-on-cola .code-file {
-  border: 1px solid var(--cl-px-line) !important;
-  border-radius: 7px !important;
-  corner-shape: bevel;
-  background: rgba(10, 12, 30, 0.92) !important;
-  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.35);
+.msg .mtime {
+  display:flex;flex-wrap:wrap;align-items:center;gap:10px;
+  font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums;color:var(--dialog-soft)
 }
-html.cl-on-cola .code-file-badge {
-  border-radius: 5px !important;
-  corner-shape: bevel;
-  background: rgba(53, 224, 208, 0.12) !important;
-  border: 1px solid rgba(53, 224, 208, 0.45) !important;
-  color: var(--cl-cyan) !important;
-  font-family: var(--cl-font-mono) !important;
+.msg.user .mtime {justify-content:flex-end;margin-top:3px;color:#cad4eb;font-size:11px}
+.msg.ai .mtime {margin-bottom:11px}
+.msg.ai .mtime strong {
+  display:inline-flex;align-items:center;gap:7px;margin-right:auto;
+  color:#e9f1ff;font-weight:650;font-size:14px;letter-spacing:-.015em
 }
-html.cl-on-cola .code-file-name {
-  font-family: var(--cl-font);
-  color: #f6f0ff;
+.msg svg {
+  display:block;flex:none;width:18px;height:18px;fill:none;stroke:currentColor;
+  stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8
 }
-html.cl-on-cola .code-file-meta {
-  color: #9e91ba;
+.msg .mtime svg {width:21px;height:21px;color:#8cc7ff;stroke-width:2.1}
+.msg .mspeed {color:#95decf}
+.msg-body {overflow-wrap:anywhere}
+.msg-body img {display:inline-block;max-height:45vh;object-fit:contain}
+.msg-body pre {max-width:100%;padding:12px;overflow:auto;border-radius:13px;background:#0b1021}
+.msg-body code {font: .88em/1.6 ui-monospace,SFMono-Regular,Consolas,monospace}
+.msg-body code:not(pre > code) {padding:2px 5px;border-radius:6px;background:#7187c72b;color:#c4e0ff}
+.msg-body strong {font-weight:650;color:#fff}
+.msg-body .answer-title {display:inline-block;font-size:1.1em;line-height:1.55;padding-bottom:5px}
+.msg.cursor .msg-body::after {
+  content:"";display:inline-block;vertical-align:middle;margin:-2px 0 0 5px;
+  height:8px;width:8px;border-radius:50%;background:#91ccff
 }
-html.cl-on-cola .cf-btn {
-  border: 1px solid var(--cl-px-line) !important;
-  border-radius: 5px !important;
-  corner-shape: bevel;
-  background: rgba(22, 24, 52, 0.85) !important;
-  color: #d5c6f2 !important;
-  font-family: var(--cl-font) !important;
+.msg-actions,.retry-actions {display:flex;align-items:center;flex-wrap:wrap;gap:3px}
+.msg-actions {margin:14px -6px 0;padding-top:6px;border-top:1px solid var(--dialog-rule)}
+.msg button,.act-btn {font-family:inherit;cursor:pointer}
+.msg button[hidden],#recoverDraft[hidden] {display:none}
+.act-btn,.musage,.think-toggle {
+  display:inline-flex;justify-content:center;align-items:center;gap:6px;
+  min-height:36px;border-radius:11px;border:0;background:transparent;
+  color:#bdc9e0;padding:5px 9px;font-size:13px;line-height:1.5
 }
-html.cl-on-cola .cf-btn.cf-run {
-  border: 1px solid rgba(53, 224, 208, 0.65) !important;
-  background: rgba(53, 224, 208, 0.14) !important;
-  color: var(--cl-cyan) !important;
+.msg-actions .act-btn {width:36px;padding:0}
+.msg-actions .act-btn.copied {color:#83edca;background:#56edbe17}
+.musage {
+  margin-left:auto;min-width:0;padding:0 6px;max-width:100%;
+  color:var(--dialog-soft);font-size:12px;letter-spacing:0;font-variant-numeric:tabular-nums
 }
-html.cl-on-cola .cf-btn.cf-dl {
-  border: 1px solid rgba(53, 224, 208, 0.55) !important;
-  background: linear-gradient(180deg, #3b2f7a, #241c52) !important;
-  color: #d9fdf7 !important;
-  box-shadow: 0 0 10px rgba(126, 14, 228, 0.25);
+.musage svg,.think-toggle svg {width:15px;height:15px}
+.musage[aria-expanded=true] svg,.think-toggle[aria-expanded=true] svg {transform:rotate(180deg)}
+.usage-detail {
+  display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 18px;
+  padding:10px 14px;margin:5px 0;background:#a8c1ff0d;
+  border-radius:13px;color:#c6d1e6;font-size:13px;line-height:1.55;font-variant-numeric:tabular-nums
 }
-html.cl-on-cola .code-file-preview {
-  border-top: 1px solid rgba(126, 14, 228, 0.35) !important;
-  background: #07081a !important;
+.usage-detail[hidden] {display:none}
+.usage-detail dd {text-align:right;margin:0;color:#ecf2ff}
+body:has(.usage-detail:not([hidden]),#thinkBox.open) #dsh-closure-pet-bubble {visibility:hidden !important}
+.msg .web-note {
+  display:inline-flex;align-items:center;gap:6px;font-size:13px;
+  color:#9bcfff;vertical-align:top;margin:0 10px 9px 0
 }
-html.cl-on-cola .code-file-pbar {
-  background: rgba(22, 24, 52, 0.85) !important;
-  border-bottom: 1px solid rgba(126, 14, 228, 0.3) !important;
-  color: #a99cc0 !important;
+.msg .web-note svg {width:16px;height:16px}
+.msg .think {margin:0 0 10px;line-height:1.6}
+.think-head {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.think-toggle,.think-skip {padding:5px 10px;background:#83a9ff16;color:#c3d9ff}
+.think-count {font-size:12px;font-variant-numeric:tabular-nums;color:#b7c1d8}
+.think-toggle::before {
+  content:"";width:7px;height:7px;background:#90c4ff;border-radius:50%;margin:0 2px;
+  box-shadow:0 0 0 3px #8fbfff16
 }
-html.cl-on-cola .code-file-pbar button {
-  border: 1px solid var(--cl-px-line) !important;
-  border-radius: 4px !important;
-  background: rgba(16, 18, 40, 0.9) !important;
-  color: #d5c6f2 !important;
-  font-family: var(--cl-font) !important;
+.think.done .think-toggle::before {display:none}
+.think-body {
+  margin:9px 0 12px 4px;padding:1px 10px 1px 14px;border-left:2px solid #abc5ff50;
+  color:#c3cde4;font-size:14px;line-height:1.75
 }
-html.cl-on-cola .code-file-body {
-  border-top: 1px solid rgba(126, 14, 228, 0.35) !important;
+.retry-note {
+  margin:10px 0 6px;border-radius:15px;border:1px solid #ffad8347;padding:11px 14px;
+  background:#db743211;color:#ffd5b5;font:14px/1.6 var(--dialog-font)
 }
-html.cl-on-cola .code-file-body pre {
-  border-radius: 0 !important;
-  box-shadow: none !important;
+.retry-note > span {display:flex;align-items:flex-start;gap:7px}
+.retry-note svg {margin-top:2px}
+.retry-actions {margin-top:9px;gap:6px}
+.retry-note button {color:#ffe0c9;background:#ffca9621}
+.retry-note button svg {width:15px;height:15px;margin-top:0}
+#chat .err {max-width:100%;font:14px/1.6 var(--dialog-font);color:#ffbfcb;background:#321d33f7;border-radius:15px}
+
+/* 文件在消息内展开，代码与预览保持独立滚动。 */
+.code-file {border:1px solid #c8daff2b;background:#0a10219e;border-radius:16px}
+.code-file-badge {
+  border:1px solid #8dbffb33;background:#639aff20;color:#aad7ff;
+  border-radius:11px;font:600 12px/1.3 ui-monospace,monospace;display:grid;place-content:center
 }
-html.cl-on-cola .msg .think {
-  border-left: 2px solid var(--cl-cyan);
-  color: #8fe9f0;
+.code-file-name {font-size:14px;color:#eff5ff;line-height:1.55}
+.code-file-meta,.code-file-pbar {color:var(--dialog-soft);font-size:12px;line-height:1.5}
+.cf-btn,.code-file-pbar button {
+  border-radius:10px;padding:0 10px;height:33px;color:#dfeaff;
+  border:1px solid transparent;background:#a8c6ff12;font-size:13px
 }
-html.cl-on-cola .msg .think .think-head {
-  color: var(--cl-cyan) !important;
+.cf-btn.cf-run,.cf-btn.cf-dl {background:#8abfff21;border-color:#9bc7ff21;color:#b6dfff;font-weight:500}
+.code-file-pbar {flex-wrap:wrap}
+.code-file-body pre {border-radius:0;overscroll-behavior:contain}
+.code-file-body code {font-size:13px;color:#d9e6f7}
+@media (max-width:650px),(pointer:coarse) {
+  .msg-actions .act-btn,.think-toggle,.musage,.think-skip {min-height:40px}
+  .msg-actions .act-btn {width:40px}
+  .cf-btn,.code-file-pbar button {height:38px}
 }
-html.cl-on-cola .msg .mtime {
-  color: #8a7ea3;
-  opacity: 0.9;
+@media (max-width:650px) {
+  #chat {padding:15px 10px 10px;gap:14px}
+  .msg.ai {padding:14px 16px 6px;border-radius:20px}
+  .msg.user {padding:10px 15px 8px;font-size:15.5px}
+  .msg-actions {margin-top:12px;padding-top:4px}
+  .code-file-head {gap:9px;padding:10px}
+  .code-file-info {min-width:0}
+  .code-file-btns {width:100%;gap:4px}
+  .cf-btn {flex:1;padding:0 6px}
 }
-html.cl-on-cola .musage {
-  border-color: var(--cl-px-line);
-  border-radius: 6px;
-  corner-shape: bevel;
+@media (max-width:370px) {
+  .msg.ai {padding-inline:13px}
+  .msg-actions {gap:0}
+  .musage {font-size:11.5px;padding-inline:3px}
+  .cf-btn {font-size:12px;padding:0 3px}
 }
-html.cl-on-cola .msg .mspeed {
-  color: var(--cl-cyan);
-  font-family: var(--cl-font-mono) !important;
-  opacity: 0.95;
+@media (hover:hover) {
+  .msg :is(.act-btn,.think-toggle,.musage,.cf-btn,.code-file-pbar button):enabled:hover {
+    color:#fff;background:#aacfff20
+  }
+}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  .musage svg,.think-toggle svg {transition:transform 230ms var(--chat-control)}
+  .msg-actions .copied svg {animation:chat-tap 295ms var(--chat-pop)}
+  .arriving button.musage {animation:usage-arrival 2.4s ease-out}
+  @keyframes usage-arrival {0%,45% {color:#b6f5e6;background-color:#73e5c713}}
+  .msg.cursor .msg-body::after,.think:not(.done) .think-toggle::before {animation:reply-pulse 1050ms ease-in-out infinite}
+  .code-file.open .code-file-body,.code-file.preview-open .code-file-preview {animation:chat-rise 185ms var(--chat-out)}
+  @keyframes reply-pulse {50%{opacity:.45;scale:.78}}
+}
+@media (prefers-reduced-transparency:reduce) {
+  .msg.ai {background:#141a30}
+  .msg.user {background:#34416c}
+}
+@media (forced-colors:active) {
+  .msg,.code-file,.think-toggle {border:1px solid CanvasText}
+  .msg.cursor .msg-body::after,.think-toggle::before {background:Highlight}
+  .msg-actions .copied {outline:1px solid Highlight}
 }
 
-/* ---------- 输入区 ---------- */
-html.cl-on-cola #inputBar {
-  background: transparent !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  border-top: 0 !important;
+/* 输入区：文本、附件与工具共用一个轮廓。 */
+:root {
+  --dialog-font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
+  --dialog-ink:#f3f5ff;
+  --dialog-soft:#b2bdd6;
+  --dialog-rule:#ccdaff26
 }
-html.cl-on-cola #inputWrap {
-  position: relative;
-  align-items: flex-end;
-  border: 1px solid #afa2f263;
-  border-radius: 21px;
+#inputBar {
+  position:relative;z-index:61;flex:none;
+  padding:6px 14px calc(14px + env(safe-area-inset-bottom));
+  color:var(--dialog-ink);font:14px/1.45 var(--dialog-font)
+}
+#inputWrap {
+  --control:38px;
+  position:relative;isolation:isolate;display:flex;flex-direction:column;align-items:stretch;
+  gap:5px;max-width:732px;margin:auto;padding:10px;border-radius:26px;
+  border:1px solid #dce7ff42;border-top-color:#dce7ff55;
   background:
-    linear-gradient(145deg, #252843f5, #12162cf7);
-  box-shadow:
-    0 8px 26px #0506186b,
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  padding: 7px;
-  gap: 6px;
+    radial-gradient(70% 130% at 0 0,#689cda20,transparent 84%),
+    linear-gradient(155deg,#202842f7,#181c33fa 65%,#1a203afb);
+  box-shadow:inset 0 1px #f5f9ff12,0 10px 36px #0206195e,0 0 0 1px #0a0c191f
 }
-html.cl-on-cola #inputWrap::before,
-html.cl-on-cola #inputWrap::after {
-  content: none;
-  display: none;
+#inputWrap:focus-within {
+  border-color:#a4caff91;box-shadow:inset 0 1px #f5f9ff19,0 10px 36px #02061959,0 0 0 3px #8ebdff0c
 }
-html.cl-on-cola #inputWrap:focus-within {
-  border-color: #83c8eeaa;
-  box-shadow: 0 0 0 3px #69ccff10,0 8px 28px #02041880,inset 0 1px #ffffff12;
+#inputWrap.is-dropping::before {
+  content:"松开添加图片 · 1 张，10 MB 以内";position:absolute;inset:0;z-index:60;display:grid;place-items:center;
+  border-radius:inherit;border:2px dashed #8ae2ff;color:#d2f7ff;background:#172e47f7;pointer-events:none
 }
-html.cl-on-cola #input {
-  background: transparent !important;
-  border: 0 !important;
-  border-radius: 0 !important;
-  color: #ece7f7 !important;
-  caret-color: #23b3a6;
-  font-family: var(--cl-font) !important;
-  min-height: 44px !important;
-  padding: 11px 8px !important;
-  line-height: 1.4;
+#input {
+  display:block;width:100%;min-height:42px;max-height:120px;resize:none;overflow-y:auto;scrollbar-width:thin;
+  margin:0;padding:7px 10px 9px;outline:none;border:0;background:none;box-shadow:none;
+  color:var(--dialog-ink);caret-color:#98d4ff;font:16px/1.55 var(--dialog-font)
 }
-html.cl-on-cola #imgBtn,
-html.cl-on-cola #sendBtn {
-  flex: 0 0 44px !important;
-  width: 44px;
-  height: 44px !important;
-  margin: 0;
-  border-radius: 14px !important;
-  corner-shape: round;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  line-height: 0;
+#input::placeholder {color:#adb7ce;opacity:1}
+#inputWrap button {font-family:inherit;cursor:pointer;-webkit-user-select:none;user-select:none}
+#inputWrap button:focus-visible {outline:2px solid #9cd8ff;outline-offset:1px}
+#inputWrap svg {display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#toolRow {display:flex;align-items:center;gap:4px;margin:0;white-space:nowrap}
+#toolRow > button,#siteLoadToggle,#effortBtn {
+  display:inline-flex;flex:none;align-items:center;justify-content:center;gap:6px;
+  height:var(--control);min-width:var(--control);padding:0 10px;
+  border:1px solid transparent;border-radius:999px;background:none;color:#c6d0e5;
+  font-size:13px;font-weight:500;line-height:1;white-space:nowrap
 }
-html.cl-on-cola #imgBtn {
-  border: 1px solid var(--cl-px-line) !important;
-  background: rgba(22, 24, 52, 0.9) !important;
-  color: #cbbbe8 !important;
-  box-shadow: 2px 2px 0 var(--cl-px-shadow) !important;
+#toolRow > button > svg,#siteLoadToggle svg,#webSwitch svg {width:19px;height:19px}
+#toolRow #imgBtn,#toolRow #sendBtn {padding:0;width:var(--control);border-radius:50%}
+#toolRow #imgBtn {background-color:#cad9ff10;color:#e2eaff;border-color:#d3e2ff18}
+#toolRow #imgBtn svg {width:22px;height:22px}
+#toolRow #imgBtn.off {opacity:.5}
+#toolRow #imgBtn.has {background-color:#6cc9ff26;color:#acebff}
+#webSwitch {display:grid;place-items:center;position:relative}
+#webSwitch::after {
+  content:"";position:absolute;bottom:-1px;right:-2px;width:6px;height:6px;
+  border-radius:50%;border:2px solid #1e314d;background:#80d8ff;scale:0
 }
-html.cl-on-cola #imgBtn:not(.off):hover {
-  color: #ece7f7 !important;
-  border-color: rgba(190, 160, 255, 0.7) !important;
+#toolRow #webBox[aria-checked=true] {color:#9cdcff;border-color:#88c3ff45;background-color:#5caeff21}
+#webBox[aria-checked=true] #webSwitch::after {scale:1}
+#webCostHint {
+  position:absolute;left:0;bottom:calc(100% + 10px);z-index:56;
+  max-width:100%;padding:11px 14px;border-radius:16px;
+  border:1px solid #f3c48e48;background:#212335;color:#ffe0a7;font-size:13px;text-wrap:balance;
+  box-shadow:0 6px 28px #0005;pointer-events:none
 }
-html.cl-on-cola #imgBtn:not(.off):active,
-html.cl-on-cola #imgBtn.has {
-  background: rgba(53, 224, 208, 0.14) !important;
-  border-color: var(--cl-cyan) !important;
-  color: var(--cl-cyan) !important;
-  box-shadow: 1px 1px 0 var(--cl-px-shadow) !important;
+#webCostHint:not([hidden]) {animation:web-hint 3s ease-in-out}
+@keyframes web-hint {0%,100%{opacity:0} 10%,86%{opacity:1}}
+#siteLoad:not([hidden]) {display:flex;--pressure-color:var(--dialog-soft)}
+#siteLoad[data-level=low] {--pressure-color:#76e5c5}
+#siteLoad[data-level=medium] {--pressure-color:#ffd080}
+#siteLoad[data-level=high] {--pressure-color:#ff91a6}
+#siteLoadToggle[aria-expanded=true] {background-color:#a6c7ff19}
+#siteLoadToggle svg,#siteLoadToggleLevel {color:var(--pressure-color)}
+#siteLoadToggle svg {width:21px;height:21px}
+#siteLoadToggleLevel {font-weight:600}
+#effortWrap {display:flex;margin-left:auto}
+#toolRow #effortBtn {
+  gap:7px;padding-inline:13px 10px;color:#f0f4ff;letter-spacing:0;
+  background-color:#c1cefd10;border-color:#e0eaff14
 }
-html.cl-on-cola #imgBtn.off {
-  opacity: 0.35 !important;
+#toolRow #effortBtn[aria-expanded=true] {
+  border-color:#97c5ff52;background-color:#91bdff1f;box-shadow:inset 0 1px #e7f3ff0f
 }
-html.cl-on-cola #sendBtn {
-  border: 1px solid rgba(255, 190, 230, 0.45) !important;
-  background: linear-gradient(155deg, #f858ab, #a92779) !important;
-  color: #fff !important;
-  box-shadow:
-    2px 2px 0 rgba(0, 0, 0, 0.45),
-    0 0 10px rgba(255, 62, 165, 0.22) !important;
+#modelName {font-weight:600;letter-spacing:-.018em}
+#effortBtnName {color:var(--picker-ink);font-size:12px;min-width:2em;text-align:center}
+#effortBtn .ds-chev {color:#b3bfd9}
+#effortBtn[aria-expanded=true] .ds-chev {transform:rotate(180deg)}
+#toolRow #sendBtn {
+  margin-left:4px;background:#c2cadd;color:#141a32;box-shadow:inset 0 1px #ffffff66,0 2px 7px #060a1a22
 }
-html.cl-on-cola #sendBtn.stop {
-  background: linear-gradient(180deg, #e85a68, #a32b36) !important;
-  border-color: rgba(255, 200, 200, 0.4) !important;
-  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.45) !important;
+#toolRow #sendBtn svg {width:21px;height:21px;stroke-width:2.25}
+#inputWrap:has(#input:not(:placeholder-shown)) #sendBtn:not(.stop):enabled {
+  background-color:#eaf5ff;box-shadow:inset 0 1px #fff,0 2px 14px #7caeff35
+}
+#toolRow #sendBtn.stop {background:#f3f6ff;color:#121b33}
+#sendBtn .ico-stop,#sendBtn.stop .ico-send {display:none}
+#inputWrap #sendBtn.stop .ico-stop {display:block;fill:currentColor;stroke:none}
+#imgPreview {position:relative;width:max-content;margin:3px 0 0 8px}
+#imgPrevImg {display:block;width:82px;height:66px;object-fit:contain;border-radius:14px;background:#0a1022;border:1px solid var(--dialog-rule)}
+#imgRemove {
+  position:absolute;top:-12px;right:-14px;display:grid;place-items:center;
+  width:44px;height:44px;padding:0;background:none;color:var(--dialog-ink);border:0;border-radius:50%
+}
+#imgRemove svg {width:25px;height:25px;padding:4px;background:#252c44;border:1px solid #e1f0ff47;border-radius:50%;box-shadow:0 2px 6px #01010f66}
+#recoverDraft:not([hidden]) {display:block;max-width:100%;margin:0 auto 6px;background:#1c2744;color:#bdd8ff}
+#balanceNotice:not(:empty) {max-width:732px;font:13px/1.5 var(--dialog-font)}
+@media (hover:hover) {
+  #toolRow :is(#imgBtn,#webBox,#siteLoadToggle,#effortBtn):hover {background-color:#c7dfff18;color:#fff}
+  #toolRow #sendBtn:enabled:hover {background-color:#f6faff}
+}
+@media (max-width:650px),(pointer:coarse) {
+  #inputWrap {--control:44px;gap:2px;padding:7px;border-radius:26px}
+  #inputBar {padding:5px 10px calc(9px + env(safe-area-inset-bottom))}
+  #input {padding:8px 11px;min-height:43px}
+  #toolRow {gap:2px}
+  #toolRow > button,#siteLoadToggle {padding-inline:7px;gap:5px}
+}
+@media (max-width:510px) {
+  #toolRow .pressure-label,#webBox .webLabel span {display:none}
+  #toolRow #effortBtn {gap:5px;padding-inline:9px 8px}
+  #toolRow #sendBtn {margin-left:2px}
+}
+@media (max-width:402px) {
+  #toolRow > button,#siteLoadToggle {padding-inline:4px;gap:4px}
+}
+@media (max-width:374px) {
+  #inputBar {padding-inline:7px}
+  #inputWrap {padding:6px}
+  #toolRow {gap:1px}
+  #toolRow #webBox {padding:0}
+  #webBox .webLabel {display:none}
+  #toolRow #effortBtn {padding-inline:7px;gap:4px}
+}
+@media (max-width:342px) {
+  #toolRow {gap:0}
+  #siteLoadToggle {padding:0;gap:1px}
+  #toolRow #effortBtn {padding-inline:5px;font-size:12px;gap:3px}
+  #effortBtn .ds-chev {width:10px}
+}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  #webSwitch::after {transition:scale 280ms var(--chat-pop)}
+  #webBox[aria-checked=true] svg {animation:globe-in 315ms var(--chat-control)}
+  @keyframes globe-in {from {transform:rotate(-22deg) scale(.83)}}
+}
+@media (forced-colors:active) {
+  #webBox[aria-checked=true] {outline:2px solid Highlight;outline-offset:-2px}
+  #inputWrap:focus-within {outline:1px solid Highlight}
+  #input:focus-visible {outline:1px dashed Highlight}
 }
 
-html.cl-on-cola .ds-chip,
-html.cl-on-cola #webBox {
-  border: 1px solid var(--cl-px-line) !important;
-  border-radius: 11px !important;
-  corner-shape: round;
-  background: #181b35e8 !important;
-  color: #d0cbe5 !important;
-  box-shadow: none !important;
-}
-html.cl-on-cola #thinkBox,
-html.cl-on-cola #thinkBox.open {
-  border: 1px solid var(--cl-px-line) !important;
-  border-radius: 17px !important;
-  corner-shape: round;
-  background: #13162bf7 !important;
-  box-shadow: 0 0 0 1px var(--cl-px-outer), 3px 3px 0 var(--cl-px-shadow) !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
-html.cl-on-cola #effortName,
-html.cl-on-cola #effortTicks button.on,
 html.cl-on-cola .ds-welcome .ds-wl-logo,
 html.cl-on-cola .ds-welcome .ds-wl-caret {
   color: var(--cl-cyan) !important;
@@ -535,37 +587,6 @@ html.cl-on-cola .ds-welcome .ds-wl-line {
   color: #f6f0ff;
   text-shadow: 0 0 16px rgba(126, 14, 228, 0.35);
 }
-html.cl-on-cola #effortRail::after {
-  background: #7e0ee4 !important;
-}
-html.cl-on-cola #effortRail.max::after {
-  background-image:
-    linear-gradient(90deg, #7e0ee4 0%, #ff3ea5 25%, #7e0ee4 50%, #ff3ea5 75%, #7e0ee4 100%) !important;
-  box-shadow: 0 0 14px rgba(255, 62, 165, 0.4) !important;
-}
-html.cl-on-cola #effortSlider::-webkit-slider-thumb {
-  border-radius: 1px !important;
-  background: #e6dcff !important;
-  border: 1px solid #7e0ee4 !important;
-}
-html.cl-on-cola .switch,
-html.cl-on-cola #webBox .switch {
-  border-radius: 99px !important;
-  background: #403b5c !important;
-  border: 1px solid rgba(200, 120, 190, 0.35) !important;
-  box-shadow: none;
-}
-html.cl-on-cola .switch.on,
-html.cl-on-cola #webBox .switch.on {
-  background: #227d79 !important;
-  border-color: #56dec1 !important;
-}
-html.cl-on-cola .switch .knob,
-html.cl-on-cola #webBox .switch .knob {
-  border-radius: 50% !important;
-  background: #f4f1ff !important;
-}
-
 /* 历史面板在 dialog 顶层，桌宠与页面都不会挡住操作。 */
 #histWrap {
   overflow:hidden; font-family:var(--cl-font); background:#0c0e20e8;
@@ -673,12 +694,6 @@ html.cl-on-cola .btn-out {
     linear-gradient(180deg, #3b2f7a 0 25%, #2f2566 25% 50%, #241c52 50% 75%, #1a1440 75%) !important;
   color: #f6f0ff !important;
 }
-html.cl-on-cola .act-btn {
-  border: 1px solid var(--cl-px-line) !important;
-  border-radius: 4px !important;
-  color: #a99cc0 !important;
-  background: transparent !important;
-}
 html.cl-on-cola #noticeWrap .backdrop,
 html.cl-on-cola #userModal .backdrop {
   background: rgba(6, 7, 15, 0.72) !important;
@@ -764,32 +779,6 @@ html.cl-on-cola .ds-welcome:has(.starters) {
 }
 
 /* 输入栏、回复状态和快捷操作 */
-#input::placeholder {color:#b3afcd}
-#toolRow #webBox[aria-checked=true],#toolRow #effortBtn.lvl,#toolRow .ds-chip[aria-expanded=true] {
-  border-color:#44cebe7d !important;background:#17333fee !important;color:#a4f6e7 !important
-}
-#effortTicks {gap:6px;padding:0;margin-top:12px}
-#effortTicks button {
-  flex:1;padding:0;min-height:38px;border-radius:10px;font:14px var(--cl-font);
-  color:#c5bedc;cursor:pointer;border:1px solid #c8bdff21;background:#ffffff05
-}
-#effortTicks button.on {border-color:#85e6d36b;background:#35e0d01c}
-#effortBtn.lvl #effortBtnName {color:#98f3e2}
-#effortBtn.max #effortBtnName {background:none;color:#ffbbd7}
-#inputWrap.is-dropping::before {
-  content:"松开添加图片 · 1 张，10 MB 以内" !important;
-  position:absolute;inset:0;z-index:3;display:grid !important;place-items:center;
-  border-radius:inherit;border:2px dashed var(--cl-cyan);
-  color:#acfff3;background:#132a3b;font-size:14px;pointer-events:none
-}
-#inputWrap:has(#input:not(:placeholder-shown)) #sendBtn:not(.stop):enabled {
-  box-shadow:0 0 0 1px #ff85bd44,0 3px 15px #ea287c4a !important
-}
-#chat .msg.ai .think {border-left-color:#9983d6}
-#chat .msg.ai .think-head {color:#bdb1ff}
-#chat .msg .mtime {opacity:1;color:#bdb5d2}
-#chat .msg .act-btn {min-height:32px;border-radius:10px !important;color:#ded9f4 !important}
-#chat .musage {background:#13142eee;border-color:#b4a8ee38;border-radius:12px;color:#d2cce5}
 .latest-anchor {height:0;flex:none;position:relative}
 html.cl-on-cola body > .latest-anchor {z-index:2147482001}
 #jumpLatest {
@@ -807,7 +796,6 @@ body:is(.site-load-open,:has(#thinkBox.open),:has(#webCostHint:not([hidden]))) #
   content:"";width:5px;height:5px;border-radius:1px;background:var(--cl-cyan)
 }
 .reply-wait i::after {background:#ba9cff}
-.msg.ai.cursor:has(.reply-wait)::after {content:none}
 .pressure-digit {display:inline-block;vertical-align:bottom;overflow:hidden}
 .pressure-digit > span {position:relative;display:block}
 .pressure-digit [aria-hidden] {position:absolute;left:0}
@@ -834,15 +822,13 @@ body:has(#thinkBox.open) :is(#dsh-closure-pet,#dsh-closure-pet-sticker) {z-index
   }
   .starter:hover svg:last-child {color:var(--tile);translate:2px -2px}
   .starter-shuffle:hover,#histClose:hover,.hist-item:not(.active):hover {background-color:#a9a5ff14}
-  #effortTicks button:not(.on):hover {background-color:#c8bdff16}
 }
 @media(prefers-reduced-transparency:reduce),(forced-colors:active) {
   #histWrap {background:#0c0e20;-webkit-backdrop-filter:none;backdrop-filter:none}
   .starter {background:#15172e}
 }
 @media(forced-colors:active) {
-  .hist-item.active,#effortTicks button.on {outline:2px solid Highlight;outline-offset:-2px}
-  #effortBtn.max #effortBtnName {color:ButtonText}
+  .hist-item.active {outline:2px solid Highlight;outline-offset:-2px}
 }
 
 /* Motion spring 以 16 等分采样。弹性只用于短小控件，正文用无回弹的缓出。 */
@@ -873,19 +859,12 @@ body:has(#thinkBox.open) :is(#dsh-closure-pet,#dsh-closure-pet-sticker) {z-index
   #histWrap[open]::backdrop {animation:chat-dim 180ms ease-out}
   .hist-item {transition:background-color 130ms ease-out}
   #inputWrap {transition:border-color 160ms,box-shadow 210ms}
-  #toolRow #webBox .knob {transition:transform 265ms var(--chat-pop)}
-  #toolRow #webBox .switch {transition:background-color 140ms,border-color 140ms}
-  #effortBtn .ds-chev {transition:transform 260ms var(--chat-control)}
-  #effortTicks button.on {animation:chat-tap 260ms var(--chat-control)}
-  #effortWrap #thinkBox.open {
-    transition:opacity 150ms,transform 255ms var(--chat-control),visibility 0s
-  }
   #imgPreview,#jumpLatest:not([hidden]) {animation:chat-rise 210ms var(--chat-out)}
   #sendBtn.stop .ico-stop {animation:chat-tap 245ms var(--chat-pop)}
   #sendBtn:not(.stop) .ico-send {animation:send-in 260ms var(--chat-control)}
   #chat .msg.arriving {animation:chat-rise 210ms var(--chat-out)}
   #chat .msg.arriving.ai {animation-duration:250ms}
-  #chat .arriving .msg-actions,.arriving + .musage {animation:chat-rise 185ms var(--chat-out)}
+  #chat .arriving .msg-actions,#chat .usage-detail:not([hidden]) {animation:chat-rise 185ms var(--chat-out)}
   #chat .think.open .think-body {animation:chat-rise 165ms var(--chat-out)}
   .reply-wait i::before,.reply-wait i::after {animation:wait-dot 850ms ease-in-out infinite}
   .reply-wait i::after {animation-delay:155ms}
@@ -898,11 +877,11 @@ body:has(#thinkBox.open) :is(#dsh-closure-pet,#dsh-closure-pet-sticker) {z-index
 @keyframes chat-rise {from {transform:translateY(7px);opacity:.1}}
 @keyframes chat-dim {from {opacity:0}}
 @keyframes history-in {from {transform:translateX(-54px);opacity:.3}}
-@keyframes send-in {from {transform:translateX(-5px) scale(.7);opacity:.3}}
+@keyframes send-in {from {transform:translateY(5px) scale(.7);opacity:.3}}
 @keyframes wait-dot {0%,60%,100% {translate:0 0;opacity:.55} 30% {translate:0 -4px;opacity:1}}
 @media(prefers-reduced-motion:reduce),(forced-colors:active) {
   #inputBar :is(button,.switch,.knob,.ds-chev),#chat .act-btn {transition:none}
-  #chat .cursor::after,#chat .code-file.generating .code-file-badge {animation:none}
+  #chat .cursor .msg-body::after,#chat .code-file.generating .code-file-badge {animation:none}
 }
 
 /* 实时压力 · 独立玻璃面板。背景在原生弹窗的遮罩层里做一次模糊。 */
@@ -1079,4 +1058,159 @@ body:has(#thinkBox.open) :is(#dsh-closure-pet,#dsh-closure-pet-sticker) {z-index
 @media (prefers-reduced-transparency:reduce) {
   #siteLoadPanel {background:#141c32}
   #siteLoadPanel::backdrop {backdrop-filter:none;-webkit-backdrop-filter:none;background:#080b19ed}
+}
+
+/* 同一浮层内切换模型和推理档位，右侧与输入区工具对齐。 */
+#effortWrap {--picker-ink:#95ceff;--picker-blue:#278aff}
+#effortWrap[data-effort=high] {--picker-ink:#bdc5ff;--picker-blue:#767efe}
+#effortWrap[data-effort=max] {--picker-ink:#ffafe1;--picker-blue:#eb75c0}
+#thinkBox {
+  --gutter:22px;
+  position:absolute;z-index:55;right:clamp(0px, 100% - 282px, 54px);bottom:calc(100% + 9px);width:min(260px,100vw - 24px);
+  padding:7px 12px 8px;overflow:auto;overscroll-behavior:contain;scrollbar-width:none;
+  isolation:isolate;border:1px solid #d6e6ff47;border-radius:22px;
+  background:
+    radial-gradient(110% 115% at 0 0,#75bbff24,transparent 74%),
+    radial-gradient(100% 145% at 100% 0,#9284f321,transparent 76%),
+    linear-gradient(154deg,#1e2b42f7,#171c32fa 82%);
+  box-shadow:inset 0 1px #eeffff26,inset 0 -1px #abcfff0d,0 12px 40px #02051885,0 2px 6px #02041a44;
+  color:#f5f8ff;text-align:center;user-select:none;-webkit-user-select:none;
+  transform-origin:76% 100%;visibility:hidden;opacity:0;pointer-events:none
+}
+/* 只有打开的小浮层使用背景模糊。 */
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
+  #thinkBox.open {
+    -webkit-backdrop-filter:blur(22px) saturate(155%);backdrop-filter:blur(22px) saturate(155%);
+    background:linear-gradient(157deg,#5b79a83d,transparent 46%),
+      radial-gradient(100% 100% at 95% -15%,#bfa0ff24,transparent 90%),
+      linear-gradient(160deg,#212e43c7,#161c31d4);
+    border-color:#dfedff57 #d4ddff42 #b7ceff42;
+    box-shadow:inset 0 1px #eeffff26, inset 0 -1px #85baff0f,0 12px 40px #02051885,0 2px 6px #02041a44
+  }
+}
+@media (max-width:475px) {
+  body:has(#thinkBox.open) :is(#dsh-closure-pet,#dsh-closure-pet-sticker,#dsh-closure-pet-bubble) {opacity:0 !important;transition-duration:110ms !important}
+  body:has(#thinkBox.open) #dsh-closure-pet * {pointer-events:none !important}
+}
+@media (max-width:475px) and (prefers-reduced-motion:reduce) {
+  body:has(#thinkBox.open) :is(#dsh-closure-pet,#dsh-closure-pet-sticker,#dsh-closure-pet-bubble) {transition:none !important}
+}
+#thinkBox::-webkit-scrollbar {display:none}
+#thinkBox.open {visibility:visible;opacity:1;pointer-events:auto}
+#thinkBox [hidden] {display:none}
+#thinkBox button {
+  font:inherit;outline-offset:-2px;background:transparent;color:inherit;
+  border:0;border-radius:11px;padding:0;cursor:pointer
+}
+#thinkBox button:disabled {opacity:.42;cursor:default}
+#thinkBox button svg {display:block;width:19px;height:19px}
+#thinkHead,.model-head {
+  display:grid;grid-template-columns:42px 1fr 42px;align-items:center;margin-inline:-4px
+}
+#thinkHead > button,.model-head > button {
+  display:grid;place-content:center;color:#c1cbe0;min-height:40px
+}
+#thinkHead #effortFast[aria-pressed=true] {color:var(--picker-ink)}
+#effortFast[aria-pressed=true] svg {fill:currentColor}
+#thinkHead #modelBtn {gap:2px;min-height:50px}
+#effortName {font-size:16px;line-height:21px;letter-spacing:.02em;font-weight:650;color:var(--picker-ink)}
+#modelBtn > span {display:flex;align-items:center;justify-content:center;gap:2px;font-size:13px}
+#thinkBox #modelBtn svg {width:11px;height:11px;opacity:.8}
+#effortRail {--progress:var(--drag,var(--p));position:relative;height:44px;cursor:pointer;overflow:hidden}
+#effortRail > span {pointer-events:none;position:absolute}
+.effort-track {
+  inset:10px 0;overflow:hidden;border-radius:99px;background:#a8b6db30;
+  box-shadow:inset 0 1px 3px #02051240,inset 0 0 0 1px #d4e5ff10
+}
+.effort-track::before {
+  content:"";position:absolute;inset:0;
+  transform:translateX(calc((100% - 2 * var(--gutter)) * (var(--progress) - 1) - var(--gutter)));
+  background:var(--picker-blue);box-shadow:inset 0 1px #d8f0ff4d
+}
+[data-effort=high] .effort-track::before {background:linear-gradient(100deg,#1696ff 25%,#7877fd)}
+[data-effort=max] .effort-track::before {background:linear-gradient(105deg,#28b7ff,#8a73ff 54%,#f670ca)}
+.effort-dots,.effort-thumb {inset:0 var(--gutter);display:flex;align-items:center;justify-content:space-between}
+.effort-dots i {width:5px;height:5px;margin-inline:-2.5px;border-radius:50%;background:#f0f7ff85}
+.effort-thumb {transform:translateX(calc(var(--progress) * 100%))}
+.effort-thumb::after {
+  content:"";width:28px;height:28px;margin-left:-14px;border-radius:50%;
+  background:linear-gradient(155deg,#fff 36%,#edf3ff);box-shadow:0 0 0 2px var(--picker-blue),0 3px 8px #020e365c
+}
+#effortSlider {
+  -webkit-appearance:none;appearance:none;position:absolute;inset:0;display:block;
+  width:100%;height:100%;cursor:pointer;opacity:0;margin:0;touch-action:pan-y
+}
+#effortSlider::-webkit-slider-thumb {-webkit-appearance:none;appearance:none;width:44px;height:44px}
+#effortSlider::-moz-range-thumb {width:44px;height:44px;border:0}
+#effortRail:has(:focus-visible) {outline:2px solid var(--picker-ink);outline-offset:0;border-radius:99px}
+#effortTicks {display:flex;justify-content:space-between;margin-top:-4px}
+#effortTicks button {width:44px;min-height:30px;font-size:12px;color:#b8c2d8}
+#effortTicks button[aria-pressed=true] {color:var(--picker-ink);font-weight:600}
+#effortMaxHint {
+  padding:4px 0 9px;margin-bottom:5px;border-bottom:1px solid #d1deff24;
+  color:#ffda9d;font-size:12px;line-height:1.65;text-wrap:balance
+}
+#modelPane {margin-inline:-5px}
+.model-head {margin:0 0 2px}
+.model-head strong {font-weight:600;font-size:14px}
+.model-head > button {min-height:34px}
+#modelOptions {display:grid;gap:2px}
+#modelOptions button {
+  display:flex;align-items:center;text-align:left;justify-content:space-between;
+  min-height:46px;padding:5px 12px;line-height:1.35
+}
+#modelOptions b {font-weight:600;letter-spacing:-.015em}
+#modelOptions small {display:block;margin-top:1px;color:#c0cbe1;font-size:12px}
+#modelOptions button[aria-pressed=true] {background-color:#80b4ff22}
+#modelOptions button[aria-pressed=false] svg {visibility:hidden}
+#modelOptions button svg {color:#91ceff}
+/* 鼠标直接点滑轨，触屏保留可点的档位名称。 */
+@media (min-width:601px) and (pointer:fine) and (forced-colors:none) {
+  #effortTicks {display:none}
+  #thinkBox {width:246px;padding-bottom:6px}
+}
+@media (max-width:600px),(pointer:coarse) {
+  #thinkBox {width:min(282px,100vw - 24px);padding:9px 13px}
+  #thinkHead,.model-head {grid-template-columns:44px 1fr 44px}
+  #thinkHead > button,.model-head > button {min-height:44px}
+  #thinkHead #modelBtn {min-height:54px}
+  #effortTicks button {min-height:36px;font-size:13px}
+  #modelOptions button {min-height:50px}
+}
+@media (hover:hover) {
+  #thinkBox button:enabled:hover {background-color:#c6ddff14;color:white}
+  #modelOptions button[aria-pressed=true]:hover {background-color:#80b4ff36}
+}
+@media (prefers-reduced-transparency:reduce) {
+  #thinkBox.open {background:#19223b;backdrop-filter:none;-webkit-backdrop-filter:none}
+}
+@media (forced-colors:active) {
+  #thinkBox.open {background:Canvas;color:CanvasText;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
+  #thinkBox button[aria-pressed=true] {outline:2px solid Highlight;outline-offset:-2px}
+  #effortRail > span {display:none}
+  #effortSlider {appearance:auto;opacity:1;accent-color:Highlight}
+  #effortSlider::-webkit-slider-thumb {appearance:auto;width:auto;height:auto}
+  #effortSlider::-moz-range-thumb {width:revert;height:revert;border:revert}
+}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  #effortWrap {--snap:cubic-bezier(.18,.88,.27,1.06)}
+  @supports (transition-timing-function:linear(0,1)) {
+    /* Motion spring，stiffness 770、damping 36、mass .7，取 238ms 的 16 段。 */
+    #effortWrap {--snap:linear(0,.094,.289,.498,.679,.817,.911,.97,1.003,1.017,1.021,1.019,1.015,1.011,1.007,1.004,1)}
+  }
+  #effortBtn .ds-chev {transition:transform 230ms var(--chat-control)}
+  #thinkBox {
+    transform:translateY(5px) scale(.95);
+    transition:opacity 100ms,transform 120ms cubic-bezier(.3,0,.8,.39),visibility 0s 120ms
+  }
+  #thinkBox.open {transform:none;transition:opacity 125ms,transform 255ms var(--chat-control),visibility 0s}
+  #thinkBox.open #modelPane {animation:picker-in 180ms var(--chat-out)}
+  #thinkBox.open #effortPane {animation:picker-in 180ms var(--chat-out);--enter:-9px}
+  #thinkBox.open .effort-track::before,#thinkBox.open .effort-thumb {transition:transform 238ms var(--snap)}
+  #thinkBox #effortRail.dragging .effort-track::before,#thinkBox #effortRail.dragging .effort-thumb {transition:none}
+  #thinkBox.open .effort-thumb::after {transition:transform 245ms var(--chat-pop),box-shadow 150ms}
+  #effortRail:active .effort-thumb::after {transform:scale(1.16,1.025);transition-duration:90ms}
+  #effortBtnName,#effortName {transition:color 130ms}
+  #effortFast[aria-pressed=true] svg,#modelOptions button[aria-pressed=true] svg {animation:chat-tap 255ms var(--chat-pop)}
+  @keyframes picker-in {from {opacity:.3;transform:translateX(var(--enter,9px))}}
 }
