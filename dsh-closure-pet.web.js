@@ -3948,6 +3948,8 @@
       pet.cssH = cssH;
       host.style.width = cssW + "px";
       host.style.height = cssH + "px";
+      var chat = document.getElementById("chat");
+      if (chat && chat.style.setProperty) chat.style.setProperty("--pet-height", cssH + "px");
       applyPosition();
     }
     var layoutUi = createLayout({ host, canvas: stage, settings, pet });
@@ -4350,6 +4352,9 @@
           get segmentInfo() {
             return null;
           },
+          get bottomAnchored() {
+            return !!pet.anchor && pet.anchor.v === "bottom";
+          },
           get position() {
             return pet.pos && { x: pet.pos.x, y: pet.pos.y, flipped: pet.flipped };
           },
@@ -4612,7 +4617,9 @@
     var maxX = Math.max(0, b.vw - rw - 8);
     var maxY = Math.max(0, Math.min(b.vh, b.barTop) - rh - 4);
     var nx = Math.min(Math.max(0, curX), maxX);
-    var ny = Math.min(Math.max(0, curY), maxY);
+    // A bottom-docked pet follows the composer back down when a challenge or image closes.
+    var docked = api && api.bottomAnchored && !document.documentElement.classList.contains("dshcl-dragging");
+    var ny = docked ? maxY : Math.min(Math.max(0, curY), maxY);
     if (Math.abs(nx - curX) > 1 || Math.abs(ny - curY) > 1) {
       if (api && typeof api.syncPos === "function") {
         try {
