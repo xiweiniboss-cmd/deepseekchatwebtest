@@ -64,8 +64,11 @@ assert.equal(await page.evaluate(() => window.visualViewport.scale), 1);
 assert.deepEqual(await page.evaluate(() => ['gesturestart', 'gesturechange', 'gestureend'].map(n => { const e = new Event(n, { cancelable: true, bubbles: true }); document.body.dispatchEvent(e); return e.defaultPrevented; })), [true, true, true]);
 
 // 2. a fast second tap on empty (non-interactive) area is intercepted
-const chat = await center('#chat');
-await tap(chat.x, chat.y - 100); await page.waitForTimeout(100); await tap(chat.x, chat.y - 100);
+// Leave room for touch hit slop. The center of the chat now has starter buttons.
+const chat = await page.locator('#chat').boundingBox();
+const empty = { x:chat.x+chat.width/2, y:chat.y+32 };
+assert.equal(await page.evaluate(p=>document.elementFromPoint(p.x,p.y).id,empty),'chat');
+await tap(empty.x, empty.y); await page.waitForTimeout(100); await tap(empty.x, empty.y);
 assert.deepEqual(await page.evaluate(() => window.__ts.splice(0)), [false, true]);
 
 // 3. fast double tap on buttons / switches / inputs: nothing is swallowed
