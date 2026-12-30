@@ -39,7 +39,7 @@ test('标题使用服务端采样时间，按北京时间跨年；更新中和�
   const start = html.indexOf('var lastSiteLoadTime');
   const end = html.indexOf('function renderSiteLoad(', start);
   const context = vm.createContext({
-    closeUserModal(){}, syncSiteLoad(){}, refreshDialogRate(){}, showLogin(){},
+    closeUserModal(){}, syncSiteLoad(){}, refreshDialogRate(){}, syncAccountBadge(){}, showLogin(){},
     cancelConvNavigation(){}, makeConversation(){return {};}, activateConversation(){}, clearImage(){},
     activeConv:{}, sending:false, clearTimeout, convRecords: new Map(), $(){return {};},
     document: { getElementById: () => ({}) }, localStorage: { removeItem(){} },

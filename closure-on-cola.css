@@ -34,7 +34,6 @@ html.cl-on-cola {
   --cl-px-shadow: rgba(0, 0, 0, 0.4);
   --cl-font: 'CLSR Pixel', 'DengXian', '等线', 'Microsoft YaHei UI', ui-monospace, monospace;
   --cl-font-mono: 'CLSR Pixel Mono', Consolas, ui-monospace, monospace;
-  --cl-btn-h: 38px;
   background: #0a0b16;
 }
 
@@ -83,188 +82,139 @@ html.cl-on-cola body > * {
   z-index: 1;
 }
 
-/* ---------- 顶栏：一行。标题 | 公告 历史 新对话 账号 ---------- */
-html.cl-on-cola header {
-  display: grid !important;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px 12px;
-  padding: 10px 16px !important;
-  padding-top: calc(10px + env(safe-area-inset-top)) !important;
-  background: linear-gradient(180deg, rgba(16, 18, 40, 0.92), rgba(10, 11, 22, 0.78)) !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  border-bottom: 1px solid rgba(126, 14, 228, 0.38) !important;
-  box-shadow: 0 1px 0 rgba(6, 7, 15, 0.8);
-  flex-direction: unset !important;
+/* 顶栏和输入区共用系统字体。保留桌面标签，小屏只保留主操作文字。 */
+#siteHeader {
+  --header-pad:clamp(14px,2.35vw,36px);
+  position:relative;z-index:3;gap:12px;
+  padding:calc(10px + env(safe-area-inset-top)) max(var(--header-pad),env(safe-area-inset-right)) 10px max(var(--header-pad),env(safe-area-inset-left));
+  font:14px/1.4 var(--dialog-font);color:var(--dialog-ink);
+  background:linear-gradient(110deg,#12192bcc,#101326c9 65%,#171931c9);
+  border-bottom:1px solid #cadbff17
 }
-html.cl-on-cola header::after {
-  content: '';
-  position: absolute;
-  left: 0; right: 0; top: 0;
-  height: 2px;
-  background: linear-gradient(90deg, #7e0ee4, #35e0d0 42%, #ff3ea5 74%, #7e0ee4);
-  opacity: 0.75;
-  pointer-events: none;
+#siteHeader .htitle {gap:10px;min-width:0}
+.cola-mark {flex:none;display:block}
+.site-name {display:flex;align-items:center;gap:16px;min-width:0}
+#siteHeader h1 {font-size:19px;font-weight:680;letter-spacing:.055em;color:#f6f8ff}
+#tokRateBar {
+  padding-left:16px;border-left:1px solid #cddeff2e;
+  line-height:16px;letter-spacing:.01em;color:#afbece;
+  font-size:12.5px;font-variant-numeric:tabular-nums;
+  max-width:100%;overflow:hidden;text-overflow:ellipsis
 }
-html.cl-on-cola header .hrow {
-  display: contents;
-}
-html.cl-on-cola header .dot {
-  display: none;
-}
-html.cl-on-cola header .htitle,
-html.cl-on-cola header .hact {
-  grid-row: 1;
-}
-html.cl-on-cola header .htitle {
-  grid-column: 1;
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-}
-html.cl-on-cola header h1 {
-  font-family: var(--cl-font);
-  font-weight: 400;
-  font-size: 16px;
-  letter-spacing: 0.08em;
-  color: #f6f0ff;
-  text-shadow: 0 0 14px rgba(126, 14, 228, 0.4);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-html.cl-on-cola header .h1sub {
-  font-family: 'CLSR Display', var(--cl-font);
-  font-weight: 900;
-  letter-spacing: 0.04em;
-  color: var(--cl-cyan);
-  text-shadow: 0 0 10px rgba(53, 224, 208, 0.35);
-}
+#tokRateBar.approx {color:#8ce5d6}
 
-html.cl-on-cola header .hact {
-  grid-column: 2;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: 0;
-  flex: none;
+.hact {flex:none;gap:4px;--inset:3px}
+.hact button {
+  position:relative;height:44px;min-width:44px;gap:7px;
+  justify-content:center;align-items:center;display:inline-flex;
+  border:0;border-radius:24px;padding:0;isolation:isolate;
+  background:transparent;color:#c9d4ec;white-space:nowrap;
+  font:530 14px/1 var(--dialog-font);
+  -webkit-user-select:none;user-select:none
 }
+.hact button:focus-visible {outline:2px solid #99d6ff;outline-offset:1px}
+.hact svg {flex:none}
+.header-links {display:flex;position:relative;isolation:isolate;border-radius:24px}
+.header-links button {width:86px}
+.header-links::before {
+  content:"";position:absolute;inset:var(--inset) 0;z-index:-2;border-radius:inherit;
+  background:linear-gradient(#ebf2ff21,#ebf2ff21) center / 1px 14px no-repeat,
+    linear-gradient(161deg,#647fb12b,#8292cf10);
+  box-shadow:inset 0 1px 0 #fff1,inset 0 0 0 1px #cedcff1a
+}
+.header-links::after {
+  content:"";position:absolute;inset:calc(var(--inset) + 2px) 50% calc(var(--inset) + 2px) 0;
+  z-index:-1;margin-inline:3px;border-radius:inherit;pointer-events:none;
+  opacity:0;background:#d2e3ff1a
+}
+.header-links:has(:focus-visible)::after {opacity:1}
+.header-links:has(#noticeBtn:focus-visible)::after {transform:translateX(calc(100% + 6px))}
+#newBtn {margin-inline:8px 5px;color:#12203b;padding-inline:16px 18px;font-weight:640;gap:6px}
+#newBtn::before {
+  content:"";position:absolute;z-index:-1;inset:var(--inset) 0;border-radius:inherit;
+  background:linear-gradient(158deg,#fbfdff,#d1e2ff 78%,#c6cdff);
+  box-shadow:inset 0 1px 1px #fff,inset 0 -1px 1px #849bd333,0 3px 12px #050b2133
+}
+#siteHeader #newBtn svg {width:18px;height:18px;stroke-width:2.15}
+#userBadge {padding:0 6px;gap:9px;color:#e2e9fd}
+#userBadge::before {
+  content:attr(data-initial);display:grid;place-items:center;
+  width:34px;height:34px;border-radius:50%;color:#f7f8ff;
+  background:linear-gradient(155deg,#46698e,#333958 70%,#493678);
+  box-shadow:inset 0 0 0 1px #dcf0ff45,inset 0 2px 3px #fff2,0 2px 9px #01041940;
+  font-size:15px;font-weight:630
+}
+#accountName {max-width:8em;overflow:hidden;text-overflow:ellipsis;padding-right:5px;line-height:1.45}
 
-html.cl-on-cola .hbtn,
-html.cl-on-cola #noticeBtn,
-html.cl-on-cola #histBtn,
-html.cl-on-cola #userBadge {
-  width: auto !important;
-  height: var(--cl-btn-h) !important;
-  min-width: var(--cl-btn-h);
-  padding: 0 12px !important;
-  display: inline-flex !important;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border: 1px solid var(--cl-px-line) !important;
-  border-radius: 11px !important;
-  corner-shape: round;
-  background: rgba(22, 24, 52, 0.78) !important;
-  color: #cbbbe8 !important;
-  box-shadow: none !important;
-  font-family: var(--cl-font) !important;
-  font-size: 13px !important;
-  line-height: 1;
-  white-space: nowrap;
+@media (max-width:760px) {
+  #siteHeader {gap:8px}
+  #accountName {display:none}
+  #userBadge {padding:0}
+  #newBtn {margin-inline:6px 4px;padding-inline:13px 15px}
 }
-html.cl-on-cola #noticeBtn,
-html.cl-on-cola #histBtn,
-html.cl-on-cola #newBtn {
-  font-size: 0 !important;
+@media (max-width:640px) {
+  .header-links span {display:none}
+  .header-links button {width:44px}
 }
-html.cl-on-cola #noticeBtn::after,
-html.cl-on-cola #histBtn::after,
-html.cl-on-cola #newBtn::after {
-  font-size: 13px;
-  font-family: var(--cl-font);
-  letter-spacing: 0.06em;
-  line-height: 1;
+@media (max-width:560px) {
+  #siteHeader {padding-block:calc(7px + env(safe-area-inset-top)) 7px}
+  #siteHeader h1 {font-size:17px;line-height:22px}
+  #siteHeader .htitle {gap:7px}
+  .cola-mark {width:32px;height:32px}
+  .site-name {flex-direction:column;align-items:start;gap:1px}
+  #tokRateBar {font-size:11.5px;line-height:15px;border:0;padding:0;letter-spacing:0}
+  .hact {gap:2px;--inset:4px}
+  #siteHeader .header-links svg {width:21px;height:21px}
+  #newBtn {gap:4px;font-size:13.5px;margin-inline:4px;padding-inline:10px 13px}
 }
-html.cl-on-cola #noticeBtn::after { content: '公告'; }
-html.cl-on-cola #histBtn::after { content: '历史'; }
-html.cl-on-cola #newBtn::after { content: '+  新对话'; }
-
-html.cl-on-cola #newBtn {
-  width: auto !important;
-  height: var(--cl-btn-h) !important;
-  padding: 0 14px !important;
-  border: 1px solid #b8a0f680 !important;
-  border-radius: 11px !important;
-  corner-shape: round;
-  background:
-    repeating-linear-gradient(180deg, rgba(255, 255, 255, 0.045) 0 2px, transparent 2px 4px),
-    linear-gradient(180deg, #3b2f7a 0 25%, #2f2566 25% 50%, #241c52 50% 75%, #1a1440 75%) !important;
-  color: #f6f0ff !important;
-  box-shadow:
-    0 0 0 1px var(--cl-px-outer),
-    0 0 14px rgba(126, 14, 228, 0.28) !important;
+@media (max-width:395px) {
+  #siteHeader {--header-pad:10px;gap:5px}
+  #newBtn {padding-inline:9px 11px;margin-inline:5px 0}
 }
-
-html.cl-on-cola #userBadge {
-  max-width: 132px;
-  padding: 0 10px !important;
-  color: #cbbbe8 !important;
+@media (max-width:374px) {
+  #newBtn {padding:0;margin-inline:6px 2px}
+  #newBtn::before {inset:4px}
+  #newBtn span {display:none}
+  #siteHeader #newBtn svg {width:20px;height:20px}
 }
-
-html.cl-on-cola #tokRateBar {
-  flex: none;
-  color: var(--cl-cyan);
-  font-family: var(--cl-font-mono) !important;
-  font-size: 12px;
-  letter-spacing: 0.06em;
-  text-shadow: 0 0 8px rgba(53, 224, 208, 0.28);
-  line-height: 1.2;
-  white-space: nowrap;
+@media (max-width:339px) {
+  #siteHeader {--header-pad:8px;gap:4px}
+  #siteHeader .htitle {gap:4px}
+  #newBtn {margin:0}
+  .hact {gap:0}
 }
-html.cl-on-cola #tokRateBar.approx {
-  opacity: 0.82;
+@media (max-width:319px) {
+  .cola-mark {display:none}
+  #siteHeader {--header-pad:6px}
 }
-
-@media (max-width: 720px) {
-  html.cl-on-cola header {
-    display: flex !important;
-    flex-direction: column !important;
-    align-items: stretch !important;
-    gap: 8px;
+@media (hover:hover) {
+  .header-links button:hover {color:#fff}
+  .header-links:has(button:hover)::after {opacity:1}
+  .header-links:has(#noticeBtn:hover)::after {transform:translateX(calc(100% + 6px))}
+  #userBadge:hover {background-color:#c3d7ff12;color:#fff}
+  #newBtn:hover::before {box-shadow:inset 0 0 0 20px #ffffff38,0 3px 16px #8eaff635}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .header-links::after {transition:opacity 130ms}
+  .header-links:has(button:hover,:focus-visible)::after {
+    transition:opacity 130ms,transform 245ms var(--chat-control)
   }
-  html.cl-on-cola header .hrow {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-  html.cl-on-cola header .htitle {
-    flex: 1;
-    min-width: 0;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-  }
-  html.cl-on-cola header h1 { flex: none; min-width: 0; }
-  html.cl-on-cola header .h1sub { display: none; }
-  html.cl-on-cola header .hact { margin-left: auto; }
-  html.cl-on-cola #noticeBtn,
-  html.cl-on-cola #histBtn,
-  html.cl-on-cola #newBtn,
-  html.cl-on-cola #userBadge {
-    padding: 0 10px !important;
+  #newBtn::before {transition:box-shadow 175ms ease}
+  .hact svg {transition:transform 270ms var(--chat-control)}
+  @media (hover:hover) {
+    #newBtn:hover svg {transform:rotate(90deg)}
+    #histBtn:hover svg {transform:rotate(-20deg)}
+    #noticeBtn:hover svg {transform-origin:50% 15%;transform:rotate(13deg)}
   }
 }
-
-@media (max-width: 400px) {
-  html.cl-on-cola header .hact { gap: 4px; }
-  html.cl-on-cola header .hact > :is(.hbtn, #userBadge) { padding-inline: 4px !important; }
+@media (prefers-reduced-transparency:reduce) {
+  #siteHeader {background:#111628}
+  .header-links::before {background:#222a44}
 }
-@media (max-width: 340px) {
-  html.cl-on-cola header { padding-inline: 8px !important; }
+@media (forced-colors:active) {
+  #siteHeader {border-color:CanvasText}
+  #newBtn::before,#userBadge::before,.header-links::before {border:1px solid ButtonText}
+  .hact button:focus-visible {outline-color:Highlight}
 }
 
 /* 对话区保留壁纸，长正文使用系统字体。 */
@@ -668,8 +618,7 @@ html.cl-on-cola .ds-welcome .ds-wl-line {
   #newConvBtn {margin-block:6px}
 }
 
-/* ---------- 公告 / 弹层 ---------- */
-html.cl-on-cola #noticeWrap .card,
+/* ---------- 账户弹层 ---------- */
 html.cl-on-cola #userModal .card {
   border: 2px solid var(--cl-px-line) !important;
   border-radius: 10px !important;
@@ -678,7 +627,6 @@ html.cl-on-cola #userModal .card {
   box-shadow: 0 0 0 1px var(--cl-px-outer), 4px 4px 0 var(--cl-px-shadow) !important;
   color: #ece7f7;
 }
-html.cl-on-cola .btn-ok,
 html.cl-on-cola .btn-out {
   border: 1px solid var(--cl-px-line) !important;
   border-radius: 6px !important;
@@ -686,7 +634,6 @@ html.cl-on-cola .btn-out {
   font-family: var(--cl-font) !important;
   box-shadow: none !important;
 }
-html.cl-on-cola .btn-ok,
 html.cl-on-cola .btn-out {
   border: 2px solid var(--cl-px-line) !important;
   background:
@@ -694,7 +641,6 @@ html.cl-on-cola .btn-out {
     linear-gradient(180deg, #3b2f7a 0 25%, #2f2566 25% 50%, #241c52 50% 75%, #1a1440 75%) !important;
   color: #f6f0ff !important;
 }
-html.cl-on-cola #noticeWrap .backdrop,
 html.cl-on-cola #userModal .backdrop {
   background: rgba(6, 7, 15, 0.72) !important;
 }
@@ -804,17 +750,6 @@ body:has(#thinkBox.open) :is(#dsh-closure-pet,#dsh-closure-pet-sticker) {z-index
 :is(#histWrap,.starters,#toolRow,#chat) button:focus-visible,#jumpLatest:focus-visible {
   outline:2px solid var(--cl-cyan);outline-offset:1px
 }
-@media(max-width:720px) {
-  html.cl-on-cola header {padding-bottom:7px !important;padding-top:calc(7px + env(safe-area-inset-top)) !important}
-  #histBtn svg,#noticeBtn svg {display:none}
-  html.cl-on-cola #userBadge {max-width:clamp(64px,21vw,112px)}
-}
-@media(max-width:360px) {
-  html.cl-on-cola #histBtn::after,html.cl-on-cola #noticeBtn::after {display:none}
-  #histBtn svg,#noticeBtn svg {display:block}
-  html.cl-on-cola #userBadge {max-width:58px}
-  html.cl-on-cola header .hrow {gap:4px}
-}
 @media(hover:hover) {
   .starter:hover {
     border-color:color-mix(in srgb,var(--tile) 60%,transparent);
@@ -856,7 +791,8 @@ body:has(#thinkBox.open) :is(#dsh-closure-pet,#dsh-closure-pet-sticker) {z-index
   .starter svg {transition:translate 190ms var(--chat-out),color 190ms}
   .starter {animation:chat-rise 290ms var(--chat-out) calc(var(--i)*32ms) backwards}
   #histWrap[open] {animation:history-in 300ms var(--chat-out)}
-  #histWrap[open]::backdrop {animation:chat-dim 180ms ease-out}
+  #noticeWrap[open] {animation:chat-rise 210ms var(--chat-out)}
+  :is(#histWrap,#noticeWrap)[open]::backdrop {animation:chat-dim 180ms ease-out}
   .hist-item {transition:background-color 130ms ease-out}
   #inputWrap {transition:border-color 160ms,box-shadow 210ms}
   #imgPreview,#jumpLatest:not([hidden]) {animation:chat-rise 210ms var(--chat-out)}
