@@ -1128,6 +1128,8 @@ async function checkModelPicker(){
  const prefs=()=>pg.evaluate(()=>[localStorage.ds_model,localStorage.ds_effort,localStorage.ds_web]);
  const trigger=loc('#effortBtn'), box=loc('#thinkBox'), slider=loc('#effortSlider');
  const flash='deepseek-v4-flash', pro='deepseek-v4-pro';
+ const movingLights=()=>loc('#effortRail').evaluate(rail=>rail.getAnimations({subtree:true})
+   .filter(a=>a.effect.getTiming().iterations===Infinity).map(a=>a.animationName));
  try {
   await loc('.starter').first().waitFor();
   assert.equal(await loc('#recoverDraft').isVisible(),false);
@@ -1142,8 +1144,21 @@ async function checkModelPicker(){
   await slider.press('End');
   assert.equal(await loc('#effortMaxHint').isVisible(),true);
   assert.equal(await slider.getAttribute('aria-describedby'),'effortMaxHint');
+  assert.ok((await movingLights()).includes('effort-light'));
+  assert.ok((await movingLights()).includes('effort-float'));
+  await loc('#modelBtn').click();
+  assert.deepEqual(await movingLights(),[]);
+  await pg.keyboard.press('Escape');
+  assert.ok((await movingLights()).includes('effort-float'));
+  await pg.keyboard.press('Escape');
+  assert.deepEqual(await movingLights(),[]);
+  assert.equal(await active(),'input');
+  await pg.keyboard.press('Control+Shift+m');
+  assert.equal(await slider.inputValue(),'3');
+  assert.ok((await movingLights()).includes('effort-light'));
   await slider.press('ArrowLeft');
   assert.equal(await loc('#effortMaxHint').isVisible(),false);
+  assert.deepEqual(await movingLights(),[]);
   await loc('#effortFast').click();
   assert.equal(await slider.inputValue(),'0');
   await loc('#effortFast').click();
@@ -1188,6 +1203,10 @@ async function checkModelPicker(){
   await pg.keyboard.press('Meta+Shift+m');
   await slider.waitFor();
   assert.equal(await box.evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
+  await slider.press('End');
+  assert.equal(await trigger.getAttribute('aria-label'),'模型与推理等级，V4 Pro，最高');
+  assert.equal(await loc('.effort-glow').evaluate(el=>getComputedStyle(el).opacity),'1');
+  assert.deepEqual(await movingLights(),[]);
   await loc('#effortReset').click();
   assert.deepEqual(await prefs(),[flash,'off','1']);
   assert.equal(await loc('#imgBtn.off').count(),0);
