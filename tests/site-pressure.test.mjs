@@ -41,7 +41,7 @@ test('标题使用服务端采样时间，按北京时间跨年；更新中和�
   const context = vm.createContext({
     closeUserModal(){}, syncSiteLoad(){}, refreshDialogRate(){}, syncAccountBadge(){}, showLogin(){},
     cancelConvNavigation(){}, makeConversation(){return {};}, activateConversation(){}, clearImage(){},
-    activeConv:{}, sending:false, clearTimeout, convRecords: new Map(), $(){return {};},
+    activeConv:{}, sending:false, clearTimeout, convRecords: new Map(), removingConvs:new Set(['pending']), $(){return {};},
     document: { getElementById: () => ({}) }, localStorage: { removeItem(){} },
   });
   const format = vm.runInContext(html.slice(start, end) + '\nsiteLoadStatusText', context);
@@ -55,6 +55,7 @@ test('标题使用服务端采样时间，按北京时间跨年；更新中和�
   assert.equal(format(null, '请重新登录'), '请重新登录 · 2027-01-01 17:23');
   const logout = html.slice(html.indexOf('function doLogout(){'), html.indexOf('var loginTsId'));
   vm.runInContext(logout + '\ndoLogout()', context);
+  assert.equal(context.removingConvs.size,0);
   assert.equal(format(null, '更新中…'), '更新中…');
   assert.equal(format(null, '暂不可用'), '暂不可用');
 });

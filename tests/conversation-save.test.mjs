@@ -169,11 +169,12 @@ test('cloud history snapshot keeps newest 60 and copies receipt but does not upl
   a.messages.push(...Array.from({length:61},(_,i)=>item(String(i))));
   a.messages.push(item([{type:'image_url',image_url:{url:'data:image/jpeg;base64,test-image'}},{type:'text',text:'question'}]));
   const r={costMicros:12,inputTokens:3};
-  a.messages.push({role:'assistant',content:'full long content',t:2,receipt:r,toks:9,ms:300});
+  a.messages.push({role:'assistant',content:'full long content',model:'deepseek-v4-flash',t:2,receipt:r,toks:9,ms:300});
   const payload=JSON.parse(JSON.stringify(s.historySnapshot(a)));
   assert.equal(payload.messages.length,60);
   assert.equal(payload.messages[0].content,'3');
   assert.deepEqual(payload.messages.at(-2).content,[{type:'text',text:'[图片]'},{type:'text',text:'question'}]);
   assert.deepEqual(payload.messages.at(-1).receipt,r);
+  assert.equal(payload.messages.at(-1).model,'deepseek-v4-flash');
   assert.equal(payload.messages.at(-1).ms,300);
 });

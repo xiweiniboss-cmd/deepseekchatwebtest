@@ -616,6 +616,10 @@ function cleanMessages(messages){
     } else {
       out = { role, content: String(m.content == null ? '' : m.content), t };
     }
+    // 仅作历史回复的展示元数据，不参与请求路由或计费。
+    if (role === 'assistant' && (m.model === 'deepseek-v4-flash' || m.model === 'deepseek-v4-pro')) {
+      out.model = m.model;
+    }
     const toks = Number(m.toks), ms = Number(m.ms);
     if (role === 'assistant' && isFinite(toks) && toks > 0 && isFinite(ms) && ms > 0) {
       out.toks = Math.round(toks);

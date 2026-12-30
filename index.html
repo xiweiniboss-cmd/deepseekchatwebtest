@@ -21,8 +21,6 @@ body{ margin:0; background:var(--bg); color:var(--text); font-family:-apple-syst
 .msg-body,.think-body{white-space:pre-wrap}
 .msg.user{align-self:flex-end}
 .msg.ai{align-self:stretch}
-#tokRateBar{ flex:none; font-size:12px; line-height:1.2; color:var(--muted); font-variant-numeric:tabular-nums; letter-spacing:.04em; white-space:nowrap; }
-#tokRateBar[hidden]{ display:none !important; }
 #inputWrap{max-width:732px;margin:auto}
 #input{display:block;width:100%}
 #toolRow{display:flex;align-items:center}
@@ -282,10 +280,12 @@ body{ margin:0; background:var(--bg); color:var(--text); font-family:-apple-syst
 #deleteInput:focus{ outline:2px solid #ff8999; outline-offset:1px; }
 #deleteMessage{ margin:8px 0 4px; font-size:13px; min-height:1.65em; color:#ffc2ca; }
 #userModal #deleteConfirmation .account-actions button{ margin-top:8px; }
-#histWrap{ position:fixed; inset:0 auto 0 0; margin:0; width:min(92vw,402px); max-width:none; height:100%; height:100dvh; max-height:none; padding:0; border:0; background:var(--bg); color:var(--text); }
-#histWrap::backdrop{ background:#03051499; }
-#histWrap .drawer{ display:flex; flex-direction:column; height:100%; padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left); }
+#histWrap,#histConfirm{ position:fixed; padding:0; margin:auto; border:0; color:var(--text); background:var(--bg); }
+#histWrap{ width:min(556px,calc(100vw - 32px)); height:min(648px,80dvh); max-width:none; max-height:none; overflow:hidden; }
+.history-panel{ height:100%; display:flex; flex-direction:column; }
 #histList{ flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
+#histWrap svg{ flex:none; width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; }
+#histWrap [hidden]{ display:none; }
 #chatTsWrap{ display:flex; justify-content:center; padding:6px 0 2px; min-height:70px; }
 #chatTsWrap.ts-hide{ display:none; }
 #chatTsWrap .ts-tip{ font-size:12px; color:var(--muted); text-align:center; padding:8px; }
@@ -366,7 +366,7 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
 @media (max-width: 600px) and (orientation: portrait){html.cl-on-cola{--cola-wallpaper-position:74% center}}
 </style>
 
-<link rel="stylesheet" href="closure-on-cola.css?v=20261230-header">
+<link rel="stylesheet" href="closure-on-cola.css?v=20261230-history">
 <link rel="stylesheet" href="/welcome/entry.css?v=6">
 <link rel="stylesheet" href="/pet-feedback.css?v=20261227-guest">
 </head>
@@ -414,10 +414,7 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
       <path d="M12 23c4.4.8 8-4.8 13.5-2.8-4.6.4-7.9 6.3-13.2 5Z" fill="#fff"/>
       <path d="M5 10.6h26" fill="none" stroke="#f3f7ff" stroke-linecap="round" stroke-width="3.4"/>
     </svg>
-    <div class="site-name">
-      <h1>可乐站</h1>
-      <span id="tokRateBar" hidden title="最近一次回复的生成速度"></span>
-    </div>
+    <h1>可乐站</h1>
   </div>
   <div class="hact" role="group" aria-label="对话和账户">
     <div class="header-links">
@@ -883,20 +880,41 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
   </div>
 </dialog>
 <dialog id="histWrap" aria-labelledby="histTitle">
-  <div class="drawer">
-    <div class="dhead">
-      <h2 id="histTitle"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7M12 6v6l4 2"/></svg>历史对话</h2>
-      <button id="histClose" type="button" aria-label="关闭历史对话" autofocus>×</button>
+  <div class="history-panel">
+    <div class="history-head">
+      <div id="histHandle" aria-hidden="true"></div>
+      <h2 id="histTitle">历史对话</h2>
+      <span id="histSummary" role="status" aria-atomic="true"></span>
+      <button id="newConvBtn" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5v15M4.5 12h15"/></svg>新对话
+      </button>
+      <button id="histClose" type="button" aria-label="关闭历史对话" title="关闭历史对话 (Esc)" autofocus>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
     </div>
-    <label class="history-search">
-      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
-      <input id="histSearch" type="search" placeholder="搜索对话标题" aria-label="搜索对话标题" aria-controls="histList" autocomplete="off">
-      <kbd>Esc</kbd>
-    </label>
-    <div class="history-summary" id="histSummary" role="status"></div>
-    <div id="histList"></div>
-    <button id="newConvBtn" type="button" onclick="newConversation()">＋ 新对话</button>
+    <div class="history-search" role="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+      <input id="histSearch" type="search" placeholder="搜索对话标题" aria-label="搜索对话标题" aria-controls="histList" autocomplete="off" spellcheck="false" enterkeyhint="search">
+      <button type="button" id="histClear" hidden aria-label="清空搜索" title="清空搜索">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>
+      </button>
+      <kbd aria-hidden="true">Esc</kbd>
+    </div>
+    <div id="histError" role="status" hidden>
+      <span></span><button type="button" id="histRetry">重试</button>
+    </div>
+    <div id="histList" aria-label="对话列表" role="region"></div>
   </div>
+</dialog>
+<dialog id="histConfirm" aria-labelledby="histConfirmTitle" aria-describedby="histConfirmText">
+  <form method="dialog">
+    <h2 id="histConfirmTitle">删除对话？</h2>
+    <p id="histConfirmText">删除「<bdi id="histRemoveTitle"></bdi>」后将无法恢复。</p>
+    <div>
+      <button value="cancel" autofocus>取消</button>
+      <button value="delete">删除</button>
+    </div>
+  </form>
 </dialog>
 <script src="/welcome/entry.js?v=6"></script>
 <script>
@@ -1306,25 +1324,12 @@ function publishTokRate(detail){
   try { window.dispatchEvent(new CustomEvent('cola-tok-rate', { detail: lastTokRateDetail })); } catch(e){}
 }
 function colaTokRate(){ return lastTokRateDetail; }
+// 桌宠仍可读取速率，顶栏不再展示重复数据。
 function setDialogRate(toks, ms, approx){
-  var bar = document.getElementById('tokRateBar');
-  if (!bar) return;
   var label = fmtTokRate(toks, ms);
   var text = label ? (approx ? '约 ' : '速率 ') + label : '';
   if (text === (lastTokRateDetail ? lastTokRateDetail.label : '')) return;
-  if (!label) {
-    bar.hidden = true;
-    bar.textContent = '';
-    bar.classList.remove('approx');
-    publishTokRate(null);
-    return;
-  }
-  bar.hidden = false;
-  bar.classList.toggle('approx', !!approx);
-  // 状态栏省去重复的“速率”，桌宠仍收到原有的完整标签。
-  bar.textContent = (approx ? '约 ' : '') + label;
-  bar.title = approx ? '生成中，按已输出字数估算' : '最近一次回复的生成速度';
-  publishTokRate({ label: text, approx: !!approx });
+  publishTokRate(label ? {label:text, approx:!!approx} : null);
 }
 function refreshDialogRate(){
   for (var i = messages.length - 1; i >= 0; i--) {
@@ -1361,6 +1366,10 @@ function formatReceiptCost(receipt){
 }
 // 图形固定在页面内，消息内容和文件名不能参与构造图标。
 var chatPaths = {
+  conversation:'M7 18H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-6l-5 3v-3Z',
+  current:'M7 18H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-6l-5 3v-3ZM8 11h.1m3.9 0h.1m3.9 0h.1',
+  trash:'M4 6.5h16M9 6V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6m-9.5.5.9 12.2A2.4 2.4 0 0 0 8.8 21h6.4a2.4 2.4 0 0 0 2.4-2.3l.9-12.2M10 10v7m4-7v7',
+  search:'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM16 16l5 5',
   signal:'M2 12h3m3-4v8m4-13v18m4-14v10m3-5h3',
   copy:'M8 10a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2zM15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1',
   check:'m4 12 5 5L20 6',
@@ -1435,7 +1444,7 @@ function addMsgReceipt(div, receipt){
   bar.appendChild(more);
   div.appendChild(detail);
 }
-function addMsg(role, html, ts, msgIdx, speed, batch){
+function addMsg(role, html, ts, msgIdx, meta, batch){
   var d = document.createElement('article');
   d.className = 'msg ' + role;
   d.setAttribute('aria-label',role === 'ai' ? 'DeepSeek 回复' : '我的消息');
@@ -1451,6 +1460,14 @@ function addMsg(role, html, ts, msgIdx, speed, batch){
     if (role === 'ai') {
       var name = document.createElement('strong');
       name.append(chatGlyph('signal'),'DeepSeek');
+      var modelLabel = modelNameFor(meta?.model);
+      if (modelLabel) {
+        var tag = document.createElement('span');
+        tag.className = 'msg-model';
+        tag.textContent = modelLabel;
+        name.appendChild(tag);
+        d.setAttribute('aria-label','DeepSeek ' + modelLabel + ' 回复');
+      }
       tm.appendChild(name);
     }
     if (ts) {
@@ -1463,7 +1480,7 @@ function addMsg(role, html, ts, msgIdx, speed, batch){
     else d.appendChild(tm);
   }
   if (role === 'ai' && typeof msgIdx === 'number') attachActions(d, msgIdx);
-  if (speed) setMsgSpeed(d, speed.toks, speed.ms, !!batch);
+  if (meta?.toks && meta.ms) setMsgSpeed(d, meta.toks, meta.ms, !!batch);
   if (!batch) d.classList.add('arriving');
   (batch || $('chat')).appendChild(d);
   if (!batch) scrollChatToEnd();
@@ -1574,9 +1591,14 @@ try {
 } catch(e){}
 var lastThinking = effortIdx || 1;
 var effortTicks = $('effortTicks').querySelectorAll('button');
+function modelNameFor(model){
+  // 只标注有记录的型号。旧消息没有型号时不使用当前选择推断。
+  var option = modelOptions[MODELS.indexOf(model)];
+  return option ? option.querySelector('b').textContent : '';
+}
 function syncThinkUI(){
   var effort = EFFORTS[effortIdx], quick = effortIdx === 0, max = effortIdx === EFFORTS.length - 1;
-  var name = modelOptions[MODELS.indexOf(curModel)].querySelector('b').textContent;
+  var name = modelNameFor(curModel);
   $('modelName').textContent = $('pickerModel').textContent = name;
   $('effortName').textContent = $('effortBtnName').textContent = effort.n;
   $('effortBtn').setAttribute('aria-label', '模型与推理等级，' + name + '，' + effort.n);
@@ -1930,6 +1952,8 @@ async function doSend(sendOpts){
   function sameLogin(){ return session === loginEpoch && authToken === requestToken; }
   if (!requireChatTs(function(){ if (activeConv === owner && sameLogin()) doSend(sendOpts); })) return;
   sendOpts = sendOpts || null;
+  // 保存实际发出请求时的模型。即使流式回复途中切换选择，也不改这条回复的标签。
+  var reqModel = curModel;
   var reqEffortIdx = (sendOpts && typeof sendOpts.effortIdx === 'number') ? sendOpts.effortIdx : effortIdx;
   if (reqEffortIdx < 0 || reqEffortIdx >= EFFORTS.length) reqEffortIdx = effortIdx;
   var replacing = sendOpts && Number.isInteger(sendOpts.replaceIndex) && owner.messages[sendOpts.replaceIndex] === sendOpts.replaceMessage;
@@ -1940,6 +1964,7 @@ async function doSend(sendOpts){
     return extra;
   }
   function recordReply(message){
+    message.model = reqModel;
     if (replacing && owner.messages[sendOpts.replaceIndex] === sendOpts.replaceMessage) {
       owner.messages[sendOpts.replaceIndex] = message;
       return sendOpts.replaceIndex;
@@ -1963,7 +1988,7 @@ async function doSend(sendOpts){
   setChatWorkMode(reqEffortIdx > 0 ? 'thinking' : 'outputting');
   var btn = $('sendBtn'); btn.classList.add('stop'); btn.setAttribute('aria-label', '停止'); btn.setAttribute('title', '停止');
   var aiTs = Date.now();
-  var aiDiv = addMsg('ai', '', aiTs);
+  var aiDiv = addMsg('ai', '', aiTs, null, {model:reqModel});
   var waiting = document.createElement('span');
   waiting.className = 'reply-wait';
   waiting.setAttribute('role', 'status');
@@ -2070,7 +2095,10 @@ async function doSend(sendOpts){
     var resp = await fetch('/api/chat', {
       method:'POST',
       headers: authHeaders(),
-      body: JSON.stringify({ model: curModel, messages: reqMessages, turnstile: tsToken, websearch: requestedWeb, effort: EFFORTS[reqEffortIdx].k }),
+      body: JSON.stringify({
+        model: reqModel, messages: reqMessages.map(function(m){ return {role:m.role, content:m.content}; }),
+        turnstile: tsToken, websearch: requestedWeb, effort: EFFORTS[reqEffortIdx].k
+      }),
       signal: controller.signal,
     });
     if (!sameLogin()) throw new DOMException('Session changed','AbortError');
@@ -3370,6 +3398,7 @@ function doLogout(){
   }
   $('loginPass').value = $('loginUser').value = '';
   convRecords.clear(); convListCache = [];
+  removingConvs.clear();
   if ($('histWrap').open) closeHist();
   if ($('noticeWrap').open) closeNotice();
   $('histSearch').value = '';
@@ -3454,6 +3483,7 @@ function bindLogin(){
   if(ub) ub.onclick=function(){ showUserModal(); };
 }
 var convListCache = [], convRecords = new Map(), navigation = 0, convLoad = null, listRequest = 0;
+var removingConvs = new Set();
 function makeConversation(id, items, data) {
   return {id:id || null, messages:items || [], think:data && data.think || '', web:!!(data && data.web),
     pending:null, timer:null, flight:null, deleted:false, publishedAt:0, retries:0};
@@ -3491,6 +3521,7 @@ function historySnapshot(conv) {
       return null;
     }).filter(Boolean);
     var copy = {role:m.role,content:content,t:m.t};
+    if (m.role === 'assistant' && typeof m.model === 'string') copy.model = m.model;
     if (m.toks && m.ms) { copy.toks = m.toks; copy.ms = m.ms; }
     if (m.receipt) copy.receipt = Object.assign({}, m.receipt);
     return copy;
@@ -3530,7 +3561,7 @@ function runConversationSave(conv){
       if (item.token !== authToken || conv.deleted) return;
       var latest = {id:conv.id,title:j.title || '新对话',t:Date.now(),think:item.payload.think,web:item.payload.web};
       convListCache = [latest].concat(convListCache.filter(function(x){return x.id !== conv.id;})).slice(0, 50);
-      if ($('histWrap').classList.contains('show')) renderHistList();
+      if ($('histWrap').open) renderHistList();
     }).catch(function(e){
       if (conv.deleted || authToken !== item.token) return;
       if (e.stale) {
@@ -3545,7 +3576,7 @@ function runConversationSave(conv){
         // 服务端记录这个对话已被删除（例如另一个标签页删的）：不再重试，也不再恢复它
         conv.deleted = true; conv.pending = null;
         convListCache = convListCache.filter(function(x){return x.id !== conv.id;});
-        if ($('histWrap').classList.contains('show')) renderHistList();
+        if ($('histWrap').open) renderHistList();
         fbToast('这个对话已被删除，未再保存');
         return;
       }
@@ -3583,59 +3614,116 @@ function saveHistory(conv, immediate){
   if (immediate) flushConversation(conv);
   else conv.timer = setTimeout(function(){ flushConversation(conv); }, 1500);
 }
+// 按用户本地的日历日期分组，跨夏令时也按自然日计算。
+function historyDay(d){
+  return Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()) / 86400000;
+}
+function historyDate(t,today){
+  var date = new Date(t);
+  if (!t || !Number.isFinite(date.getTime())) return {group:'更早',text:''};
+  var age = today - historyDay(date);
+  var month = date.getMonth()+1;
+  var group = age <= 0 ? '今天' : age === 1 ? '昨天' : age < 7 ? '过去 7 天' :
+    date.getFullYear() + ' 年 ' + month + ' 月';
+  var clock = String(date.getHours()).padStart(2,'0') + ':' + String(date.getMinutes()).padStart(2,'0');
+  return {group:group,text:age<=1 ? clock : month + '月' + date.getDate() + '日',date:date};
+}
+function historyTitle(title, query){
+  var el = document.createElement('span');
+  el.className = 't';
+  el.dir = 'auto';
+  if (!query) { el.textContent = title; return el; }
+  // 标题与检索词都是纯文本，不把查询当作正则或 HTML。
+  var plain = title.toLowerCase(), start = 0, hit;
+  while ((hit = plain.indexOf(query,start)) !== -1) {
+    var mark = document.createElement('mark');
+    mark.textContent = title.slice(hit, hit+query.length);
+    el.append(title.slice(start,hit),mark);
+    start = hit + query.length;
+  }
+  el.append(title.slice(start));
+  return el;
+}
 function renderHistList(){
-  var el=document.getElementById('histList'); if(!el) return;
+  var el = $('histList');
   var list = convListCache.slice();
   convRecords.forEach(function(conv,id){
     if (!conv.deleted && conv.drafts?.length && !list.some(function(c){return c.id===id;}))
-      list.unshift({id:id,title:'[本地草稿]',t:Date.now()});
+      list.unshift({id:id,title:conv.drafts[0].text?.trim().slice(0,40) || '本地草稿',t:Date.now()});
   });
   var query = $('histSearch').value.trim().toLowerCase();
+  $('histClear').hidden = !$('histSearch').value;
   var matches = list.filter(function(c){ return String(c.title || '新对话').toLowerCase().includes(query); });
-  var summary = query ? '匹配 ' + matches.length + ' 条对话' : '最近对话 · ' + list.length;
-  if ($('histSummary').textContent !== summary) $('histSummary').textContent = summary;
+  var summary = $('histSummary'), total = String(matches.length);
+  if (summary.textContent !== total) {
+    summary.textContent = total;
+    if ($('histWrap').open && summary.animate && matchMedia('(prefers-reduced-motion:no-preference)').matches)
+      summary.animate([{transform:'translateY(3px)',opacity:.45},{transform:'none',opacity:1}],{duration:170,easing:'ease-out'});
+  }
+  summary.setAttribute('aria-label',(query ? '匹配 ' : '共 ') + total + ' 条对话');
   var focused = document.activeElement;
-  var keepFocus = el.contains(focused);
+  var keepFocus = el.contains(focused) && focused.matches('.hist-open,.del'), nextFocus;
   var fragment = document.createDocumentFragment();
-  var nextFocus;
+  var today = historyDay(new Date()), group;
   matches.forEach(function(c){
+    var info = historyDate(c.t,today);
+    if (group !== info.group) {
+      var heading = document.createElement('h3');
+      heading.textContent = group = info.group;
+      fragment.appendChild(heading);
+    }
+    var active = c.id === activeConv.id;
+    var title = String(c.title || '新对话');
     var row = document.createElement('div');
-    row.className = 'hist-item' + (c.id === activeConv.id ? ' active' : '');
+    row.className = 'hist-item' + (active ? ' active' : '');
+    row.dataset.id = c.id;
     var open = document.createElement('button');
     open.type = 'button';
     open.className = 'hist-open';
-    if (c.id === activeConv.id) open.setAttribute('aria-current','true');
-    var title = document.createElement('span');
-    title.className = 't';
-    title.textContent = c.title || '新对话';
-    var date = new Date(c.t);
-    var time = document.createElement('span');
-    time.className = 'd';
-    time.textContent = (c.id === activeConv.id ? '当前对话 · ' : '') +
-      (date.toDateString() === new Date().toDateString() ? '今天 ' : (date.getMonth()+1)+' 月 '+date.getDate()+' 日 ') +
-      date.getHours()+':'+String(date.getMinutes()).padStart(2,'0');
-    open.append(title,time);
-    open.title = title.textContent;
+    if (active) open.setAttribute('aria-current','true');
+    open.append(chatGlyph(active ? 'current' : 'conversation'),historyTitle(title,query));
+    if (convRecords.get(c.id)?.drafts?.length) {
+      var draft = document.createElement('span');
+      draft.className = 'hist-draft';
+      draft.textContent = '草稿';
+      open.appendChild(draft);
+    }
+    if (info.date) {
+      var time = document.createElement('time');
+      time.dateTime = info.date.toISOString();
+      time.title = info.date.toLocaleString('zh-CN');
+      time.textContent = info.text;
+      open.appendChild(time);
+    }
+    open.title = title;
     open.onclick = function(){ openConv(c.id); };
     var del = document.createElement('button');
     del.type = 'button';
     del.className = 'del';
-    del.textContent = '删除';
-    del.setAttribute('aria-label','删除对话 ' + title.textContent);
-    del.onclick = function(){ delConv(c.id); };
-    row.dataset.id = c.id;
-    if (keepFocus && focused.parentElement.dataset.id === c.id) nextFocus = focused.classList.contains('del') ? del : open;
+    del.title = '删除对话';
+    del.setAttribute('aria-label','删除对话 ' + title);
+    del.appendChild(chatGlyph('trash'));
+    del.onclick = function(){ requestHistoryRemoval(c.id, title); };
+    if (removingConvs.has(c.id)) {
+      row.setAttribute('aria-busy','true');
+      open.disabled = del.disabled = true;
+    }
+    if (keepFocus && focused.parentElement?.dataset.id === c.id) nextFocus = focused.classList.contains('del') ? del : open;
     row.append(open,del);
     fragment.appendChild(row);
   });
   if (!matches.length) {
-    var empty = document.createElement('p');
+    var empty = document.createElement('div');
     empty.className = 'hist-empty';
-    empty.textContent = query ? '没有匹配的对话，换个关键词试试' : '还没有历史对话';
+    var label = document.createElement('strong');
+    label.textContent = query ? '没有匹配的对话' : '还没有历史对话';
+    var hint = document.createElement('span');
+    hint.textContent = query ? '试试其他关键词' : '发送消息后，对话会出现在这里';
+    empty.append(chatGlyph(query ? 'search' : 'conversation'),label,hint);
     fragment.appendChild(empty);
   }
   el.replaceChildren(fragment);
-  if (keepFocus) (nextFocus || $('histSearch')).focus({preventScroll:true});
+  if (keepFocus) (nextFocus && !nextFocus.disabled ? nextFocus : $('histClose')).focus({preventScroll:true});
 }
 function useConversationList(data){
   var fresh = new Map(data.filter(function(x){ return x && x.id; }).map(function(x){ return [x.id,x]; }));
@@ -3651,23 +3739,40 @@ function useConversationList(data){
   });
   renderHistList();
 }
+function historyError(text,canReload){
+  var notice = $('histError');
+  notice.hidden = !text;
+  $('histRetry').hidden = canReload === false;
+  notice.querySelector('span').textContent = text || '';
+}
 async function refreshConvList(){
-  if(!authToken) return;
-  var token = authToken, seq = ++listRequest;
-  try{
-    var r=await fetch('/api/convs',{headers:authHeaders()});
-    var j=await r.json();
-    if (token === authToken && seq === listRequest && r.status === 401) { showLogin(); return; }
-    if(token === authToken && seq === listRequest && j.ok) useConversationList(j.convs || []);
-  }catch(e){}
+  if (!authToken) return;
+  var token = authToken, seq = ++listRequest, list = $('histList');
+  historyError('');
+  list.setAttribute('aria-busy','true');
+  try {
+    var r = await fetch('/api/convs',{headers:authHeaders()});
+    var j = await r.json();
+    if (token !== authToken || seq !== listRequest) return;
+    if (r.status === 401) { showLogin(); return; }
+    if (!r.ok || !j.ok) {
+      historyError((j.migration === 'pending' && j.error) || '暂时无法更新历史对话');
+      return;
+    }
+    useConversationList(j.convs || []);
+  } catch(e) {
+    if (token === authToken && seq === listRequest) historyError('暂时无法更新历史对话');
+  } finally {
+    if (seq === listRequest) list.removeAttribute('aria-busy');
+  }
 }
 function openHist(){
   var w = $('histWrap');
   if (w.open || !authToken) return;
   $('histSearch').value = '';
   renderHistList();
-  w.classList.add('show');
   w.showModal();
+  fitHistory();
   $('histList').scrollTop = 0;
   if (matchMedia('(pointer:fine)').matches) $('histSearch').focus({preventScroll:true});
   refreshConvList();
@@ -3675,9 +3780,27 @@ function openHist(){
 function closeHist(){
   var w = $('histWrap');
   if (!w || !w.open) return;
-  w.classList.remove('show');
+  if ($('histConfirm').open) $('histConfirm').close('cancel');
+  w.classList.remove('pulling');
+  w.style.removeProperty('--pull');
   w.close();
   $('histSearch').value = '';
+}
+function requestHistoryRemoval(id,title){
+  var prompt = $('histConfirm'), token = authToken;
+  if (!token || prompt.open || removingConvs.has(id) || !$('histWrap').open) return;
+  $('histRemoveTitle').textContent = title;
+  prompt.returnValue = 'cancel';
+  prompt.addEventListener('close', function(){
+    $('histRemoveTitle').textContent = '';
+    if (token !== authToken || !$('histWrap').open) return;
+    if (prompt.returnValue === 'delete') delConv(id);
+    else if (!$('histWrap').contains(document.activeElement)) {
+      var row = Array.from($('histList').querySelectorAll('.hist-item')).find(function(item){ return item.dataset.id === id; });
+      (row?.querySelector('.del') || $('histClose')).focus({preventScroll:true});
+    }
+  },{once:true});
+  prompt.showModal();
 }
 async function openConv(id){
   var seq = cancelConvNavigation();
@@ -3708,9 +3831,12 @@ async function openConv(id){
   } finally { if (convLoad === req) convLoad = null; }
 }
 async function delConv(id){
-  if(!confirm('删除这个对话？')) return;
+  if (removingConvs.has(id) || !authToken) return;
+  removingConvs.add(id);
   cancelConvNavigation();
   var token = authToken, conv = convRecords.get(id);
+  historyError('');
+  renderHistList();
   if (conv) { conv.deleted = true; clearTimeout(conv.timer); conv.timer = null; }
   if (conv === activeConv && aborter) aborter.abort();
   try{
@@ -3718,17 +3844,26 @@ async function delConv(id){
     if (authToken !== token) return;
     var r = await fetch('/api/conv?id='+encodeURIComponent(id),{method:'DELETE',headers:authHeaders()});
     var j = await r.json();
-    if (!r.ok || !j.ok) throw new Error('删除失败，请重试');
     if (authToken !== token) return;
+    if (r.status === 401) { showLogin(); return; }
+    if (!r.ok || !j.ok) throw new Error('删除失败，请重试');
+    // 删除前发出的列表请求可能更晚返回，不能把已删除项重新放回界面。
+    ++listRequest;
+    $('histList').removeAttribute('aria-busy');
     convRecords.delete(id);
     convListCache=convListCache.filter(function(c){return c.id!==id;});
     if(activeConv.id===id) activateConversation(makeConversation());
-    renderHistList();
   }catch(e){
     if (authToken === token) {
       if (conv) conv.deleted = false;
       if (conv && conv.pending) flushConversation(conv);
-      fbToast(e.message || '删除失败，请重试');
+      if ($('histWrap').open) historyError('删除失败，请稍后再试',false);
+      else fbToast(e.message || '删除失败，请重试');
+    }
+  }finally{
+    if (authToken === token) {
+      removingConvs.delete(id);
+      if ($('histWrap').open) renderHistList();
     }
   }
 }
@@ -3751,7 +3886,7 @@ function renderMessages(){
         return md(String(p.text||''), mdOpts);
       }).join('');
     }else html=md(String(m.content||''), mdOpts);
-    var div = addMsg(isAi?'ai':'user',html,m.t, isAi ? i : null, (m.toks && m.ms) ? { toks:m.toks, ms:m.ms } : null, fragment);
+    var div = addMsg(isAi?'ai':'user',html,m.t, isAi ? i : null, isAi ? m : null, fragment);
     if (isAi && validChatReceipt(m.receipt)) addMsgReceipt(div, m.receipt);
   });
   chat.replaceChildren(fragment);
@@ -3915,15 +4050,52 @@ function closeNotice(){
   };
   $('noticeBtn').onclick = openNotice;
 })();
-// 新对话按钮 & 历史按钮
+// 软键盘缩小可见窗口时，只压缩列表，保留搜索与关闭入口。
+function fitHistory(){
+  var w = $('histWrap'), view = window.visualViewport;
+  if (!view || !w.open) return;
+  w.style.setProperty('--history-room', Math.floor(view.height) + 'px');
+  w.style.setProperty('--history-bottom', Math.max(0, innerHeight - view.height - view.offsetTop) + 'px');
+}
 (function(){
-  var nb=document.getElementById('newBtn'); if(nb) nb.onclick=function(){ newConversation(); };
+  $('newBtn').onclick = newConversation;
+  $('newConvBtn').onclick = newConversation;
   $('histBtn').onclick = openHist;
   $('histClose').onclick = closeHist;
+  $('histRetry').onclick = refreshConvList;
   var dialog = $('histWrap'), search = $('histSearch');
   dialog.onclick = function(e){ if (e.target === dialog) closeHist(); };
   dialog.oncancel = function(e){ e.preventDefault(); closeHist(); };
   search.oninput = function(){ renderHistList(); $('histList').scrollTop = 0; };
+  $('histClear').onclick = function(){
+    search.value = '';
+    search.focus({preventScroll:true});
+    search.oninput();
+  };
+  window.visualViewport?.addEventListener('resize',fitHistory);
+  window.visualViewport?.addEventListener('scroll',fitHistory);
+  window.addEventListener('resize',fitHistory);
+  // 顶部才响应下拉。列表内部的滚动和标题按钮仍使用原生手势。
+  var head = dialog.querySelector('.history-head'), drag = null;
+  head.onpointerdown = function(e){
+    if (!e.isPrimary || e.button !== 0 || e.target.closest('button') || !$('histHandle').offsetHeight) return;
+    drag = {id:e.pointerId, start:e.clientY, time:e.timeStamp};
+    head.setPointerCapture(e.pointerId);
+    dialog.classList.add('pulling');
+  };
+  head.onpointermove = function(e){
+    if (!drag || e.pointerId !== drag.id) return;
+    dialog.style.setProperty('--pull', Math.max(0,e.clientY-drag.start) + 'px');
+  };
+  function release(e){
+    if (!drag || e.pointerId !== drag.id) return;
+    var distance = e.clientY-drag.start, duration = e.timeStamp-drag.time;
+    drag = null;
+    dialog.classList.remove('pulling');
+    dialog.style.removeProperty('--pull');
+    if (e.type === 'pointerup' && (distance > Math.min(112,dialog.clientHeight*.25) || (distance > 45 && distance > duration*.65))) closeHist();
+  }
+  head.onpointerup = head.onpointercancel = head.onlostpointercapture = release;
   dialog.addEventListener('keydown', function(e){
     if (e.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (e.key === 'Escape') { e.preventDefault(); closeHist(); return; }
