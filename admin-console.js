@@ -101,18 +101,44 @@ function enterAdmin(j) {
   showUsers(j.users);
   adminReady = true;
   activatePane(selectedPane);
+  if (typeof syncNavPill === "function") {
+    syncNavPill(true);
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(function () { syncNavPill(true); });
+    }
+  }
 }
 var userGenerations = Object.create(null);
 var grantAccounts = new Map();
-function showUsers(us) {
-  userGenerations = Object.fromEntries(us.map(function(u){return [u.username,u.generation]}));
+var allUsersList = [];
+function userAvatarChar(name) {
+  var s = String(name || "?").trim();
+  return s ? s.charAt(0).toUpperCase() : "?";
+}
+function renderUsersList() {
+  var searchEl = document.getElementById("userSearch");
+  var sortEl = document.getElementById("userSort");
+  var q = searchEl && searchEl.value ? searchEl.value.trim().toLowerCase() : "";
+  var mode = sortEl && sortEl.value ? sortEl.value : "default";
+  var list = allUsersList.slice();
+  if (q) {
+    list = list.filter(function (u) {
+      return String(u.username || "").toLowerCase().indexOf(q) !== -1 ||
+        String(u.model || "").toLowerCase().indexOf(q) !== -1 ||
+        String(u.ip || "").toLowerCase().indexOf(q) !== -1;
+    });
+  }
+  if (mode === "active") list.sort(function (a, b) { return (+b.lastT || 0) - (+a.lastT || 0); });
+  else if (mode === "cost") list.sort(function (a, b) { return (+b.cost || 0) - (+a.cost || 0); });
+  else if (mode === "convs") list.sort(function (a, b) { return (+b.convs || 0) - (+a.convs || 0); });
+  else if (mode === "cards") list.sort(function (a, b) { return (+b.resetCards || 0) - (+a.resetCards || 0); });
+
   var h = "";
-  grantAccounts.clear();
-  if (!us.length) h = '<div class="card">暂无用户</div>';
-  for (var i = 0; i < us.length; i++) {
-    var u = us[i];
+  if (!allUsersList.length) h = '<div class="card empty-state">暂无注册用户</div>';
+  else if (!list.length) h = '<div class="card empty-state">没有匹配筛选条件的用户</div>';
+  for (var i = 0; i < list.length; i++) {
+    var u = list[i];
     var tk = u.cost;
-    grantAccounts.set(u.username, {username:u.username, generation:u.generation, issued:u.cardsIssued, remaining:u.resetCards});
     h +=
       '<div class="card ucard" data-u="' +
       esc(u.username) +
@@ -120,52 +146,54 @@ function showUsers(us) {
       esc(u.ip || "") +
       '" data-dev="' +
       esc(u.dev || "") +
-      '"><div class="row"><div style="min-width:0"><b>' +
+      '"><div class="row"><div style="min-width:0"><div class="ucard-head"><span class="ucard-avatar" aria-hidden="true">' +
+      esc(userAvatarChar(u.username)) +
+      '</span><div class="ucard-ident"><div class="ucard-name-row"><b>' +
       esc(u.username) +
-      "</b> <span class=\"sm\">" +
+      '</b><span class="ucard-pill">' +
       (+u.convs || 0) +
-      ' 个对话</span><div class="sm meta">' +
-      esc(u.model || "--") +
-      " | " +
+      ' 个对话</span>' +
+      (u.model ? '<span class="ucard-pill">' + esc(u.model) + "</span>" : "") +
+      '</div><div class="sm meta">IP ' +
       esc(u.ip || "--") +
-      '<br>最后活跃: ' +
+      " · 活跃 " +
       (u.lastT ? fmtT(u.lastT) : "--") +
-      '</div><span class="cost">消耗 ' +
+      '</div></div></div><div class="ucard-metrics"><span class="cost">消耗 ' +
       fmtCost(tk) +
       (u.est ? ' <span class="tg">含估算</span>' : "") +
       (u.search ? ' <span class="sm">· 搜索 ' + (+u.search || 0) + " 次</span>" : "") +
-      '</span><span class="card-stock">重置卡剩余 ' + (Number.isSafeInteger(u.resetCards) ? u.resetCards : "—") +
-      ' 张</span></div><div class="acts"><button class="grant-button" data-u="' +
+      '</span><span class="card-stock">重置卡剩余 ' +
+      (Number.isSafeInteger(u.resetCards) ? u.resetCards : "—") +
+      ' 张</span></div></div><div class="acts"><button class="bv" data-u="' +
       esc(u.username) +
-      '" data-a="card">重置卡数量</button> <button class="bv" data-u="' +
+      '" data-a="v">查看</button><button class="grant-button" data-u="' +
       esc(u.username) +
-      '" data-a="v">查看</button> <button class="bd" data-u="' +
-      esc(u.username) +
-      '" data-a="d">删除</button> <button class="bd" data-u="' +
-      esc(u.username) +
-      '" data-a="b" data-ip="' +
-      esc(u.ip || "") +
-      '" data-dev="' +
-      esc(u.dev || "") +
-      '">拉黑</button> <button class="bd" data-u="' +
+      '" data-a="card">重置卡数量</button><button class="bd" data-u="' +
       esc(u.username) +
       '" data-a="f" data-ip="' +
       esc(u.ip || "") +
       '" data-dev="' +
       esc(u.dev || "") +
-      '">封禁</button></div></div></div>';
+      '">封禁</button><button class="bd" data-u="' +
+      esc(u.username) +
+      '" data-a="b" data-ip="' +
+      esc(u.ip || "") +
+      '" data-dev="' +
+      esc(u.dev || "") +
+      '">拉黑</button><button class="bd" data-u="' +
+      esc(u.username) +
+      '" data-a="d">删除</button></div></div></div>';
   }
   document.getElementById("ul").innerHTML = h;
-  showSummary(us);
   bindSelU();
   var bs = document
     .getElementById("ul")
     .querySelectorAll("button[data-u]");
-  for (var i = 0; i < bs.length; i++) {
-    bs[i].onclick = function () {
+  for (var j = 0; j < bs.length; j++) {
+    bs[j].onclick = function () {
       var u = this.getAttribute("data-u");
       var a = this.getAttribute("data-a");
-      if (a === "card") openGrant([u],false);
+      if (a === "card") openGrant([u], false);
       else if (a === "v") viewConvs(u);
       else if (a === "b")
         blockUser(
@@ -182,6 +210,19 @@ function showUsers(us) {
       else delUser(u);
     };
   }
+}
+function showUsers(us) {
+  allUsersList = Array.isArray(us) ? us : [];
+  userGenerations = Object.fromEntries(allUsersList.map(function (u) { return [u.username, u.generation]; }));
+  grantAccounts.clear();
+  for (var i = 0; i < allUsersList.length; i++) {
+    var u = allUsersList[i];
+    grantAccounts.set(u.username, { username: u.username, generation: u.generation, issued: u.cardsIssued, remaining: u.resetCards });
+  }
+  var badge = document.getElementById("navBadgeUs");
+  if (badge) badge.textContent = allUsersList.length ? String(allUsersList.length) : "";
+  showSummary(allUsersList);
+  renderUsersList();
 }
 async function viewConvs(u) {
   var j = await api(
@@ -390,11 +431,26 @@ async function blockUser(u, ip, dev) {
   alert("已拉黑");
   loadBlacklist();
 }
+var navBanCount = 0, navBlCount = 0;
+function syncBnBadge() {
+  var badge = document.getElementById("navBadgeBn");
+  if (!badge) return;
+  var total = navBanCount + navBlCount;
+  badge.textContent = total ? String(total) : "";
+}
+function pulseValue(el) {
+  if (!el || !el.classList || typeof el.offsetWidth === "undefined") return;
+  el.classList.remove("v-pop");
+  void el.offsetWidth;
+  el.classList.add("v-pop");
+}
 async function loadBlacklist() {
   var j = await api("/api/admin/blacklist");
   if (!j.ok) return;
+  navBlCount = j.list.length;
+  syncBnBadge();
   var h = "";
-  if (!j.list.length) h = '<div class="card">黑名单为空</div>';
+  if (!j.list.length) h = '<div class="card empty-state">黑名单为空</div>';
   for (var i = 0; i < j.list.length; i++) {
     var b = j.list[i];
     h +=
@@ -402,17 +458,19 @@ async function loadBlacklist() {
       esc(b.type) +
       '" data-v="' +
       esc(b.value) +
-      '"><div class="row"><div><b>' +
+      '"><div class="row"><div style="min-width:0"><span class="entry-tag ' +
+      (b.type === "ip" ? "ip" : "dev") +
+      '">' +
       (b.type === "ip" ? "IP" : "设备") +
-      "</b> " +
+      "</span><b>" +
       esc(b.value) +
-      '<br><span class="sm">' +
+      '</b><div class="sm" style="margin-top:5px">' +
       esc(b.username || "--") +
-      " | " +
+      " · " +
       fmtT(b.t) +
-      "</span>" +
+      "</div>" +
       (b.reason
-        ? '<br><span class="sm" style="color:#ffb020">理由: ' +
+        ? '<span class="entry-reason">理由：' +
           esc(b.reason) +
           "</span>"
         : "") +
@@ -454,6 +512,34 @@ document.getElementById("cvClose").onclick = function () {
 document.getElementById("goBtn").onclick = doLogin;
 document.getElementById("rfBtn").onclick = doLogin;
 document.getElementById("blBtn").onclick = loadBlacklist;
+var pwToggle = document.getElementById("pwToggle");
+if (pwToggle) {
+  pwToggle.onclick = function () {
+    var input = document.getElementById("ki");
+    if (!input) return;
+    var show = input.type === "password";
+    input.type = show ? "text" : "password";
+    pwToggle.title = show ? "隐藏密码" : "显示密码";
+    pwToggle.setAttribute("aria-pressed", String(show));
+  };
+}
+var userSearchEl = document.getElementById("userSearch");
+if (userSearchEl) userSearchEl.addEventListener("input", renderUsersList);
+var userSortEl = document.getElementById("userSort");
+if (userSortEl) userSortEl.addEventListener("change", renderUsersList);
+var quickUsersBtn = document.getElementById("quickUsersBtn");
+if (quickUsersBtn) {
+  quickUsersBtn.onclick = function () {
+    var tab = document.querySelector && document.querySelector('#tabs .tab[data-p="us"]');
+    if (tab) tab.click();
+  };
+}
+var quickRefreshAllBtn = document.getElementById("quickRefreshAllBtn");
+if (quickRefreshAllBtn) {
+  quickRefreshAllBtn.onclick = function () {
+    loadBalance();
+  };
+}
 var DELC = null;
 function showSummary(us) {
   var tot = 0, est = false, sr = 0, cv = 0;
@@ -465,18 +551,48 @@ function showSummary(us) {
     sr += +us[i].search || 0;
     cv += +us[i].convs || 0;
   }
-  document.getElementById("sumCost").textContent = fmtCost(tot);
+  var costEl = document.getElementById("sumCost");
+  var usersEl = document.getElementById("sumUsers");
+  var searchEl = document.getElementById("sumSearch");
+  costEl.textContent = fmtCost(tot);
   document.getElementById("sumNote").textContent = (est ? "含旧记录估算" : "按记账时价格") + (dc ? "，含已删用户 " + fmtCost(dc) : "");
-  document.getElementById("sumUsers").textContent = us.length + " 人";
+  usersEl.textContent = us.length + " 人";
   document.getElementById("sumConvs").textContent = cv + " 个对话";
-  document.getElementById("sumSearch").textContent = sr;
+  searchEl.textContent = sr;
+  pulseValue(costEl);
+  pulseValue(usersEl);
+  pulseValue(searchEl);
+}
+function syncNavPill(immediate) {
+  var tb = document.getElementById("tabs");
+  var thumb = document.getElementById("navPillThumb");
+  if (!tb || !thumb || typeof tb.getBoundingClientRect !== "function" || typeof tb.querySelector !== "function") return;
+  var active = tb.querySelector(".tab.on");
+  if (!active || typeof active.getBoundingClientRect !== "function") return;
+  var hostRect = tb.getBoundingClientRect();
+  var rect = active.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  var x = rect.left - hostRect.left + (tb.scrollLeft || 0);
+  var y = rect.top - hostRect.top + (tb.scrollTop || 0);
+  if (immediate && thumb.style) thumb.style.transition = "none";
+  if (thumb.style && thumb.style.setProperty) {
+    thumb.style.setProperty("--nav-x", x.toFixed(1) + "px");
+    thumb.style.setProperty("--nav-y", y.toFixed(1) + "px");
+    thumb.style.setProperty("--nav-w", rect.width.toFixed(1) + "px");
+    thumb.style.setProperty("--nav-h", rect.height.toFixed(1) + "px");
+  }
+  if (thumb.dataset) thumb.dataset.ready = "true";
+  if (immediate && thumb.style) {
+    void thumb.offsetWidth;
+    thumb.style.transition = "";
+  }
 }
 (function () {
   var tb = document.getElementById("tabs");
   var tbEnd = function () { tb.classList.toggle("end", tb.scrollLeft + tb.clientWidth >= tb.scrollWidth - 4); };
   tb.addEventListener("scroll", tbEnd);
-  window.addEventListener("resize", tbEnd);
-  setTimeout(tbEnd, 0);
+  window.addEventListener("resize", function () { tbEnd(); syncNavPill(true); });
+  setTimeout(function () { tbEnd(); syncNavPill(true); }, 0);
   var ts = document.querySelectorAll("#tabs .tab");
   for (var i = 0; i < ts.length; i++) {
     ts[i].onclick = function () {
@@ -485,9 +601,10 @@ function showSummary(us) {
       var ps = document.querySelectorAll(".pane");
       for (var k = 0; k < ps.length; k++) ps[k].classList.toggle("on", ps[k].id === "p_" + id);
       activatePane(id);
+      syncNavPill(false);
       try { sessionStorage.setItem("ds_admin_tab", id); } catch (e) {}
       try { this.scrollIntoView({ inline: "nearest", block: "nearest" }); } catch (e) {}
-      window.scrollTo(0, 0);
+      if (window.scrollTo) window.scrollTo(0, 0);
     };
   }
   try {
@@ -537,20 +654,21 @@ document.getElementById("prSave").onclick = async function () {
   var m = document.getElementById("prMsg");
   if (j.ok) {
     m.textContent = "已保存，以后的对话按新价格记账" + (j.badHolidays && j.badHolidays.length ? "；以下日期不合法已忽略：" + j.badHolidays.join("、") : "");
-    m.style.color = j.badHolidays && j.badHolidays.length ? "#ffb020" : "#22c55e";
+    m.style.color = j.badHolidays && j.badHolidays.length ? "#f5b544" : "#2dd4bf";
     fillPricing(j.pricing);
     var jj = await api("/api/admin/users");
     if (jj.ok) { DELC = jj.deleted || null; showUsers(jj.users); }
   } else {
     m.textContent = j.error || "保存失败";
-    m.style.color = "#ff8ba0";
+    m.style.color = "#fb7185";
   }
 };
 async function loadBalance() {
   var el = document.getElementById("balInfo");
   el.textContent = "查询中…";
   var j = await api("/api/admin/balance");
-  if (!j.ok || !j.balances?.length) document.getElementById("balV").textContent = "--";
+  var balEl = document.getElementById("balV");
+  if (!j.ok || !j.balances?.length) balEl.textContent = "--";
   const keyState = document.getElementById("keyState");
   if (keyState.dataset) keyState.dataset.state = j.ok && j.is_available ? "ok" : "warn";
   keyState.textContent = j.ok ? (j.is_available ? "API 密钥有效 · 余额可用" : "API 密钥有效 · 余额不足") :
@@ -564,10 +682,19 @@ async function loadBalance() {
     return;
   }
   var b0 = j.balances[0];
-  document.getElementById("balV").textContent = (b0.currency === "CNY" ? "¥" : b0.currency + " ") + b0.total;
+  balEl.textContent = (b0.currency === "CNY" ? "¥" : b0.currency + " ") + b0.total;
+  pulseValue(balEl);
   el.textContent = "充值 " + b0.topped + " / 赠送 " + b0.granted + (j.is_available ? "" : "（余额不足）");
 }
 document.getElementById("balBtn").onclick = loadBalance;
+function syncSyspCount() {
+  var field = document.getElementById("sysp");
+  var counter = document.getElementById("syspCount");
+  if (!field || !counter) return;
+  counter.textContent = String((field.value || "").length) + " / 4000 字";
+}
+var syspInput = document.getElementById("sysp");
+if (syspInput) syspInput.addEventListener("input", syncSyspCount);
 async function loadSysp() {
   var field = document.getElementById("sysp"), save = document.getElementById("syspSave");
   var message = document.getElementById("syspMsg");
@@ -580,6 +707,7 @@ async function loadSysp() {
     return;
   }
   field.value = j.prompt || "";
+  syncSyspCount();
   message.textContent = j.prompt ? "当前已设置预设提示词" : "当前未设置";
   field.disabled = save.disabled = false;
 }
@@ -597,10 +725,10 @@ document.getElementById("syspSave").onclick = async function () {
   var m = document.getElementById("syspMsg");
   if (j.ok) {
     m.textContent = v ? "已保存，即刻生效" : "已清空，预设提示词关闭";
-    m.style.color = "#22c55e";
+    m.style.color = "#2dd4bf";
   } else {
     m.textContent = j.error || "保存失败";
-    m.style.color = "#ff8ba0";
+    m.style.color = "#fb7185";
   }
 };
 document.getElementById("syspLoad").onclick = loadSysp;
@@ -671,22 +799,24 @@ async function banUser(u, ip, dev) {
 async function loadBans() {
   var j = await api("/api/admin/bans");
   if (!j.ok) return;
+  navBanCount = j.list.length;
+  syncBnBadge();
   var h = "";
-  if (!j.list.length) h = '<div class="card">封禁名单为空</div>';
+  if (!j.list.length) h = '<div class="card empty-state">封禁名单为空</div>';
   for (var i = 0; i < j.list.length; i++) {
     var b = j.list[i];
     h +=
       '<div class="card bancard" data-u="' +
       esc(b.username) +
-      '"><div class="row"><div><b>' +
-      esc(b.username) +
-      "</b> 封禁" +
+      '"><div class="row"><div style="min-width:0"><span class="entry-tag ban">封禁' +
       banDaysLabel(b.days) +
-      '<br><span class="sm">解封：' +
+      "</span><b>" +
+      esc(b.username) +
+      '</b><div class="sm" style="margin-top:5px">解封：' +
       fmtT(b.until) +
-      "</span>" +
+      "</div>" +
       (b.reason
-        ? '<br><span class="sm" style="color:#ffb020">理由: ' +
+        ? '<span class="entry-reason">理由：' +
           esc(b.reason) +
           "</span>"
         : "") +
@@ -1369,6 +1499,8 @@ document.getElementById("fbBtn").onclick = async function () {
 };
 function renderFeedbacks(items) {
   window._fbs = items;
+  var badge = document.getElementById("navBadgeFb");
+  if (badge) badge.textContent = items.length ? String(items.length) : "";
   var h = "";
   for (var i = 0; i < items.length; i++) {
     var f = items[i];
@@ -1385,30 +1517,30 @@ function renderFeedbacks(items) {
       txt +
       "</div>" +
       (short
-        ? '<a href="javascript:void(0)" onclick="var e=document.getElementById(\'fbt' +
+        ? '<a href="javascript:void(0)" class="fb-expand" onclick="var e=document.getElementById(\'fbt' +
           i +
-          "');e.classList.toggle('clamp');this.textContent=e.classList.contains('clamp')?'展开全文':'收起'\" style=\"color:#4a9eff;font-size:12px\">展开全文</a>"
+          "');e.classList.toggle('clamp');this.textContent=e.classList.contains('clamp')?'展开全文':'收起'\">展开全文</a>"
         : "") +
-      '<div class="sm" style="margin-top:6px">' +
+      '<div class="fb-foot"><span class="fb-meta">' +
       fmtT(f.t) +
-      " | " +
+      " · " +
       esc(f.ip || "--") +
-      (f.contact ? " | " + esc(f.contact) : "") +
-      ' <button class="bv" style="padding:4px 10px;font-size:12px" onclick="copyFbText(' +
+      (f.contact ? " · " + esc(f.contact) : "") +
+      '</span><div class="fb-acts"><button class="bv" onclick="copyFbText(' +
       i +
       ')">复制文本</button>' +
       (f.files && f.files.length
-        ? " | " +
-          f.files.length +
-          '个附件 <button class="bv" style="padding:4px 10px;font-size:12px" onclick="showFbFiles(' +
+        ? '<button class="bv" onclick="showFbFiles(' +
           i +
-          ')">查看</button>'
+          ')">查看附件 (' +
+          f.files.length +
+          ")</button>"
         : "") +
-      "</div>" +
+      "</div></div>" +
       (feedbackErrors.has(f.id) ? '<div class="feedback-warning">' + esc(feedbackErrors.get(f.id)) + "</div>" : "") +
       '<div id="fbf' +
       i +
-      '" style="display:none;margin-top:8px"></div></div>';
+      '" style="display:none;margin-top:10px"></div></div>';
   }
   document.getElementById("fl").innerHTML = h;
   bindSelF();

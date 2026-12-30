@@ -89,7 +89,10 @@
   }
   function tick() {
     if (document.hidden || !window.adminReady) return;
-    clock.textContent = '北京时间  ' + time(Date.now());
+    const nowText = '北京时间  ' + time(Date.now());
+    if (clock) clock.textContent = nowText;
+    const mobileClock = el('consoleClockMobile');
+    if (mobileClock) mobileClock.textContent = time(Date.now());
     if (!active) return;
     const left = Math.ceil((next-Date.now())/1000);
     probe.disabled = busy || !configured || left>0;
