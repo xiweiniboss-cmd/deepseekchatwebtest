@@ -79,11 +79,22 @@ for (const toMax of [true, false]) {
   assert.equal(await page.locator('#effortMaxHint').isVisible(), toMax);
   assert.equal(await page.locator('.effort-stars').evaluate(el => getComputedStyle(el).opacity), toMax ? '1' : '0');
   assert.equal(await page.locator('.effort-dots').evaluate(el => getComputedStyle(el).opacity), toMax ? '0' : '1');
-  assert.ok(await page.evaluate(() => {
+  const ends = await page.evaluate(max => {
+    const track = document.querySelector('.effort-track').getBoundingClientRect();
     const fill = document.querySelector('.effort-fill').getBoundingClientRect();
-    const thumb = document.querySelector('.effort-thumb').getBoundingClientRect();
-    return Math.abs(fill.right - thumb.left) < 1;
-  }), 'fill ends at the thumb');
+    const thumb = document.querySelector('.effort-thumb');
+    const center = thumb.getBoundingClientRect().left;
+    const radius = parseFloat(getComputedStyle(thumb, '::after').width) / 2;
+    const tick = document.querySelector('#effortTicks button[aria-pressed=true]').getBoundingClientRect();
+    return {
+      gap: (max ? track.right - center : center - track.left) - radius,
+      fillOffset: fill.right - center,
+      tickOffset: tick.left + tick.width / 2 - center
+    };
+  }, toMax);
+  assert.ok(ends.gap <= 0, `exposed track beyond the thumb: ${ends.gap}px`);
+  assert.ok(Math.abs(ends.fillOffset) < 1, 'fill ends at the thumb');
+  assert.ok(Math.abs(ends.tickOffset) < 1, 'thumb stays centered on the selected label');
   assert.ok(await page.locator('#thinkBox').evaluate(box => box.scrollWidth <= box.clientWidth));
 }
 await page.tap('#modelBtn');
