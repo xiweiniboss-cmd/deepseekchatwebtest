@@ -1130,7 +1130,7 @@ body:has(#thinkBox.open) :is(#dsh-closure-pet,#dsh-closure-pet-sticker) {z-index
 #effortWrap[data-effort=high] {--picker-ink:#bdc5ff;--picker-blue:#767efe}
 #effortWrap[data-effort=max] {--picker-ink:#d2bcff;--picker-blue:#9764f7}
 #thinkBox {
-  --gutter:22px;
+  --gutter:22px;--track-radius:12px;--track-inset:calc(var(--gutter) - var(--track-radius));
   position:absolute;z-index:55;right:clamp(0px, 100% - 282px, 54px);bottom:calc(100% + 9px);width:min(260px,100vw - 24px);
   padding:7px 12px 8px;overflow:auto;overscroll-behavior:contain;scrollbar-width:none;
   isolation:isolate;border:1px solid #d6e6ff47;border-radius:22px;
@@ -1181,22 +1181,26 @@ body:has(#thinkBox.open) :is(#dsh-closure-pet,#dsh-closure-pet-sticker) {z-index
 #effortName {font-size:16px;line-height:21px;letter-spacing:.02em;font-weight:650;color:var(--picker-ink)}
 #modelBtn > span {display:flex;align-items:center;justify-content:center;gap:2px;font-size:13px}
 #thinkBox #modelBtn svg {width:11px;height:11px;opacity:.8}
-#effortRail {--progress:var(--drag,var(--p));position:relative;height:44px;cursor:pointer;overflow:hidden}
+/* 原生滑块保留 44px 触控区，让两端的圆钮与轨道圆头同心，刻度也随之对齐。 */
+@media (forced-colors:none) {
+  #effortRail,#effortTicks {margin-inline:calc(-1 * var(--track-inset))}
+}
+#effortRail {--progress:var(--drag,var(--p));position:relative;height:calc(2 * var(--gutter));cursor:pointer;overflow:hidden}
 #effortRail > span {pointer-events:none;position:absolute}
 .effort-track {
-  inset:10px 0;overflow:hidden;border-radius:99px;background:#a8b6db30;
+  inset:var(--track-inset);overflow:hidden;border-radius:99px;background:#a8b6db30;
   box-shadow:inset 0 1px 3px #02051240,inset 0 0 0 1px #d4e5ff10
 }
 .effort-fill {
   position:absolute;inset:0;overflow:hidden;
-  transform:translateX(calc((100% - 2 * var(--gutter)) * (var(--progress) - 1) - var(--gutter)));
+  transform:translateX(calc((100% - 2 * var(--track-radius)) * (var(--progress) - 1) - var(--track-radius)));
   background:var(--picker-blue);box-shadow:inset 0 1px #d8f0ff4d
 }
 [data-effort=high] .effort-fill,[data-effort=max] .effort-fill {background:linear-gradient(100deg,#1696ff 25%,#7877fd)}
 /* 跟随原生滑块的填充层裁切光带，拖到中途不会越过圆钮。 */
 .effort-glow,.effort-stars {position:absolute;inset:0;opacity:0}
 .effort-glow {
-  background:linear-gradient(102deg,#214fd5 var(--gutter),#573ee2 36%,#9b43f1 68%,#7841eb);
+  background:linear-gradient(102deg,#214fd5 var(--track-radius),#573ee2 36%,#9b43f1 68%,#7841eb);
   box-shadow:inset 0 1px 1px #d8f0ff38,inset 0 -1px 2px #150b5440
 }
 .effort-glow::before {
@@ -1208,7 +1212,7 @@ body:has(#thinkBox.open) :is(#dsh-closure-pet,#dsh-closure-pet-sticker) {z-index
 }
 [data-effort=max] :is(.effort-glow,.effort-stars) {opacity:1}
 [data-effort=max] .effort-dots {opacity:0}
-.effort-stars {left:var(--gutter)}
+.effort-stars {left:var(--track-radius)}
 .effort-stars i {
   position:absolute;left:calc(var(--x) * 1%);width:2px;height:2px;border-radius:50%;background:#fff;
   opacity:.6;box-shadow:0 0 2px #ffebff77
@@ -1243,7 +1247,7 @@ body:has(#thinkBox.open) :is(#dsh-closure-pet,#dsh-closure-pet-sticker) {z-index
 }
 #effortSlider::-webkit-slider-thumb {-webkit-appearance:none;appearance:none;width:44px;height:44px}
 #effortSlider::-moz-range-thumb {width:44px;height:44px;border:0}
-#effortRail:has(:focus-visible) {outline:2px solid var(--picker-ink);outline-offset:0;border-radius:99px}
+#effortRail:has(:focus-visible) {outline:2px solid var(--picker-ink);outline-offset:-2px;border-radius:99px}
 #effortTicks {display:flex;justify-content:space-between;margin-top:-4px}
 #effortTicks button {width:44px;min-height:30px;font-size:12px;color:#b8c2d8}
 #effortTicks button[aria-pressed=true] {color:var(--picker-ink);font-weight:600}

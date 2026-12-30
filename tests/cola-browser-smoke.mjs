@@ -1206,6 +1206,10 @@ async function checkModelPicker(){
   await slider.press('End');
   assert.equal(await trigger.getAttribute('aria-label'),'模型与推理等级，V4 Pro，最高');
   assert.equal(await loc('.effort-glow').evaluate(el=>getComputedStyle(el).opacity),'1');
+  assert.ok(await loc('.effort-thumb').evaluate(thumb=>{
+   const track=document.querySelector('.effort-track').getBoundingClientRect();
+   return Math.abs(track.right-track.height/2-thumb.getBoundingClientRect().left)<1;
+  }),'End key centers the thumb on the right rounded end of the track');
   assert.deepEqual(await movingLights(),[]);
   await loc('#effortReset').click();
   assert.deepEqual(await prefs(),[flash,'off','1']);
