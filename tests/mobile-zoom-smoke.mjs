@@ -55,7 +55,11 @@ const cdp = await ctx.newCDPSession(page);
 // Real touch drags both ways. A transformed thumb must not widen the popover.
 await page.tap('#effortBtn');
 await page.locator('#effortRail').waitFor();
-await page.evaluate(() => Promise.all(document.querySelector('#thinkBox').getAnimations({subtree:true}).map(a => a.finished)));
+// The maximum setting has a continuous light effect. Only wait for the panel and thumb to settle.
+const settlePicker = () => page.locator('#thinkBox').evaluate(box => Promise.all(
+  box.getAnimations({ subtree: true }).filter(a => Number.isFinite(a.effect.getComputedTiming().endTime)).map(a => a.finished)
+));
+await settlePicker();
 const rail = await page.locator('#effortRail').boundingBox();
 const moveRail = (type, fraction) => cdp.send('Input.dispatchTouchEvent', {
   type, touchPoints: type === 'touchEnd' ? [] : [{ x: rail.x + 22 + fraction * (rail.width - 44), y: rail.y + rail.height / 2 }]
@@ -71,8 +75,15 @@ for (const toMax of [true, false]) {
   await moveRail('touchEnd');
   assert.equal(await page.locator('#effortRail.dragging').count(), 0);
   await page.waitForFunction(max => document.querySelector('#effortSlider').value === (max ? '3' : '0'), toMax);
-  await page.evaluate(() => Promise.all(document.querySelector('#thinkBox').getAnimations({subtree:true}).map(a => a.finished)));
+  await settlePicker();
   assert.equal(await page.locator('#effortMaxHint').isVisible(), toMax);
+  assert.equal(await page.locator('.effort-stars').evaluate(el => getComputedStyle(el).opacity), toMax ? '1' : '0');
+  assert.equal(await page.locator('.effort-dots').evaluate(el => getComputedStyle(el).opacity), toMax ? '0' : '1');
+  assert.ok(await page.evaluate(() => {
+    const fill = document.querySelector('.effort-fill').getBoundingClientRect();
+    const thumb = document.querySelector('.effort-thumb').getBoundingClientRect();
+    return Math.abs(fill.right - thumb.left) < 1;
+  }), 'fill ends at the thumb');
   assert.ok(await page.locator('#thinkBox').evaluate(box => box.scrollWidth <= box.clientWidth));
 }
 await page.tap('#modelBtn');
