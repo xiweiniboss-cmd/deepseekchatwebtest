@@ -358,6 +358,7 @@ try {
  await until(()=>saves.find(s=>s.messages[0].content==='Conversation B'&&s.messages.length===2));
  const rec=saves.find(s=>s.messages[0].content==='Conversation B'&&s.messages.length===2);
  assert.equal(rec.messages[1].content,'保存这段部分回复');
+ assert.equal(rec.messages[1].model,requests[1].model);
  assert(!await pg.locator('#chat').textContent().then(x=>x.includes('保存这段部分回复')));
  let release;deferred.set('slowaa',new Promise(r=>release=r));
  conversations.set('slowaa',[{role:'user',content:'旧返回'}]);
@@ -883,6 +884,7 @@ try {
  await checkModelPicker();
  await checkTranscript();
  await checkChatTools();
+ await checkHistory();
 } finally {await browser.close();server.close();}
 
 // Reuse the local fixtures. No real credentials, clipboard contents or inference requests.
@@ -895,17 +897,16 @@ async function checkHeader(){
   await pg.evaluate(()=>{authUser='WWWWWWWW';syncAccountBadge()});
   assert.equal(await loc('#userBadge').getAttribute('aria-label'),'用户中心 · WWWWWWWW');
   assert.equal(await loc('#userBadge').getAttribute('data-initial'),'W');
-  // The widest valid username, a long estimate and the final rate must fit
-  // without changing the row height or the touch targets.
+  // Rate updates still feed the pet, without changing the header or its hit targets.
   for (const width of [280,320,340,360,374,375,390,396,560,561,640,641,760,761,1024,1440]){
    await pg.setViewportSize({width,height:844});
    const fits=await pg.evaluate(()=>{
-    const header=document.getElementById('siteHeader'),rate=document.getElementById('tokRateBar');
+    const header=document.getElementById('siteHeader');
     const buttons=[...header.querySelectorAll('button')],height=header.offsetHeight;
     return [null,99999,45].every(value=>{
      setDialogRate(value,1000,value===99999);
-     if(header.scrollWidth>header.clientWidth || header.offsetHeight!==height || rate.scrollWidth>rate.clientWidth+1) return false;
-     let right=Math.max(header.querySelector('h1').getBoundingClientRect().right,rate.getBoundingClientRect().right);
+     if(header.scrollWidth>header.clientWidth || header.offsetHeight!==height || header.textContent.includes('tok/s')) return false;
+     let right=header.querySelector('h1').getBoundingClientRect().right;
      const top=buttons[0].getBoundingClientRect().top;
      return buttons.length===4 && buttons.every(btn=>{
       const r=btn.getBoundingClientRect(),target=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
@@ -917,7 +918,7 @@ async function checkHeader(){
    });
    assert.ok(fits,'header fit and hit targets at '+width);
   }
-  assert.equal(await loc('#tokRateBar').textContent(),'45.0 tok/s');
+  assert.equal(await loc('#tokRateBar').count(),0);
   assert.equal(await pg.evaluate(()=>colaTokRate().label),'速率 45.0 tok/s');
   assert.equal(await loc('#accountName').isVisible(),true);
   await pg.setViewportSize({width:320,height:568});
@@ -945,7 +946,7 @@ async function checkHeader(){
   assert.equal(await loc('#input').inputValue(),'保留输入');
   await loc('#newBtn').tap();
   await loc('.starter').first().waitFor();
-  assert.equal(await loc('#tokRateBar').isVisible(),false);
+  assert.equal(await pg.evaluate(()=>colaTokRate()),null);
   assert.equal(await pg.evaluate(()=>/[\p{Extended_Pictographic}]/u.test(document.querySelector('header').textContent)),false);
   await pg.evaluate(()=>doLogout());
   assert.equal(await loc('#userBadge').isVisible(),false);
@@ -1307,5 +1308,98 @@ async function checkTranscript(){
   assert.equal(await pg.evaluate(()=>/[\p{Extended_Pictographic}]/u.test(document.querySelector('#chat').textContent+document.querySelector('#inputBar').textContent)),false);
   assert.deepEqual(errors,[]);
   console.log('PASS transcript: streamed reasoning, keyboard, files, literal markup, raw copy, receipts and retry actions.');
+ } finally { await ctx.close(); }
+}
+
+async function checkHistory(){
+ const {pg,ctx,errors}=await page({touch:true});
+ const loc=s=>pg.locator(s);
+ const flash='deepseek-v4-flash', pro='deepseek-v4-pro', start=streams.length;
+ const labels=()=>loc('.msg.ai .msg-model').allTextContents();
+ try {
+  await loc('.starter').first().waitFor();
+  await pg.evaluate(id=>setModel(id),flash);
+  for (const [i,model] of [flash,pro].entries()) {
+   await loc('#input').fill(i ? '再补充一些' : '旅行清单');
+   await loc('#sendBtn').tap();
+   await until(()=>streams.length===start+i+1);
+   assert.equal(requests[start+i].model,model);
+   assert.ok(requests[start+i].messages.every(m=>!('model' in m)));
+   // Changing the next model during generation must not relabel this reply.
+   await pg.evaluate(id=>setModel(id),i ? flash : pro);
+   assert.equal(await loc('.msg-model').last().textContent(),i ? 'V4 Pro' : 'V4.1 Flash');
+   streams[start+i].add(i ? '带好雨伞。' : '先准备证件。');
+   streams[start+i].end();
+   await pg.waitForFunction(()=>!sending);
+  }
+  await pg.evaluate(()=>flushConversation(activeConv));
+  const id=await pg.evaluate(()=>activeConv.id);
+  await until(()=>conversations.get(id)?.length===4);
+  assert.deepEqual(conversations.get(id).map(m=>m.model),[undefined,flash,undefined,pro]);
+  const daysAgo=n=>{const d=new Date();d.setDate(d.getDate()-n);d.setHours(12,30,0,0);return +d;};
+  const other='old-history';
+  conversations.set(other,[{role:'assistant',content:'旧对话没有型号',t:daysAgo(10)}]);
+  const records=[
+   {id,title:'旅行清单',t:daysAgo(0)},
+   {id:other,title:'<b>昨天</b>',t:daysAgo(1)},
+   {id:'week',title:'很长的标题也应该看到完整的搜索结果 [.*]',t:daysAgo(5)},
+   {id:'month',title:'一份旧清单',t:daysAgo(10)}
+  ];
+  let offline=false,failDelete=true,deleted=0;
+  await pg.route('**/api/convs',r=>r.fulfill({json:offline ? {ok:false} : {ok:true,convs:records}}));
+  await pg.route('**/api/conv?*',r=>{
+   if (r.request().method()!=='DELETE') return r.continue();
+   deleted++;
+   if (!failDelete) records.splice(records.findIndex(x=>x.id===new URL(r.request().url()).searchParams.get('id')),1);
+   return r.fulfill({json:{ok:!failDelete}});
+  });
+  await pg.reload();
+  await loc('.msg-model').nth(1).waitFor();
+  assert.deepEqual(await labels(),['V4.1 Flash','V4 Pro']);
+  assert.equal(await loc('.msg.user .msg-model').count(),0);
+  assert.doesNotMatch(await loc('#siteHeader').textContent(),/tok\/s/);
+  await pg.emulateMedia({reducedMotion:'reduce'});
+  await loc('#histBtn').tap();
+  await loc('#histWrap[open] #histList:not([aria-busy])').waitFor();
+  assert.deepEqual((await loc('#histList h3').allTextContents()).slice(0,3),['今天','昨天','过去 7 天']);
+  assert.match(await loc('#histList h3').last().textContent(),/^\d+ 年 \d+ 月$/);
+  assert.equal(await loc('.hist-open[aria-current=true] .t').textContent(),'旅行清单');
+  assert.equal(await loc('.hist-open b').count(),0);
+  assert.equal(await loc('#histSummary').textContent(),'4');
+  await loc('#histSearch').fill('[.*]');
+  assert.equal(await loc('#histSummary').textContent(),'1');
+  assert.equal(await loc('.hist-open mark').textContent(),'[.*]');
+  assert.ok(await loc('.hist-open .t').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await loc('#histClear').tap();
+  const trash=loc('[data-id="week"] .del');
+  await trash.tap();
+  assert.equal(await loc('#histRemoveTitle').textContent(),records[2].title);
+  await pg.keyboard.press('Escape');
+  await loc('#histConfirm').waitFor({state:'hidden'});
+  assert.equal(deleted,0);
+  await trash.tap();
+  await loc('#histConfirm button[value=delete]').tap();
+  await loc('#histError').waitFor();
+  assert.equal(deleted,1);
+  assert.ok(await trash.isEnabled());
+  failDelete=false;
+  await trash.tap();
+  await loc('#histConfirm button[value=delete]').tap();
+  await trash.waitFor({state:'detached'});
+  assert.equal(deleted,2);
+  assert.equal(await loc('#histSummary').textContent(),'3');
+  await loc('[data-id="old-history"] .hist-open').tap();
+  await pg.waitForFunction(()=>activeConv.id==='old-history');
+  assert.deepEqual(await labels(),[]);
+  offline=true;
+  await loc('#histBtn').tap();
+  await loc('#histRetry').waitFor();
+  assert.equal(await loc('.hist-open').count(),3);
+  offline=false;
+  await loc('#histRetry').tap();
+  await loc('#histList:not([aria-busy])').waitFor();
+  assert.equal(await loc('#histError').isVisible(),false);
+  assert.deepEqual(errors,[]);
+  console.log('PASS reply models across streaming and reload, legacy history, dates, literal highlights, cancellation, deletion and retry.');
  } finally { await ctx.close(); }
 }
