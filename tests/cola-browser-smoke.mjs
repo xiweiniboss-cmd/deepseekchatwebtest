@@ -879,12 +879,84 @@ try {
  console.log('PASS real Chromium login/chat: login, guest and chat challenges share one key and SDK. Guest widget is removed on login.');
  await login.ctx.close();
  needsChallenge=false;
+ await checkHeader();
  await checkModelPicker();
  await checkTranscript();
  await checkChatTools();
 } finally {await browser.close();server.close();}
 
 // Reuse the local fixtures. No real credentials, clipboard contents or inference requests.
+async function checkHeader(){
+ const {pg,ctx,errors}=await page({touch:true,viewport:{width:390,height:844}});
+ const loc=s=>pg.locator(s);
+ try {
+  await loc('#userBadge').waitFor();
+  await pg.evaluate(()=>document.fonts.ready);
+  await pg.evaluate(()=>{authUser='WWWWWWWW';syncAccountBadge()});
+  assert.equal(await loc('#userBadge').getAttribute('aria-label'),'用户中心 · WWWWWWWW');
+  assert.equal(await loc('#userBadge').getAttribute('data-initial'),'W');
+  // The widest valid username, a long estimate and the final rate must fit
+  // without changing the row height or the touch targets.
+  for (const width of [280,320,340,360,374,375,390,396,560,561,640,641,760,761,1024,1440]){
+   await pg.setViewportSize({width,height:844});
+   const fits=await pg.evaluate(()=>{
+    const header=document.getElementById('siteHeader'),rate=document.getElementById('tokRateBar');
+    const buttons=[...header.querySelectorAll('button')],height=header.offsetHeight;
+    return [null,99999,45].every(value=>{
+     setDialogRate(value,1000,value===99999);
+     if(header.scrollWidth>header.clientWidth || header.offsetHeight!==height || rate.scrollWidth>rate.clientWidth+1) return false;
+     let right=Math.max(header.querySelector('h1').getBoundingClientRect().right,rate.getBoundingClientRect().right);
+     const top=buttons[0].getBoundingClientRect().top;
+     return buttons.length===4 && buttons.every(btn=>{
+      const r=btn.getBoundingClientRect(),target=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+      const ok=r.left>=right && r.right<=innerWidth && r.top===top && r.width>=44 && r.height>=44 && btn.contains(target);
+      right=r.right;
+      return ok;
+     });
+    });
+   });
+   assert.ok(fits,'header fit and hit targets at '+width);
+  }
+  assert.equal(await loc('#tokRateBar').textContent(),'45.0 tok/s');
+  assert.equal(await pg.evaluate(()=>colaTokRate().label),'速率 45.0 tok/s');
+  assert.equal(await loc('#accountName').isVisible(),true);
+  await pg.setViewportSize({width:320,height:568});
+  assert.equal(await loc('#accountName').isVisible(),false);
+  assert.equal(await loc('#newBtn span').isVisible(),false);
+  await loc('#input').fill('保留输入');
+  await loc('#histBtn').tap();
+  await loc('#histWrap[open]').waitFor();
+  await pg.keyboard.press('Escape');
+  await loc('#histWrap').waitFor({state:'hidden'});
+  await loc('#noticeBtn').focus();
+  await pg.keyboard.press('Enter');
+  await loc('#noticeWrap[open]').waitFor();
+  assert.ok(await loc('#noticeWrap').evaluate(el=>el.contains(document.activeElement)));
+  await pg.keyboard.press('Escape');
+  await loc('#noticeWrap').waitFor({state:'hidden'});
+  assert.equal(await pg.evaluate(()=>document.activeElement.id),'noticeBtn');
+  await loc('#noticeBtn').tap();
+  await loc('#noticeOk').tap();
+  await loc('#noticeWrap').waitFor({state:'hidden'});
+  await loc('#userBadge').tap();
+  assert.equal(await loc('#uinfoName').textContent(),'WWWWWWWW');
+  await pg.keyboard.press('Escape');
+  await loc('#userModal').waitFor({state:'hidden'});
+  assert.equal(await loc('#input').inputValue(),'保留输入');
+  await loc('#newBtn').tap();
+  await loc('.starter').first().waitFor();
+  assert.equal(await loc('#tokRateBar').isVisible(),false);
+  assert.equal(await pg.evaluate(()=>/[\p{Extended_Pictographic}]/u.test(document.querySelector('header').textContent)),false);
+  await pg.evaluate(()=>doLogout());
+  assert.equal(await loc('#userBadge').isVisible(),false);
+  assert.equal(await loc('#userBadge').getAttribute('data-initial'),'');
+  assert.equal(await loc('#userBadge').getAttribute('aria-label'),'用户中心');
+  assert.equal(await loc('#accountName').textContent(),'');
+  assert.deepEqual(errors,[]);
+  console.log('PASS responsive header: hit targets, account, rate, drafts, history, announcements, focus and new chat.');
+ } finally {await ctx.close();}
+}
+
 async function checkChatTools(){
  const {pg,ctx,errors}=await page({touch:true});
  pg.setDefaultTimeout(7000);
