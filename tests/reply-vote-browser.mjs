@@ -23,7 +23,7 @@ try {
   const page=await ctx.newPage();
   await page.addInitScript(()=>{
     localStorage.ds_token='demo'; localStorage.ds_user='demo'; localStorage.ds_flash_1214_seen='1';
-    localStorage.ds_notice_ver='V2.0-christmas-2026';
+    localStorage.ds_notice_ver='new-year-2027';
   });
   await page.goto(origin+'/');
   await page.locator('.starter').first().waitFor();

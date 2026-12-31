@@ -32,15 +32,39 @@ body{ margin:0; background:var(--bg); color:var(--text); font-family:-apple-syst
 }
 #noticeWrap::backdrop{ background:#040817a8; }
 #noticeTitle{ margin:0 0 14px; font-size:19px; font-weight:650; line-height:1.4; outline:0; }
-#christmasNotice{
-  margin:0 0 14px; padding:12px 14px; border:1px solid #cac2ff24; border-radius:15px;
-  color:#dfe6fc; background:linear-gradient(135deg,#919bff1f,#b1a3ff0e);
+#newYear h3{
+  margin:0 0 16px; padding:4px 0 15px; text-align:center; color:#fff1bf;
+  font-size:22px; letter-spacing:.13em; line-height:1.35;
+  border:1px solid #dfc4ff36; border-radius:15px;
+  background:radial-gradient(ellipse at 50% 115%,#973f7866,transparent 72%),linear-gradient(155deg,#141636,#382c69);
 }
-#christmasNotice strong{ font-size:15px; color:#e6deff; }
-#christmasNotice p{ margin:7px 0 0; }
-#christmasNotice b{ color:#fff; white-space:nowrap; }
-#noticeWrap ol{ margin:0; padding-left:20px; color:#dfe6fc; }
-#noticeWrap li+li{ margin-top:4px; }
+#newYear svg{ display:block; width:100%; margin-bottom:3px; }
+.year-digits{ filter:drop-shadow(0 4px #bd4d51) drop-shadow(0 5px #190e38); }
+#newYear p{ margin:8px 0; font-size:15px; }
+#newYear p+p{ text-wrap:balance; color:#becee9; font-size:13px; }
+#newYear b{ color:#ffdb90; white-space:nowrap; }
+@media (prefers-reduced-motion:no-preference){
+  #noticeWrap[open] .year-digits > *{ animation:year-pop .64s ease-out backwards; }
+  #noticeWrap[open] .year-digits > :nth-child(2){ animation-delay:.11s; }
+  #noticeWrap[open] .year-digits > :nth-child(3){ animation-delay:.22s; }
+  #noticeWrap[open] .year-digits > :nth-child(4){ animation-delay:.33s; }
+  #noticeWrap[open] .year-star{
+    transform-box:fill-box; transform-origin:center;
+    animation:year-twinkle 1.1s .45s ease-in-out 2 backwards;
+  }
+  #noticeWrap[open] .year-star:nth-child(2){ animation-delay:.8s; }
+}
+@keyframes year-pop{
+  from{ opacity:0; transform:translateY(24px); }
+  55%{ opacity:1; transform:translateY(-8px); }
+  78%{ transform:translateY(3px); }
+  to{ transform:translateY(0); }
+}
+@keyframes year-twinkle{
+  0%,100%{ transform:scale(1); }
+  45%{ transform:scale(.35) rotate(45deg); opacity:.45; }
+  75%{ transform:scale(1.2) rotate(90deg); }
+}
 #noticeWrap .nrow{ display:flex; align-items:center; gap:8px; margin:5px 0; min-height:44px; font-size:13px; color:#becce4; cursor:pointer; }
 #noticeHide{ width:17px; height:17px; margin:0; accent-color:#829eff; }
 #noticeOk{ width:100%; border:0; border-radius:22px; min-height:44px; font:600 15px var(--dialog-font,system-ui,sans-serif); background:#deebff; color:#14213b; cursor:pointer; }

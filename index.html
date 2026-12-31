@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>可乐站·DeepSeek</title>
 <link rel="icon" href="/favicon.ico" type="image/x-icon">
-<link rel="stylesheet" href="/closure-on-cola.css?v=20261231-2">
+<link rel="stylesheet" href="/closure-on-cola.css?v=20270101-1">
 <link rel="stylesheet" href="/welcome/entry.css?v=8">
 <link rel="stylesheet" href="/pet-feedback.css?v=20261227-guest">
 </head>
@@ -192,16 +192,39 @@
 </dialog>
 <dialog id="noticeWrap" aria-labelledby="noticeTitle">
   <h2 id="noticeTitle" tabindex="-1" autofocus>公告</h2>
-  <section id="christmasNotice" hidden>
-    <strong>圣诞福利 · 每周额度 10 倍</strong>
-    <p>全站用户每周额度从 ¥1.00 提升至 <b>¥10.00</b>。12 月 24 日已为大家额外重置一次额度，12 月 28 日周一零点再补满至 ¥10.00。</p>
-    <p>点击右上角的头像，看看换上紫色流光和紫白粒子的余额进度条吧！</p>
-    <p>北京时间 2027 年 1 月 1 日 00:00 起，每周额度恢复为 ¥1.00，当周已用金额仍计入额度。</p>
+  <section id="newYear">
+    <h3>
+      <svg viewBox="0 0 320 94" role="img" aria-label="2027">
+        <defs>
+          <linearGradient id="yearGold" x2="0" y2="1">
+            <stop stop-color="#fffde5"/><stop offset=".48" stop-color="#ffe9a4"/>
+            <stop offset=".49" stop-color="#ffc466"/><stop offset="1" stop-color="#ff945e"/>
+          </linearGradient>
+          <path id="yearTwo" d="M0 8H8V0H40V8H48V32H40V40H16V48H48V60H0V36H8V28H32V12H16V20H0Z"/>
+          <path id="yearSpark" d="M-2-10H2V-4H4V-2H10V2H4V4H2V10H-2V4H-4V2H-10V-2H-4V-4H-2Z"/>
+        </defs>
+        <g fill="#a6efff">
+          <use class="year-star" href="#yearSpark" x="20" y="36"/>
+          <use class="year-star" href="#yearSpark" x="286" y="65"/>
+          <path d="M37 14h4v4h-4zM11 62h4v4h-4zM310 44h4v4h-4zM268 8h4v4h-4z"/>
+        </g>
+        <g fill="#ffacd5">
+          <use class="year-star" href="#yearSpark" x="299" y="22"/>
+          <use class="year-star" href="#yearSpark" x="35" y="70"/>
+          <path d="M9 10h4v4H9zM310 80h4v4h-4zM274 35h4v4h-4z"/>
+        </g>
+        <g transform="translate(52 14)" fill="url(#yearGold)" class="year-digits">
+          <use href="#yearTwo"/>
+          <path fill-rule="evenodd" d="M56 8H64V0H96V8H104V52H96V60H64V52H56ZM72 12V48H88V12Z"/>
+          <use href="#yearTwo" x="112"/>
+          <path d="M168 0H216V24H208V36H200V48H192V60H176V44H184V32H192V20H200V12H168Z"/>
+        </g>
+      </svg>
+      新年快乐！
+    </h3>
+    <p>已给每位用户发放 <b>1 张重置卡</b>。<br>使用后可将额度恢复至 <b>100%</b>。</p>
+    <p>点击右上角头像，长按重置卡按钮 5 秒即可使用。</p>
   </section>
-  <ol>
-    <li>已更新可露希尔主题</li>
-    <li>优化了许多运行逻辑，运行更加流畅</li>
-  </ol>
   <label class="nrow"><input type="checkbox" id="noticeHide"> 下次不再显示</label>
   <button type="button" id="noticeOk">我知道了</button>
   <small>当前网站版本 V2.0</small>
@@ -590,12 +613,12 @@
 bindLogin();
 bindResetCard();
 // ---------- 进站公告 ----------
-var NOTICE_VER = 'V2.0'; // 每次更新公告改这个版本号，所有人都会再看到一次
+var NOTICE_VER = 'new-year-2027'; // 每次更新公告改这个版本号，所有人都会再看到一次
 var christmasNoticeEnd = Date.parse('2027-01-01T00:00:00+08:00');
 function syncChristmasNotice(){
   var now = Date.now();
   var active = now >= Date.parse('2026-12-24T11:27:08+08:00') && now < christmasNoticeEnd;
-  for (const id of ['christmasNotice', 'entryHoliday', 'entryHolidayRate']) {
+  for (const id of ['entryHoliday', 'entryHolidayRate']) {
     document.getElementById(id).hidden = !active;
   }
   return active;
@@ -617,11 +640,10 @@ function closeNotice(){
 (function(){
   var seen = '';
   try { seen = localStorage.getItem('ds_notice_ver') || ''; } catch(e){}
-  var holidayVersion = NOTICE_VER + '-christmas-2026';
   var holiday = syncChristmasNotice();
   if (holiday) setTimeout(syncChristmasNotice, Math.max(0, christmasNoticeEnd - Date.now()));
   // 等用户进入聊天再显示公告，不遮挡介绍、登录或人机验证。
-  noticePending = seen !== holidayVersion && (holiday || seen !== NOTICE_VER);
+  noticePending = seen !== NOTICE_VER;
   $('noticeWrap').oncancel = function(event){
     event.preventDefault();
     closeNotice();
@@ -629,7 +651,7 @@ function closeNotice(){
   };
   $('noticeOk').onclick = function(){
     try {
-      if (document.getElementById('noticeHide').checked) localStorage.setItem('ds_notice_ver', syncChristmasNotice() ? holidayVersion : NOTICE_VER);
+      if (document.getElementById('noticeHide').checked) localStorage.setItem('ds_notice_ver', NOTICE_VER);
     } catch(e){}
     closeNotice();
     offerFlashOnEntry();

@@ -91,7 +91,7 @@ async function page(options={}){
  await ctx.addInitScript(({login,sprite,saveData,firstVisit})=>{
    if(login){localStorage.setItem('ds_token','fixture-token');localStorage.setItem('ds_user','tester');}
    if(!firstVisit) localStorage.ds_flash_1214_seen='1';
-   if(!firstVisit) localStorage.setItem('ds_notice_ver','V2.0-christmas-2026');
+   if(!firstVisit) localStorage.setItem('ds_notice_ver','new-year-2027');
    if(sprite) window.__dshForceSafariAlpha=true;
    Object.defineProperty(navigator,'connection',{value:{saveData,effectiveType:'4g'}});
  },{firstVisit:options.firstVisit,login:!options.loginForm,sprite:!!options.sprite,saveData:!!options.saveData});
@@ -839,6 +839,9 @@ try {
   await pg.locator('#regBtn').click();
   assert.equal((await registration).postDataJSON().action,'register');
   await pg.locator('#noticeOk').waitFor();
+  assert.equal(await pg.locator('#newYear .year-digits > *').count(),4);
+  assert.equal(await pg.locator('#newYear svg').getAttribute('aria-label'),'2027');
+  assert.match(await pg.locator('#newYear').textContent(),/新年快乐！[\s\S]*1 张重置卡[\s\S]*100%/);
   assert.equal(await pg.locator('#loginWrap').isVisible(),false);
   await until(()=>seen.slice(startTour).some(([,url])=>url==='/bg-closure-v2.jpg'));
   assert.equal(await pg.locator('.entry-frame canvas').count(),0);
