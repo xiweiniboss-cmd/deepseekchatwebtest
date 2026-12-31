@@ -10,9 +10,9 @@ function mountFeedback({session = false, challenge = false, unread = 0, guest = 
   let change, seq = 0, hideCount = 0, x = 100, reads = 0, captcha;
   const node = (id='') => {
     const classes = new Set(), events = new Map();
-    return { id, open:id === 'loginWrap' && guest, style:{},
+    return { id, open:id === 'loginWrap' && guest, style:{setProperty(k,v){this[k]=v;}},
       showModal(){this.open=true;},close(){this.open=false;},setAttribute(k,v){this[k]=v;},
-      toggleAttribute(k,on){if(on)this[k]='';else delete this[k];}, value:'', hidden:id === 'clPetPrompt', offsetWidth:150, offsetHeight:65, children:[],
+      toggleAttribute(k,on){if(on)this[k]='';else delete this[k];}, value:'', hidden:['clPetPrompt','clChatTsWrap'].includes(id), offsetWidth:150, offsetHeight:65, children:[],
       classList:{add:c=>classes.add(c),remove:c=>classes.delete(c),contains:c=>classes.has(c),toggle(c,on){if(on)classes.add(c);else classes.delete(c);}},
       appendChild(a){this.children.push(a);return a;}, querySelector(){return null;}, focus(){}, removeAttribute(){},
       contains(target){return target === this || this.children.includes(target);},
@@ -147,8 +147,10 @@ test('首屏游客不读取会员会话，发信后单独保存，未读只提�
 test('登录切换隔离游客草稿、异步回复和已关闭的验证码',async()=>{
   const h=mountFeedback({guest:true,challenge:true});
   h.el('entryChat').onclick();await settle();
-  const stale=h.captcha;
+  assert.equal(h.captcha,undefined,'empty conversation does not request a challenge');
   h.el('clChatInput').value='guest draft';
+  h.el('clChatInput').fire('input');await settle();
+  const stale=h.captcha;
   h.el('clChatForm').fire('submit',{preventDefault(){}});
   await settle();h.setGuest(false);await settle();
   assert.equal(h.el('clChatWrap').open,false);
@@ -179,4 +181,18 @@ test('游客发送完成时若已登录，只归档到游客会话，不替换�
   assert.equal(h.el('clChatInput').value,'member draft');
   assert.equal(h.storage.has('cl_chat_sess_deepseek_v1'),false);
   assert.equal(JSON.parse(h.storage.get('cl_chat_guest_deepseek_v1')).sessionId,'ch_guest_late');
+});
+
+test('人机验证等待时改写消息，验证完成后不自动发送已编辑的草稿',async()=>{
+  const h=mountFeedback({challenge:true});
+  h.el('clOpenChatBtn').onclick();await settle();
+  const input=h.el('clChatInput');
+  input.value='原消息';input.fire('input');await settle();
+  h.el('clChatForm').fire('submit',{preventDefault(){}});await settle();
+  input.value='改过的消息';input.fire('input');
+  h.captcha.callback('current-challenge');await settle();
+  assert.ok(!h.calls.some(c=>c.url==='/api/chat/send'));
+  assert.equal(input.value,'改过的消息');
+  assert.equal(h.el('clChatSendBtn').disabled,false);
+  assert.match(h.el('clToast').textContent,/重新发送/);
 });
