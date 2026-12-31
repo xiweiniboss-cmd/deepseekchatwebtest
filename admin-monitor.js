@@ -103,10 +103,7 @@
     if (busy) return;
     busy = refresh.disabled = probe.disabled = true;
     message.textContent = paid ? '正在检测三项服务，请稍候…' : '';
-    if (paid) {
-      probe.textContent = '检测中…';
-      window.loadBalance();
-    }
+    if (paid) probe.textContent = '检测中…';
     const controller = new AbortController();
     const timer = setTimeout(()=>controller.abort(), paid ? 30000 : 10000);
     try {
@@ -128,6 +125,7 @@
         e.name==='Error' ? e.message : '读取失败，请刷新数据';
     } finally {
       clearTimeout(timer);
+      if (paid) window.loadBalance();
       lastRead = Date.now();
       busy = refresh.disabled = false;
       tick();

@@ -16,12 +16,9 @@
 
   /* Core Atmospheric Surfaces */
   --bg: #070a11;
-  --bg-elevated: rgba(15, 21, 34, 0.86);
   --surface: linear-gradient(165deg, rgba(21, 29, 45, 0.86) 0%, rgba(12, 17, 28, 0.92) 100%);
-  --surface-solid: #101624;
   --surface-inset: rgba(7, 11, 20, 0.78);
   --surface-hover: rgba(29, 41, 64, 0.92);
-  --surface-selected: rgba(14, 52, 74, 0.52);
 
   /* Crisp Hairline Borders & Specular Highlights */
   --border: rgba(148, 184, 228, 0.14);
@@ -51,7 +48,6 @@
   --amber: #f5b544;
   --amber-soft: rgba(245, 181, 68, 0.14);
   --crimson: #fb7185;
-  --crimson-strong: #e11d48;
   --crimson-soft: rgba(244, 63, 94, 0.15);
 
   /* Radii & Calibrated Bézier Curves */
@@ -1674,6 +1670,9 @@ select.fld {
   padding: 14px 16px;
 }
 
+.entry-details { min-width: 0; overflow-wrap: anywhere; }
+.entry-details .sm { margin-top: 5px; }
+
 .entry-tag {
   display: inline-flex;
   align-items: center;
@@ -1752,13 +1751,25 @@ select.fld {
 }
 
 .fb-txt {
+  white-space: pre-wrap;
   font-size: 14px;
   line-height: 1.7;
   color: var(--text);
   overflow-wrap: anywhere;
 }
 
+.fb-files {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+
+.fb-files > div + div { margin-top: 8px; }
+.fb-files :is(img, video) { max-width: 100%; border-radius: 8px; }
+
 .fb-expand {
+  min-height: 28px;
+  padding: 0;
+  background: none;
   display: inline-block;
   margin-top: 6px;
   font-size: 12.5px;
@@ -2300,7 +2311,6 @@ dialog::backdrop {
 .vote-down {color:var(--crimson);background:rgba(251,113,133,.12)}
 .vote-preview {font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .vote-body {padding:0 16px 8px;overflow-wrap:anywhere}
-#voteMore[hidden] {display:none}
 @media (max-width:520px) {
   #voteFilters {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
   #voteFilters #voteUser {max-width:none;width:100%}

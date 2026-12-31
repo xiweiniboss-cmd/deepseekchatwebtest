@@ -2422,22 +2422,32 @@ async function handleWeeklyBalance(request, env) {
 }
 
 async function handleAdminPricing(request, env){
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  if (request.method === 'GET') return json({ ok: true, pricing: await getPricing(env) });
+  if (!(await adminAuth(request, env))) return adminJson({ ok: false, error: '无权' }, 403);
+  if (request.method === 'GET') {
+    try { return adminJson({ok:true, pricing:await getPricing(env,true), defaults:DEFAULT_PRICING}); }
+    catch { return adminJson({ok:false,error:'价格读取失败，请重试'},503); }
+  }
   if (request.method === 'POST') {
     let body = {};
-    try { body = await request.json(); } catch { return json({ ok: false, error: '格式错误' }, 400); }
-    const num = function(v){ const n = parseFloat(v); return (isFinite(n) && n >= 0) ? n : 0; };
+    try { body = await request.json(); } catch { return adminJson({ ok: false, error: '格式错误' }, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return adminJson({ok:false,error:'格式错误'},400);
     const pr = {};
-    for (const k of PRICING_KEYS) pr[k] = (body[k] === undefined || body[k] === '') ? DEFAULT_PRICING[k] : num(body[k]);
-    if (!(pr.peak_mult >= 1)) pr.peak_mult = 1;
+    for (const key of PRICING_KEYS) {
+      const raw = body[key];
+      const value = typeof raw === 'number' || (typeof raw === 'string' && raw.trim()) ? Number(raw) : NaN;
+      if (!Number.isFinite(value) || value < 0 || (key === 'peak_mult' && value < 1))
+        return adminJson({ok:false,error:key === 'peak_mult' ? '高峰时段倍数不能小于 1' : '价格须为非负数字'},400);
+      pr[key] = value;
+    }
+    if (typeof body.holidays !== 'string' && !Array.isArray(body.holidays))
+      return adminJson({ok:false,error:'请提交节假日列表，可留空'},400);
     const hx = parseHolidaysEx(Array.isArray(body.holidays) ? body.holidays.join(',') : body.holidays);
     pr.holidays = hx.ok;
     try { await env.FEEDBACK_KV.put('pricing2', JSON.stringify(pr)); }
-    catch(e){ return json({ ok: false, error: '保存失败' }, 500); }
-    return json({ ok: true, pricing: pr, badHolidays: hx.bad });
+    catch(e){ return adminJson({ ok: false, error: '保存失败' }, 500); }
+    return adminJson({ ok: true, pricing: pr, badHolidays: hx.bad });
   }
-  return json({ ok: false, error: '方法错误' }, 405);
+  return adminJson({ ok: false, error: '方法错误' }, 405);
 }
 // Workers KV bulk text reads: <=100 unique keys per call. Preserve per-key isolation
 // on emulated bindings / oversized bulk responses without unbounded parallel work.
@@ -2451,7 +2461,7 @@ async function readAdminKeyBatch(kv, keys, strict=false) {
   const result = new Map();
   for (let i = 0; i < keys.length; i += 4) {
     await Promise.all(keys.slice(i, i + 4).map(async key => {
-      try { result.set(key, await kv.get(key)); } catch (e) { if (strict && /^(user|tokens)_/.test(key)) throw e; result.set(key, null); }
+      try { result.set(key, await kv.get(key)); } catch (e) { if (strict && /^(user|tokens|ban|blackip|blackdev)_/.test(key)) throw e; result.set(key, null); }
     }));
   }
   return result;
@@ -3071,7 +3081,7 @@ async function deleteAccounts(env, unames, self, generations, cleanupOnly=false)
 
 // ---------- DeepSeek 聊天代理 ----------
 
-// 模型与推理等级相互独立（Flash 和 Pro 都支持 关闭/小难梁/梁子/梁圣）：
+// 模型与推理等级相互独立（Flash 和 Pro 均支持快速/低/高/最高，Flash 带图时关闭推理）：
 //   model 只认白名单 flash/pro（其它一律按 flash）；
 //   effort=off → thinking disabled；low/high/max → thinking enabled + reasoning_effort（两个模型均支持 low/high/max，见 api-docs.deepseek.com/guides/thinking_mode）
 //   不带 effort 的旧版前端：按 model 走，思考模式用 API 默认（enabled/high）
@@ -4853,52 +4863,116 @@ async function checkBan(username, env){
     return d;
   } catch(e){ return null; }
 }
-async function handleAdminBans(request, env){
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  const out = [];
+// 封禁和黑名单共用分页、批量读取和写入回执。读取失败不能显示为「名单为空」。
+async function moderationList(kv, prefixes) {
+  const list = [];
+  let incomplete = false;
   try {
-    const list = await kv.list({ prefix: 'ban_' });
-    for (const k of list.keys) {
-      try {
-        const d = JSON.parse(await kv.get(k.name));
-        if (d.until && d.until < Date.now()) { await kv.delete(k.name); continue; }
-        out.push({ username: k.name.slice(4), days: d.days||0, reason: d.reason||'', until: d.until||0, t: d.t||0 });
-      } catch(e){}
+    for (const prefix of prefixes) {
+      let cursor;
+      do {
+        const page = await kv.list({ prefix, cursor });
+        for (let i = 0; i < page.keys.length; i += 100) {
+          const keys = page.keys.slice(i, i + 100).map(k => k.name);
+          const rows = await readAdminKeyBatch(kv, keys, true);
+          for (const key of keys) {
+            const raw = rows.get(key);
+            if (!raw) continue;
+            const value = key.slice(prefix.length);
+            // 旧黑名单可能仅存标记，仍应能看到对应 IP 或设备并解除。
+            let record;
+            try { record = JSON.parse(raw); } catch {}
+            const meta = {reason:record?.reason || '', t:record?.t || 0};
+            if (prefix === 'ban_') {
+              if (!record || typeof record !== 'object' || !record.until) { incomplete = true; continue; }
+              if (record.until <= Date.now()) continue;
+              list.push({...meta, username:value, days:record.days || 0, until:record.until || 0});
+            } else {
+              list.push({...meta, type:prefix === 'blackip_' ? 'ip' : 'device', value, username:record?.username || ''});
+            }
+          }
+        }
+        if (page.list_complete === false && (!page.cursor || page.cursor === cursor)) throw Error('Invalid list cursor');
+        cursor = page.list_complete ? undefined : page.cursor;
+      } while (cursor);
     }
-  } catch(e){}
-  out.sort((a,b) => b.t - a.t);
-  return json({ ok: true, list: out });
+    return adminJson({ok:true, incomplete, list:list.sort((a,b) => b.t - a.t)});
+  } catch {
+    return adminJson({ok:false, error:'名单读取失败，请刷新重试'}, 503);
+  }
+}
+
+// 先验证整批并按 KV 键去重。跨键写入不具备原子性，失败时明确返回已确认的数量。
+async function applyModeration(kv, changes) {
+  let applied = 0;
+  try {
+    for (const [key, value] of changes) {
+      if (value === null) await kv.delete(key);
+      else if (value.until) await kv.put(key, JSON.stringify(value), {expiration:Math.ceil(value.until / 1000)});
+      else await kv.put(key, JSON.stringify(value));
+      applied++;
+    }
+    return adminJson({ok:true, applied});
+  } catch {
+    return adminJson({ok:false, applied, error:'部分操作未确认，请刷新名单核对'}, 503);
+  }
+}
+function invalidModeration() {
+  return adminJson({ok:false, applied:0, error:'名单参数错误，每次限 1 至 100 条'}, 400);
+}
+async function handleAdminBans(request, env){
+  if (!(await adminAuth(request, env))) return adminJson({ok:false, error:'无权'}, 403);
+  return moderationList(env.FEEDBACK_KV, ['ban_']);
 }
 async function handleAdminBan(request, env){
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  const method = request.method;
-  if (method === 'POST') {
-    let body = {};
-    try { body = await request.json(); } catch { return json({ ok: false, error: '格式错误' }, 400); }
-    const bans = Array.isArray(body.bans) ? body.bans.slice(0,100) : [{ username: body.username, days: body.days, reason: body.reason }];
-    for (const b of bans) {
-      const username = String(b.username || '').trim().slice(0,32);
-      let days = parseInt(b.days) || 0;
-      if (!username || ![1,3,5,30,365].includes(days)) continue;
-      const reason = String(b.reason || '').trim().slice(0,100);
-      const until = Date.now() + days * 86400000;
-      await kv.put('ban_' + username, JSON.stringify({ days, reason, until, t: Date.now() }));
+  if (!(await adminAuth(request, env))) return adminJson({ok:false, error:'无权'}, 403);
+  const remove = request.method === 'DELETE';
+  if (!remove && request.method !== 'POST') return adminJson({ok:false, error:'方法错误'}, 405);
+  const body = await request.json().catch(()=>null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return invalidModeration();
+  const rows = remove ? (body.usernames ?? [body.username]) : (body.bans ?? [body]);
+  if (!Array.isArray(rows) || !rows.length || rows.length > 100) return invalidModeration();
+  const changes = new Map(), t = Date.now();
+  for (const row of rows) {
+    const name = remove ? row : row?.username;
+    if (typeof name !== 'string' || !name.trim() || name.length > 32) return invalidModeration();
+    const key = 'ban_' + name.trim();
+    if (remove) changes.set(key, null);
+    else {
+      const days = typeof row.days === 'string' ? Number(row.days) : row.days;
+      if (![1,3,5,30,365].includes(days)) return invalidModeration();
+      changes.set(key, {days, reason:String(row.reason || '').trim().slice(0,100), until:t+days*86400000, t});
     }
-    return json({ ok: true });
   }
-  if (method === 'DELETE') {
-    let body = {};
-    try { body = await request.json(); } catch(e){}
-    const us = Array.isArray(body.usernames) ? body.usernames.slice(0,100) : (body.username ? [body.username] : []);
-    for (const u of us) {
-      const username = String(u || '').trim().slice(0,32);
-      if (username) await kv.delete('ban_' + username);
-    }
-    return json({ ok: true });
+  return applyModeration(env.FEEDBACK_KV, changes);
+}
+async function handleAdminBlacklist(request, env) {
+  if (!(await adminAuth(request, env))) return adminJson({ok:false, error:'无权'}, 403);
+  if (request.method === 'GET') return moderationList(env.FEEDBACK_KV, ['blackip_', 'blackdev_']);
+  const remove = request.method === 'DELETE';
+  if (!remove && request.method !== 'POST') return adminJson({ok:false, error:'方法错误'}, 405);
+  // 兼容旧页面的单项查询参数与批量解除时的 {t,v}。新页面统一提交 {type,value}。
+  let items;
+  if (remove && !request.body) {
+    const query = new URL(request.url).searchParams;
+    items = [{type:query.get('type') || 'ip', value:query.get('value')}];
+  } else {
+    const body = await request.json().catch(()=>null);
+    items = body?.items ?? [body];
   }
-  return json({ ok: false, error: '方法错误' }, 405);
+  if (!Array.isArray(items) || !items.length || items.length > 100) return invalidModeration();
+  const changes = new Map(), t = Date.now();
+  for (const item of items) {
+    const type = item?.type ?? (remove && item?.t);
+    const value = item?.value ?? (remove && item?.v);
+    if (!['ip','device'].includes(type) || typeof value !== 'string' ||
+        !value.trim() || value.length > 100) return invalidModeration();
+    const key = (type === 'ip' ? 'blackip_' : 'blackdev_') + value.trim();
+    changes.set(key, remove ? null : {
+      username:String(item.username || ''), reason:String(item.reason || '').trim().slice(0,100), t,
+    });
+  }
+  return applyModeration(env.FEEDBACK_KV, changes);
 }
 // 每个服务只保留 60 个分钟槽和一次手动检测。禁止传入用户、正文、密钥或上游错误文本。
 const healthReady = new WeakSet();
@@ -5094,85 +5168,25 @@ async function handleAdminBalance(request, env){
   } catch(e){ return json({ ok: false, error: '网络错误' }); }
 }
 async function handleAdminSysprompt(request, env){
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
+  if (!(await adminAuth(request, env))) return adminJson({ ok: false, error: '无权' }, 403);
   const kv = env.FEEDBACK_KV;
   if (request.method === 'GET') {
-    let v = '';
-    try { v = await kv.get('sysprompt') || ''; } catch(e){}
-    return json({ ok: true, prompt: v });
+    try { return adminJson({ok:true, prompt:await kv.get('sysprompt') || ''}); }
+    catch { return adminJson({ok:false,error:'提示词读取失败，请重试'},503); }
   }
   if (request.method === 'POST') {
     let body = {};
-    try { body = await request.json(); } catch { return json({ ok: false, error: '格式错误' }, 400); }
-    const v = String(body.prompt || '').trim().slice(0, 4000);
+    try { body = await request.json(); } catch { return adminJson({ ok: false, error: '格式错误' }, 400); }
+    if (typeof body?.prompt !== 'string') return adminJson({ok:false,error:'请提交提示词文本'},400);
+    const v = body.prompt.trim().slice(0, 4000);
     try {
       if (v) await kv.put('sysprompt', v);
       else await kv.delete('sysprompt');
-    } catch(e){ return json({ ok: false, error: '保存失败' }, 500); }
-    return json({ ok: true });
+    } catch(e){ return adminJson({ ok: false, error: '保存失败' }, 500); }
+    return adminJson({ ok: true });
   }
-  return json({ ok: false, error: '方法错误' }, 405);
+  return adminJson({ ok: false, error: '方法错误' }, 405);
 }
-async function handleAdminBlacklist(request, env){  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  const method = request.method;
-  if (method === 'GET') {
-    const out = [];
-    try {
-      for (const prefix of ['blackip_', 'blackdev_']) {
-        let cursor = undefined;
-        do {
-          const res = await kv.list({ prefix, cursor });
-          for (const k of res.keys) {
-            try {
-              const raw = await kv.get(k.name);
-              const it = raw ? JSON.parse(raw) : {};
-              out.push({ type: prefix === 'blackip_' ? 'ip' : 'device', value: k.name.slice(prefix.length), username: it.username || '', reason: it.reason || '', t: it.t || 0 });
-            } catch(e){}
-          }
-          cursor = res.list_complete ? undefined : res.cursor;
-        } while (cursor);
-      }
-    } catch(e){}
-    out.sort(function(a,b){ return b.t - a.t; });
-    return json({ ok: true, list: out });
-  }
-  if (method === 'POST') {
-    let body;
-    try { body = await request.json(); } catch { return json({ ok: false, error: '格式错误' }, 400); }
-    const items = Array.isArray(body.items) ? body.items.slice(0,100) : [{ type: body.type, value: body.value, username: body.username, reason: body.reason }];
-    for (const it of items) {
-      const type = it.type === 'device' ? 'device' : 'ip';
-      const value = String(it.value || '').trim().slice(0,100);
-      if (!value) continue;
-      const key = (type === 'ip' ? 'blackip_' : 'blackdev_') + value;
-      await kv.put(key, JSON.stringify({ username: String(it.username||''), reason: String(it.reason||''), t: Date.now() }));
-    }
-    return json({ ok: true });
-  }
-  if (method === 'DELETE') {
-    const url = new URL(request.url);
-    let items = [];
-    try {
-      const body = await request.json();
-      if (Array.isArray(body.items)) items = body.items.slice(0,100);
-    } catch(e){}
-    if (!items.length) {
-      const type = url.searchParams.get('type') === 'device' ? 'device' : 'ip';
-      const value = (url.searchParams.get('value') || '').trim().slice(0,100);
-      if (value) items = [{ type, value }];
-    }
-    for (const it of items) {
-      const type = it.type === 'device' ? 'device' : 'ip';
-      const value = String(it.value || '').trim().slice(0,100);
-      if (!value) continue;
-      await kv.delete((type === 'ip' ? 'blackip_' : 'blackdev_') + value);
-    }
-    return json({ ok: true });
-  }
-  return json({ ok: false, error: '方法错误' }, 405);
-}
-
 // 旧版反馈接口（/api/feedback GET/DELETE、/api/fb-file/）：改为只认登录 Cookie，不再接受 ?key=
 async function handleFeedbackList(request, env) {
   if (!(await isAdminCookie(request, env))) return json({ ok: false, error: '无权访问' }, 403);
@@ -5990,7 +6004,7 @@ async function routeRequest(request, env, ctx) {
     if (url.pathname === '/api/feedback' && request.method === 'GET') return handleFeedbackList(request, env);
     if (url.pathname === '/api/feedback' && request.method === 'DELETE') return handleFeedbackDelete(request, env);
     if (url.pathname.startsWith('/api/fb-file/')) return handleFeedbackFile(request, env);
-    if (/^\/bg-galaxy-v\d+\.jpg$/.test(url.pathname)) {
+    if (url.pathname === '/bg-closure-v2.jpg') {
       // 带版本号的背景图：长缓存，换图时改文件名
       const ar = await env.ASSETS.fetch(request);
       if (ar.status === 304) return ar;
