@@ -31,6 +31,21 @@ test('桌宠静态资源响应头带长缓存与 stale-while-revalidate', async 
   assert.equal(htmlRes.headers.get('cache-control'), null);
 });
 
+test('两页共用的版本化壁纸只缓存有效的图片响应', async () => {
+  const image = '/bg-closure-v2.jpg';
+  for (const file of ['index.html','admin-closure.css']) {
+    assert.ok(fs.readFileSync(new URL('../'+file,import.meta.url),'utf8').includes(image));
+  }
+  for (const status of [200,206,304,404]) {
+    const env = {ASSETS:{fetch:()=>new Response(null,{status,headers:{'content-type':'image/jpeg'}})}};
+    const result = await worker.fetch(new Request('https://cola.example'+image),env);
+    assert.equal(result.status,status);
+    assert.equal(result.headers.get('cache-control'),status<300?'public, max-age=31536000, immutable':null);
+  }
+  const fallback = {ASSETS:{fetch:()=>new Response('fallback',{headers:{'content-type':'text/html'}})}};
+  assert.equal((await worker.fetch(new Request('https://cola.example'+image),fallback)).status,404);
+});
+
 async function runPetHarness({
   safariSprite = false, warm = true, connection = {}, canvasFallback = false,
   storage = new Map(), startupNotice = 'off',

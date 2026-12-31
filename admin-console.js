@@ -13,6 +13,12 @@ function esc(t) {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 }
+function node(tag, text, className) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  element.textContent = text;
+  return element;
+}
 function fmtT(t) {
   var d = new Date(t);
   return (
@@ -27,50 +33,41 @@ function fmtT(t) {
     ("0" + d.getMinutes()).slice(-2)
   );
 }
-function api(p) {
-  return fetch(p, { credentials: "same-origin" })
-    .then(function (r) {
-      return r.text();
-    })
-    .then(function (t) {
-      try {
-        return JSON.parse(t);
-      } catch (e) {
-        return { ok: false, error: "返回异常" };
-      }
-    })
-    .catch(function (e) {
-      return { ok: false, error: "网络错误" };
-    });
+async function api(path, method = "GET", body, signal) {
+  const init = { method, credentials: "same-origin", cache: "no-store", signal };
+  if (body !== undefined) {
+    init.headers = { "Content-Type": "application/json" };
+    init.body = JSON.stringify(body);
+  }
+  try {
+    const response = await fetch(path, init);
+    const data = await response.json();
+    if (!data || typeof data.ok !== "boolean") throw new Error("invalid response");
+    if (!response.ok) return { ...data, ok:false, error:data.error || "请求失败，请刷新核对" };
+    return data;
+  } catch {
+    return { ok:false, error:method === "GET" ? "读取失败，请重试" : "操作结果未确认，请刷新核对" };
+  }
 }
+let loginBusy = false, usersRequest = 0;
 async function doLogin() {
+  if (adminReady || loginBusy) return;
+  const field = document.getElementById("ki"), button = document.getElementById("goBtn");
+  if (!field.value.trim()) return lm("请输入密码");
+  ++usersRequest; // 忽略页面打开时仍在途的 Cookie 检查。
+  loginBusy = field.disabled = button.disabled = true;
   lm("验证中…", "#9a9aa3");
-  var pw = document.getElementById("ki").value.trim();
-  if (!pw) {
-    lm("请输入密码");
-    return;
+  try {
+    const login = api("/api/admin/login", "POST", { key:field.value.trim() });
+    field.value = "";
+    const result = await login;
+    if (!result.ok) return lm(result.error || "密码错误");
+    const users = await api("/api/admin/users");
+    if (!users.ok || !Array.isArray(users.users)) return lm(users.error || "读取用户列表失败");
+    enterAdmin(users);
+  } finally {
+    loginBusy = field.disabled = button.disabled = false;
   }
-  // 密码只在登录时以 JSON 发一次，换成 HttpOnly Cookie；之后所有请求都不再带密码
-  var lr = await fetch("/api/admin/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ key: pw }),
-    credentials: "same-origin",
-  })
-    .then(function (r) { return r.json(); })
-    .catch(function () { return { ok: false, error: "网络错误" }; });
-  pw = "";
-  document.getElementById("ki").value = "";
-  if (!lr.ok) {
-    lm(lr.error || "密码错误");
-    return;
-  }
-  var j = await api("/api/admin/users");
-  if (!j.ok) {
-    lm(j.error || "登录失败");
-    return;
-  }
-  enterAdmin(j);
 }
 var adminReady = false, selectedPane = "ov";
 var loadedPanes = Object.create(null);
@@ -86,21 +83,15 @@ function activatePane(id) {
   // 反馈保持手动按所选站点加载；离开再回来不覆盖未保存表单。
 }
 function enterAdmin(j) {
+  if (adminReady) return;
+  adminReady = true;
   document.getElementById("kb").style.display = "none";
   document.getElementById("mn").classList.remove("hd");
-  document.getElementById("bgv").classList.add("on");
-  document.getElementById("credit").classList.remove("hd");
-  // 对账：超时的预记账转正、已删账号残留并账；有变动就刷新一次列表
-  fetch("/api/admin/reconcile", { method: "POST" })
-    .then(function (r) { return r.json(); })
-    .then(function (x) {
-      if (x && x.ok && (x.settled || x.merged))
-        api("/api/admin/users").then(function (jj) { if (jj.ok) { DELC = jj.deleted || null; showUsers(jj.users,jj.cleanup); } });
-    })
-    .catch(function () {});
-  DELC = j.deleted || null;
-  showUsers(j.users, j.cleanup);
-  adminReady = true;
+  applyUsers(j);
+  // 对账有变动才重新取列表，同一轮登录只发起一次。
+  api("/api/admin/reconcile", "POST").then(result => {
+    if (result.ok && (result.settled || result.merged)) refreshUsers();
+  });
   activatePane(selectedPane);
   if (typeof syncNavPill === "function") {
     syncNavPill(true);
@@ -109,14 +100,27 @@ function enterAdmin(j) {
     }
   }
 }
-async function refreshUsers() {
-  var j = await api("/api/admin/users");
-  if (!j.ok) { alert(j.error || "用户列表未刷新，请稍后重试"); return; }
-  DELC = j.deleted || null;
-  showUsers(j.users, j.cleanup);
+function applyUsers(data) {
+  DELC = data.deleted || null;
+  showUsers(data.users, data.cleanup);
 }
-var grantAccounts = new Map();
-var userGenerations = Object.create(null);
+async function refreshUsers({ quiet = false } = {}) {
+  const request = ++usersRequest;
+  const data = await api("/api/admin/users");
+  if (request !== usersRequest) return;
+  if (!data.ok || !Array.isArray(data.users)) {
+    if (!quiet) alert(data.error || "用户列表未刷新，请稍后重试");
+    return false;
+  }
+  applyUsers(data);
+  return true;
+}
+function modelLabel(model) {
+  if (model === "deepseek-v4-flash") return "V4.1 Flash";
+  if (model === "deepseek-v4-pro") return "V4 Pro";
+  return model || "模型未知";
+}
+const accounts = new Map();
 var allUsersList = [];
 var allCleanupList = [];
 function userAvatarChar(name) {
@@ -133,6 +137,7 @@ function renderUsersList() {
     list = list.filter(function (u) {
       return String(u.username || "").toLowerCase().indexOf(q) !== -1 ||
         String(u.model || "").toLowerCase().indexOf(q) !== -1 ||
+        (u.model && modelLabel(u.model).toLowerCase().includes(q)) ||
         String(u.ip || "").toLowerCase().indexOf(q) !== -1;
     });
   }
@@ -150,11 +155,6 @@ function renderUsersList() {
     h +=
       '<div class="card ucard" data-u="' +
       esc(u.username) +
-      '" data-g="' + esc(u.generation || "") +
-      '" data-ip="' +
-      esc(u.ip || "") +
-      '" data-dev="' +
-      esc(u.dev || "") +
       '"><div class="row"><div style="min-width:0"><div class="ucard-head"><span class="ucard-avatar" aria-hidden="true">' +
       esc(userAvatarChar(u.username)) +
       '</span><div class="ucard-ident"><div class="ucard-name-row"><b>' +
@@ -162,7 +162,7 @@ function renderUsersList() {
       '</b><span class="ucard-pill">' +
       (+u.convs || 0) +
       ' 个对话</span>' +
-      (u.model ? '<span class="ucard-pill">' + esc(u.model) + "</span>" : "") +
+      (u.model ? '<span class="ucard-pill">' + esc(modelLabel(u.model)) + "</span>" : "") +
       '</div><div class="sm meta">IP ' +
       esc(u.ip || "--") +
       " · 活跃 " +
@@ -179,17 +179,9 @@ function renderUsersList() {
       esc(u.username) +
       '" data-a="card">重置卡数量</button><button class="bd" data-u="' +
       esc(u.username) +
-      '" data-a="f" data-ip="' +
-      esc(u.ip || "") +
-      '" data-dev="' +
-      esc(u.dev || "") +
-      '">封禁</button><button class="bd" data-u="' +
+      '" data-a="f">封禁</button><button class="bd" data-u="' +
       esc(u.username) +
-      '" data-a="b" data-ip="' +
-      esc(u.ip || "") +
-      '" data-dev="' +
-      esc(u.dev || "") +
-      '">拉黑</button><button class="bd" data-u="' +
+      '" data-a="b">拉黑</button><button class="bd" data-u="' +
       esc(u.username) +
       '" data-a="d">删除</button></div></div></div>';
   }
@@ -208,70 +200,71 @@ function renderUsersList() {
       var x = allCleanupList[+b.getAttribute("data-clean")];
       b.disabled = true;
       try {
-        var j = await postJ("/api/admin/delete-user", {user: x.username, generations: {[x.username]: x.generation}, cleanupOnly: true});
+        var j = await api("/api/admin/delete-user", "POST", {user: x.username, generations: {[x.username]: x.generation}, cleanupOnly: true});
         if (!j.ok) alert(j.error || "清理结果未确认");
         await refreshUsers();
       } catch { alert("清理结果未确认，请刷新核对"); }
       finally { b.disabled = false; }
     };
   });
-  bindSelU();
-  var bs = document
-    .getElementById("ul")
-    .querySelectorAll("button[data-u]");
-  for (var j = 0; j < bs.length; j++) {
-    bs[j].onclick = function () {
-      var u = this.getAttribute("data-u");
-      var a = this.getAttribute("data-a");
-      if (a === "card") openGrant([u], false);
-      else if (a === "v") viewConvs(u);
-      else if (a === "b")
-        blockUser(
-          u,
-          this.getAttribute("data-ip"),
-          this.getAttribute("data-dev"),
-        );
-      else if (a === "f")
-        banUser(
-          u,
-          this.getAttribute("data-ip"),
-          this.getAttribute("data-dev"),
-        );
-      else delUser(u, userGenerations[u]);
+  userSelection.bind();
+  for (const button of document.getElementById("ul").querySelectorAll("button[data-a]")) {
+    const user = accounts.get(button.dataset.u);
+    button.onclick = () => {
+      if (!user || accounts.get(user.username) !== user) return;
+      switch (button.dataset.a) {
+        case "v": return viewConvs(user.username);
+        case "card": return openGrant([user.username], false);
+        case "b": return blockUsers([user]);
+        case "f": return banUsers([user]);
+        case "d": return removeUsers([user]);
+      }
     };
   }
 }
 function showUsers(us, cleanup) {
   allUsersList = Array.isArray(us) ? us : [];
   allCleanupList = Array.isArray(cleanup) ? cleanup : [];
-  userGenerations = Object.fromEntries(allUsersList.map(function (u) { return [u.username, u.generation]; }));
-  // Clear stale selections when a username has been reused.
-  for (var name of Object.keys(selU || {}))
-    if (!userGenerations[name] || selU[name].generation !== userGenerations[name]) delete selU[name];
-  grantAccounts.clear();
-  for (var i = 0; i < allUsersList.length; i++) {
-    var u = allUsersList[i];
-    grantAccounts.set(u.username, {username: u.username, generation: u.generation, issued: u.cardsIssued, remaining: u.resetCards});
+  accounts.clear();
+  for (const user of allUsersList) accounts.set(user.username, user);
+  // 同名重建、登录设备或 IP 变化后，需要管理员重新勾选。
+  for (const [name, previous] of userSelection.selected) {
+    const current = accounts.get(name);
+    if (!current || current.generation !== previous.generation ||
+        current.ip !== previous.ip || current.dev !== previous.dev) userSelection.selected.delete(name);
   }
+  if (viewedAccount && accounts.get(viewedAccount.username)?.generation !== viewedAccount.generation)
+    closeConversationView();
   var badge = document.getElementById("navBadgeUs");
   if (badge) badge.textContent = allUsersList.length ? String(allUsersList.length) : "";
   showSummary(allUsersList);
   renderUsersList();
 }
+let messageViewRequest = 0, viewedAccount = null;
+function closeConversationView() {
+  ++messageViewRequest;
+  viewedAccount = null;
+  document.getElementById("cvBox").classList.add("hd");
+  document.getElementById("mt").classList.add("hd");
+  for (const id of ["ct", "cl", "mt", "ml"]) document.getElementById(id).textContent = "";
+}
 async function viewConvs(u) {
-  var j = await api(
-    "/api/admin/user-convs?user=" + encodeURIComponent(u),
-  );
-  if (!j.ok) {
-    alert("失败");
+  closeConversationView();
+  const version = messageViewRequest;
+  viewedAccount = accounts.get(u);
+  document.getElementById("cvBox").classList.remove("hd");
+  const title = document.getElementById("ct");
+  title.classList.remove("hd");
+  title.textContent = u + " 的对话";
+  const cl = document.getElementById("cl");
+  cl.textContent = "正在加载…";
+  document.getElementById("cvBox").scrollIntoView();
+  const j = await api("/api/admin/user-convs?user=" + encodeURIComponent(u));
+  if (version !== messageViewRequest) return;
+  if (!j.ok || !Array.isArray(j.convs)) {
+    cl.textContent = j.error || "读取失败，请重试";
     return;
   }
-  document.getElementById("ml").innerHTML = "";
-  document.getElementById("mt").classList.add("hd");
-  document.getElementById("cvBox").classList.remove("hd");
-  var t = document.getElementById("ct");
-  t.classList.remove("hd");
-  t.textContent = u + " 的对话";
   var h = "";
   if (!j.convs.length) h = '<div class="card">无对话</div>';
   for (var i = 0; i < j.convs.length; i++) {
@@ -290,10 +283,9 @@ async function viewConvs(u) {
       '</span></div><button class="bv" data-u="' +
       esc(u) +
       '" data-c="' +
-      c.id +
+      esc(c.id) +
       '">查看内容</button></div></div>';
   }
-  var cl = document.getElementById("cl");
   cl.innerHTML = h;
   var bs = cl.querySelectorAll("button[data-c]");
   for (var k = 0; k < bs.length; k++) {
@@ -301,7 +293,6 @@ async function viewConvs(u) {
       viewMsgs(this.getAttribute("data-u"), this.getAttribute("data-c"));
     };
   }
-  document.getElementById("cvBox").scrollIntoView();
 }
 function adminMessageText(content) {
   if (!Array.isArray(content)) return String(content == null ? "" : content);
@@ -383,7 +374,6 @@ function renderAdminMessage(message, index) {
   }
   return card;
 }
-var messageViewRequest = 0;
 async function viewMsgs(u, id) {
   var version = ++messageViewRequest;
   var title = document.getElementById("mt");
@@ -413,59 +403,133 @@ async function viewMsgs(u, id) {
     if (version === messageViewRequest) list.textContent = "读取失败，请重试";
   }
 }
-async function delUser(u,generation) {
-  if (!confirm("删除 " + u + " 及所有记录？不可恢复！")) return;
-  await deleteSelected([u],{[u]:generation});
-}
-async function deleteSelected(names,generations) {
+const batchLimit = 100;
+let moderationBusy = false;
+async function runModeration(action) {
+  if (moderationBusy) return;
+  moderationBusy = true;
+  const selector = "#bDelU, #bBanU, #bBlkU, #bDelBlkU, #bUnbB, #bUnbBan, .ucard .bd, .bcard button, .bancard button";
+  const buttons = document.querySelectorAll(selector);
+  buttons.forEach(button => { button.disabled = true; });
   try {
-    var j = await postJ("/api/admin/delete-user", {users:names,generations:generations});
-    if (!j.ok) alert(j.error || "删除结果未确认");
-  } catch { alert("删除结果未确认，请核对清理状态"); }
-  selU = {};
+    await action();
+  } finally {
+    moderationBusy = false;
+    buttons.forEach(button => { button.disabled = false; });
+  }
+}
+// 先完整确认一批，再继续下一批。任何结果不明的写入都不自动重试。
+async function writeList(path, method, field, rows, label) {
+  for (let start = 0; start < rows.length; start += batchLimit) {
+    const batch = rows.slice(start, start + batchLimit);
+    const result = await api(path, method, { [field]:batch });
+    if (!result.ok || result.applied !== batch.length) {
+      const applied = start + (Number.isInteger(result.applied) ? result.applied : 0);
+      alert(label + "仅确认 " + applied + "/" + rows.length + " 条。" +
+        (result.error || "操作结果未确认，请刷新名单核对。"));
+      return false;
+    }
+  }
+  return true;
+}
+function userLabel(users) {
+  return users.length === 1 ? users[0].username : users.length + " 个用户";
+}
+function blockItems(users, reason) {
+  const items = new Map();
+  for (const { username, ip, dev } of users) {
+    if (ip) items.set("ip:" + ip, { type:"ip", value:ip, username, reason });
+    if (dev) items.set("device:" + dev, { type:"device", value:dev, username, reason });
+  }
+  return [...items.values()];
+}
+function checkDelete(users) {
+  if (users.length > batchLimit) {
+    alert("一次最多删除 " + batchLimit + " 个用户，请分批选择。");
+    return false;
+  }
+  if (users.some(user => !user.generation)) {
+    alert("账号信息不完整，请刷新后重新选择。");
+    return false;
+  }
+  return true;
+}
+async function deleteAccounts(users, blocked = false) {
+  const generations = Object.fromEntries(users.map(user => [user.username, user.generation]));
+  const data = await api("/api/admin/delete-user", "POST", { users:Object.keys(generations), generations });
+  if (!data.ok) alert((blocked ? "拉黑已完成。" : "") + (data.error || "删除结果未确认，请刷新核对"));
+  userSelection.clear();
   await refreshUsers();
 }
-async function blockUser(u, ip, dev) {
-  if (!ip && !dev) {
-    alert("该用户无IP/设备记录");
+function removeUsers(users) {
+  if (!checkDelete(users) || !confirm("删除 " + userLabel(users) + " 及所有记录？不可恢复！")) return;
+  return runModeration(() => deleteAccounts(users));
+}
+function blockUsers(users, remove = false) {
+  if (remove && !checkDelete(users)) return;
+  const missing = users.filter(user => !user.ip && !user.dev);
+  if (missing.length) {
+    alert(missing.map(user => user.username).join("、") + " 无 IP 或设备记录，未执行拉黑或删除，请重新选择。");
     return;
   }
-  var reason = prompt("拉黑 " + u + " 的理由（可空）:", "");
+  const label = userLabel(users);
+  const reason = prompt((remove ? "删除并拉黑 " : "拉黑 ") + label + " 的理由（可空）", "");
   if (reason === null) return;
-  reason = reason.trim().slice(0, 100);
-  if (ip) {
-    await fetch("/api/admin/blacklist", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        type: "ip",
-        value: ip,
-        username: u,
-        reason: reason,
-      }),
-    });
-  }
-  if (dev) {
-    await fetch("/api/admin/blacklist", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        type: "device",
-        value: dev,
-        username: u,
-        reason: reason,
-      }),
-    });
-  }
-  alert("已拉黑");
-  loadBlacklist();
+  if (remove && !confirm("拉黑并删除 " + label + " 及所有记录？删除后不可恢复！")) return;
+  const items = blockItems(users, reason.trim().slice(0, 100));
+  return runModeration(async () => {
+    const ok = await writeList("/api/admin/blacklist", "POST", "items", items,
+      remove ? "未删除账号，拉黑" : "拉黑");
+    if (ok && remove) await deleteAccounts(users, true);
+    else if (ok) alert("已拉黑 " + items.length + " 条 IP 或设备记录");
+    await loadBlacklist();
+  });
 }
-var navBanCount = 0, navBlCount = 0;
-function syncBnBadge() {
-  var badge = document.getElementById("navBadgeBn");
-  if (!badge) return;
-  var total = navBanCount + navBlCount;
-  badge.textContent = total ? String(total) : "";
+const banDurations = [1, 3, 5, 30, 365];
+function banUsers(users) {
+  const choices = banDurations.map((days, i) => (i + 1) + ". " + days + " 天").join("\n");
+  const choice = prompt("封禁 " + userLabel(users) + "，请选择时长。\n" + choices +
+    "\n已有 IP 和设备会同步拉黑，账号解封后仍需单独解除拉黑。", "1");
+  if (choice === null) return;
+  if (!/^[1-5]$/.test(choice.trim())) return alert("请输入 1-5");
+  const days = banDurations[Number(choice) - 1];
+  const input = prompt("封禁理由（可空）", "");
+  if (input === null) return;
+  const reason = input.trim().slice(0, 100);
+  const bans = users.map(({username}) => ({username, days, reason}));
+  const items = blockItems(users, reason);
+  return runModeration(async () => {
+    const banned = await writeList("/api/admin/ban", "POST", "bans", bans, "封禁");
+    if (banned) {
+      const summary = "已封禁 " + userLabel(users) + " " + days + " 天";
+      if (await writeList("/api/admin/blacklist", "POST", "items", items, summary + "，同步拉黑"))
+        alert(summary + (items.length ? "，已同步拉黑 " + items.length + " 条 IP 或设备记录" : "，无 IP 或设备记录"));
+    }
+    await Promise.all([loadBans(), banned && items.length && loadBlacklist()]);
+  });
+}
+function liftBlocks(items) {
+  if (!items.length) return alert("请先点选");
+  if (!confirm("解除拉黑 " + (items.length === 1 ? items[0].value : items.length + " 条记录") + "？")) return;
+  return runModeration(async () => {
+    if (await writeList("/api/admin/blacklist", "DELETE", "items", items, "解除拉黑")) {
+      for (const item of items) blockSelection.selected.delete(item.type + ":" + item.value);
+      blockSelection.bind();
+    }
+    await loadBlacklist();
+  });
+}
+function liftBans(names) {
+  if (!names.length) return alert("请先点选");
+  if (!confirm("解除封禁 " + (names.length === 1 ? names[0] : names.length + " 个账号") +
+      "？已拉黑的 IP 和设备需单独解除。")) return;
+  return runModeration(async () => {
+    if (await writeList("/api/admin/ban", "DELETE", "usernames", names, "解除封禁")) {
+      for (const name of names) banSelection.selected.delete(name);
+      banSelection.bind();
+    }
+    await loadBans();
+  });
 }
 function pulseValue(el) {
   if (!el || !el.classList || typeof el.offsetWidth === "undefined") return;
@@ -473,73 +537,59 @@ function pulseValue(el) {
   void el.offsetWidth;
   el.classList.add("v-pop");
 }
-async function loadBlacklist() {
-  var j = await api("/api/admin/blacklist");
-  if (!j.ok) return;
-  navBlCount = j.list.length;
-  syncBnBadge();
-  var h = "";
-  if (!j.list.length) h = '<div class="card empty-state">黑名单为空</div>';
-  for (var i = 0; i < j.list.length; i++) {
-    var b = j.list[i];
-    h +=
-      '<div class="card bcard" data-t="' +
-      esc(b.type) +
-      '" data-v="' +
-      esc(b.value) +
-      '"><div class="row"><div style="min-width:0"><span class="entry-tag ' +
-      (b.type === "ip" ? "ip" : "dev") +
-      '">' +
-      (b.type === "ip" ? "IP" : "设备") +
-      "</span><b>" +
-      esc(b.value) +
-      '</b><div class="sm" style="margin-top:5px">' +
-      esc(b.username || "--") +
-      " · " +
-      fmtT(b.t) +
-      "</div>" +
-      (b.reason
-        ? '<span class="entry-reason">理由：' +
-          esc(b.reason) +
-          "</span>"
-        : "") +
-      '</div><button class="bv" data-t="' +
-      esc(b.type) +
-      '" data-v="' +
-      esc(b.value) +
-      '">解除</button></div></div>';
+const listRequests = {blacklist:0, bans:0};
+const listCounts = {blacklist:0, bans:0};
+function loadBlacklist() { return loadModerationList("blacklist"); }
+function loadBans() { return loadModerationList("bans"); }
+async function loadModerationList(name) {
+  const version = ++listRequests[name];
+  const status = document.getElementById(name + "Status");
+  status.textContent = "正在加载…";
+  const result = await api("/api/admin/" + name);
+  if (version !== listRequests[name]) return;
+  if (!result.ok || !Array.isArray(result.list)) {
+    status.textContent = (result.error || "读取失败") + "。列表未更新，请刷新重试。";
+    loadedPanes.bn = false;
+    return;
   }
-  var el = document.getElementById("bl");
-  el.innerHTML = h;
-  bindSelB();
-  var bs = el.querySelectorAll("button[data-v]");
-  for (var k = 0; k < bs.length; k++) {
-    bs[k].onclick = function () {
-      unblock(this.getAttribute("data-t"), this.getAttribute("data-v"));
-    };
+  status.textContent = result.incomplete ? "部分记录无法读取，名单不完整。" : "";
+  listCounts[name] = result.list.length;
+  const count = listCounts.bans + listCounts.blacklist;
+  document.getElementById("navBadgeBn").textContent = count ? String(count) : "";
+  const bans = name === "bans";
+  const fragment = document.createDocumentFragment();
+  if (!result.list.length && !result.incomplete)
+    fragment.append(node("div", bans ? "封禁名单为空" : "黑名单为空", "card empty-state"));
+  for (const entry of result.list) {
+    const card = node("div", "", bans ? "card bancard" : "card bcard");
+    const row = node("div", "", "row");
+    const details = node("div", "", "entry-details");
+    const button = node("button", "解除", "bv");
+    if (bans) {
+      card.dataset.u = entry.username;
+      details.append(node("span", "封禁 " + entry.days + " 天", "entry-tag ban"),
+        node("b", entry.username), node("div", "解封时间 " + fmtT(entry.until), "sm"));
+      button.onclick = () => liftBans([entry.username]);
+    } else {
+      const {type, value} = entry;
+      card.dataset.t = type;
+      card.dataset.v = value;
+      const time = entry.t ? fmtT(entry.t) : "时间未知";
+      details.append(node("span", type === "ip" ? "IP" : "设备", type === "ip" ? "entry-tag ip" : "entry-tag dev"),
+        node("b", value), node("div", (entry.username || "--") + " · " + time, "sm"));
+      button.onclick = () => liftBlocks([{type, value}]);
+    }
+    if (entry.reason) details.append(node("span", "理由 " + entry.reason, "entry-reason"));
+    row.append(details, button);
+    card.append(row);
+    fragment.append(card);
   }
+  document.getElementById(bans ? "banl" : "bl").replaceChildren(fragment);
+  (bans ? banSelection : blockSelection).bind();
 }
-async function unblock(t, v) {
-  if (!confirm("解除拉黑 " + v + "？")) return;
-  var r = await fetch(
-    "/api/admin/blacklist?" +
-      "type=" +
-      t +
-      "&value=" +
-      encodeURIComponent(v),
-    { method: "DELETE" },
-  );
-  var j = await r.json();
-  if (j.ok) loadBlacklist();
-  else alert("失败");
-}
-document.getElementById("cvClose").onclick = function () {
-  document.getElementById("cvBox").classList.add("hd");
-  document.getElementById("cl").innerHTML = "";
-  document.getElementById("ml").innerHTML = "";
-};
+document.getElementById("cvClose").onclick = closeConversationView;
 document.getElementById("goBtn").onclick = doLogin;
-document.getElementById("rfBtn").onclick = refreshUsers;
+document.getElementById("rfBtn").onclick = () => refreshUsers();
 document.getElementById("blBtn").onclick = loadBlacklist;
 var pwToggle = document.getElementById("pwToggle");
 if (pwToggle) {
@@ -629,7 +679,7 @@ function syncNavPill(immediate) {
       var id = this.getAttribute("data-p");
       for (var k = 0; k < ts.length; k++) ts[k].classList.toggle("on", ts[k] === this);
       var ps = document.querySelectorAll(".pane");
-      for (var k = 0; k < ps.length; k++) ps[k].classList.toggle("on", ps[k].id === "p_" + id);
+      for (const pane of ps) pane.classList.toggle("on", pane.id === "p_" + id);
       activatePane(id);
       syncNavPill(false);
       try { sessionStorage.setItem("ds_admin_tab", id); } catch (e) {}
@@ -643,60 +693,84 @@ function syncNavPill(immediate) {
   } catch (e) {}
 })();
 var PR_IDS = { pr_fh: "flash_hit", pr_fi: "flash_miss", pr_fo: "flash_out", pr_ph: "pro_hit", pr_pi: "pro_miss", pr_po: "pro_out", pr_pk: "peak_mult", pr_sr: "search" };
-var PR_DEF = { flash_hit: 0.02, flash_miss: 1, flash_out: 4, pro_hit: 0.15, pro_miss: 4.5, pro_out: 13.5, peak_mult: 2, search: 5 };
-function fillPricing(p) {
-  for (var id in PR_IDS) { var k = PR_IDS[id]; document.getElementById(id).value = p[k] != null ? p[k] : PR_DEF[k]; }
-  document.getElementById("pr_hd").value = Array.isArray(p.holidays) ? p.holidays.join(",") : "";
+let pricingDefaults = null;
+function fillRates(pricing) {
+  for (const [id, key] of Object.entries(PR_IDS)) document.getElementById(id).value = pricing[key];
+}
+function fillPricing(pricing) {
+  fillRates(pricing);
+  document.getElementById("pr_hd").value = (pricing.holidays || []).join(",");
+}
+function lockPricing(locked) {
+  for (const id of [...Object.keys(PR_IDS), "pr_hd", "prSave", "prDef"])
+    document.getElementById(id).disabled = locked;
 }
 function fmtCost(c) {
   c = +c || 0;
   return "¥" + (c > 0 && c < 0.01 ? c.toFixed(4) : c.toFixed(2));
 }
 async function loadPricing() {
-  var save = document.getElementById("prSave");
-  save.disabled = true;
-  var j = await api("/api/admin/pricing");
-  if (!j.ok || !j.pricing) {
+  lockPricing(true);
+  const status = document.getElementById("prMsg");
+  status.textContent = "加载中…";
+  const data = await api("/api/admin/pricing");
+  if (!data.ok || !data.pricing || !data.defaults) {
     loadedPanes.ov = false;
-    document.getElementById("prMsg").textContent = "价格未载入，请重新打开概览重试";
+    status.textContent = "价格未载入，请重新打开概览重试";
     return;
   }
-  fillPricing(j.pricing);
-  document.getElementById("prMsg").textContent = "";
-  save.disabled = false;
+  loadedPanes.ov = true;
+  pricingDefaults = data.defaults;
+  fillPricing(data.pricing);
+  document.getElementById("defaultPeak").textContent = "默认 " + pricingDefaults.peak_mult + " 倍";
+  status.textContent = "";
+  lockPricing(false);
 }
 document.getElementById("prDef").onclick = function () {
-  fillPricing(PR_DEF);
-  var m = document.getElementById("prMsg");
-  m.textContent = "已填入官方价，点保存生效";
-  m.style.color = "#9a9aa3";
+  if (!pricingDefaults) return;
+  fillRates(pricingDefaults);
+  const status = document.getElementById("prMsg");
+  status.textContent = "已填入默认价，保留节假日，保存后生效";
+  status.style.color = "#9a9aa3";
 };
 document.getElementById("prSave").onclick = async function () {
-  var b = {};
-  for (var id in PR_IDS) b[PR_IDS[id]] = document.getElementById(id).value;
-  b.holidays = document.getElementById("pr_hd").value;
-  var r = await fetch("/api/admin/pricing", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(b),
-  });
-  var j = await r.json();
-  var m = document.getElementById("prMsg");
-  if (j.ok) {
-    m.textContent = "已保存，以后的对话按新价格记账" + (j.badHolidays && j.badHolidays.length ? "；以下日期不合法已忽略：" + j.badHolidays.join("、") : "");
-    m.style.color = j.badHolidays && j.badHolidays.length ? "#f5b544" : "#2dd4bf";
-    fillPricing(j.pricing);
-    var jj = await api("/api/admin/users");
-    if (jj.ok) { DELC = jj.deleted || null; showUsers(jj.users, jj.cleanup); }
-  } else {
-    m.textContent = j.error || "保存失败";
-    m.style.color = "#fb7185";
+  if (this.disabled || !pricingDefaults) return;
+  const status = document.getElementById("prMsg");
+  const body = { holidays:document.getElementById("pr_hd").value };
+  for (const [id, key] of Object.entries(PR_IDS)) {
+    const field = document.getElementById(id);
+    const value = field.value.trim();
+    if (!value || !Number.isFinite(Number(value)) || Number(value) < (key === "peak_mult" ? 1 : 0)) {
+      status.textContent = key === "peak_mult" ? "高峰时段倍数不能小于 1" : "请填写非负数字";
+      status.style.color = "#fb7185";
+      field.focus();
+      return;
+    }
+    body[key] = value;
   }
+  lockPricing(true);
+  status.textContent = "保存中…";
+  const data = await api("/api/admin/pricing", "POST", body);
+  lockPricing(false);
+  if (!data.ok || !data.pricing) {
+    status.textContent = data.error || "保存失败，请刷新核对";
+    status.style.color = "#fb7185";
+    return;
+  }
+  fillPricing(data.pricing);
+  const bad = data.badHolidays || [];
+  status.textContent = "已保存，以后的对话按新价格记账" +
+    (bad.length ? "。以下日期不合法，已忽略 " + bad.join("、") : "");
+  status.style.color = bad.length ? "#f5b544" : "#2dd4bf";
+  await refreshUsers();
 };
+let balanceRequest = 0;
 async function loadBalance() {
+  const request = ++balanceRequest;
   var el = document.getElementById("balInfo");
   el.textContent = "查询中…";
   var j = await api("/api/admin/balance");
+  if (request !== balanceRequest) return;
   var balEl = document.getElementById("balV");
   if (!j.ok || !j.balances?.length) balEl.textContent = "--";
   const keyState = document.getElementById("keyState");
@@ -707,7 +781,7 @@ async function loadBalance() {
     el.textContent = j.error || "查询失败";
     return;
   }
-  if (!j.balances.length) {
+  if (!j.balances?.length) {
     el.textContent = "无余额信息";
     return;
   }
@@ -725,276 +799,113 @@ function syncSyspCount() {
 }
 var syspInput = document.getElementById("sysp");
 if (syspInput) syspInput.addEventListener("input", syncSyspCount);
+const syspSave = document.getElementById("syspSave");
+const syspLoad = document.getElementById("syspLoad");
+const syspStatus = document.getElementById("syspMsg");
 async function loadSysp() {
-  var field = document.getElementById("sysp"), save = document.getElementById("syspSave");
-  var message = document.getElementById("syspMsg");
-  field.disabled = save.disabled = true;
-  message.textContent = "加载中…";
-  var j = await api("/api/admin/sysprompt");
-  if (!j.ok) {
+  if (syspLoad.disabled) return;
+  syspInput.disabled = syspSave.disabled = syspLoad.disabled = true;
+  syspStatus.textContent = "加载中…";
+  syspStatus.style.color = "";
+  const data = await api("/api/admin/sysprompt");
+  syspLoad.disabled = false;
+  if (!data.ok || typeof data.prompt !== "string") {
     loadedPanes.sp = false;
-    message.textContent = "提示词未载入，请重新打开此页重试";
+    syspStatus.textContent = "提示词未载入，请点重新加载";
     return;
   }
-  field.value = j.prompt || "";
+  loadedPanes.sp = true;
+  syspInput.value = data.prompt;
   syncSyspCount();
-  message.textContent = j.prompt ? "当前已设置预设提示词" : "当前未设置";
-  field.disabled = save.disabled = false;
+  syspStatus.textContent = data.prompt ? "当前已设置预设提示词" : "当前未设置";
+  syspInput.disabled = syspSave.disabled = false;
 }
-document.getElementById("syspSave").onclick = async function () {
-  var v = document.getElementById("sysp").value.trim().slice(0, 4000);
-  var r = await fetch(
-    "/api/admin/sysprompt",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt: v }),
-    },
-  );
-  var j = await r.json();
-  var m = document.getElementById("syspMsg");
-  if (j.ok) {
-    m.textContent = v ? "已保存，即刻生效" : "已清空，预设提示词关闭";
-    m.style.color = "#2dd4bf";
+syspSave.onclick = async function () {
+  if (syspSave.disabled) return;
+  const prompt = syspInput.value.trim().slice(0, 4000);
+  syspInput.disabled = syspSave.disabled = syspLoad.disabled = true;
+  syspStatus.textContent = "保存中…";
+  const data = await api("/api/admin/sysprompt", "POST", {prompt});
+  syspInput.disabled = syspSave.disabled = syspLoad.disabled = false;
+  if (data.ok) {
+    syspInput.value = prompt;
+    syncSyspCount();
+    syspStatus.textContent = prompt ? "已保存，即刻生效" : "已清空，预设提示词关闭";
+    syspStatus.style.color = "#2dd4bf";
   } else {
-    m.textContent = j.error || "保存失败";
-    m.style.color = "#fb7185";
+    syspStatus.textContent = data.error || "保存失败";
+    syspStatus.style.color = "#fb7185";
   }
 };
-document.getElementById("syspLoad").onclick = loadSysp;
+syspLoad.onclick = loadSysp;
 document.getElementById("banBtn").onclick = loadBans;
-var selBan = {};
-function updSelBan() {
-  var n = Object.keys(selBan).length;
-  var e = document.getElementById("selBanCount");
-  if (e) e.textContent = n ? "已选 " + n + " 条" : "";
+// 搜索只改变用户卡片的可见范围。名单刷新才清除已不存在的选择。
+function makeSelection(id, container, selector, read, onCount, disabled = () => false) {
+  const selected = new Map();
+  const cards = () => document.getElementById(container).querySelectorAll(selector);
+  function update() {
+    const n = selected.size;
+    const status = document.getElementById("sel" + id + "Count");
+    status.textContent = n ? "已选 " + n + (id === "U" ? " 个" : " 条") : "";
+    if (onCount) onCount(n);
+  }
+  function clear() {
+    selected.clear();
+    for (const card of cards()) card.classList.remove("sel");
+    update();
+  }
+  function bind() {
+    const visible = new Set();
+    for (const card of cards()) {
+      const [key, value] = read(card.dataset);
+      visible.add(key);
+      card.classList.toggle("sel", selected.has(key));
+      card.onclick = event => {
+        if (disabled() || event.target.closest("button,a")) return;
+        if (selected.has(key)) selected.delete(key);
+        else selected.set(key, value);
+        card.classList.toggle("sel", selected.has(key));
+        update();
+      };
+    }
+    if (id !== "U") for (const key of selected.keys()) {
+      if (!visible.has(key)) selected.delete(key);
+    }
+    update();
+  }
+  document.getElementById("bSel" + id).onclick = () => {
+    if (disabled()) return;
+    selected.clear();
+    for (const card of cards()) {
+      const [key, value] = read(card.dataset);
+      selected.set(key, value);
+      card.classList.add("sel");
+    }
+    update();
+  };
+  document.getElementById("bCan" + id).onclick = () => { if (!disabled()) clear(); };
+  return { selected, bind, clear, update };
 }
-function banDaysLabel(d) {
-  return d === 1
-    ? "一天"
-    : d === 3
-      ? "三天"
-      : d === 5
-        ? "五天"
-        : d === 30
-          ? "一个月"
-          : d === 365
-            ? "一年"
-            : d + "天";
+const userSelection = makeSelection("U", "ul", ".ucard",
+  ({u}) => [u, accounts.get(u)], n => { document.getElementById("bGrantU").disabled = !n; },
+  () => moderationBusy);
+const banSelection = makeSelection("Ban", "banl", ".bancard", ({u}) => [u, u], null, () => moderationBusy);
+const blockSelection = makeSelection("B", "bl", ".bcard",
+  ({t, v}) => [t + ":" + v, {type:t, value:v}], null, () => moderationBusy);
+function withSelectedUsers(action) {
+  return () => {
+    const users = [...userSelection.selected.values()];
+    if (!users.length) return alert("请先点选用户卡片");
+    return action(users);
+  };
 }
-async function banUser(u, ip, dev) {
-  var c = prompt(
-    "封禁 " +
-      u +
-      "，请选择时长：\n1. 一天\n2. 三天\n3. 五天\n4. 一个月\n5. 一年",
-    "1",
-  );
-  if (c === null) return;
-  var days = { 1: 1, 2: 3, 3: 5, 4: 30, 5: 365 }[c.trim()];
-  if (!days) {
-    alert("请输入 1-5");
-    return;
-  }
-  var reason = prompt("封禁理由（可空）:", "");
-  if (reason === null) return;
-  reason = reason.trim().slice(0, 100);
-  var j = await postJ("/api/admin/ban", {
-    username: u,
-    days: days,
-    reason: reason,
-  });
-  if (!j.ok) {
-    alert(j.error || "失败");
-    return;
-  }
-  var items = [];
-  if (ip)
-    items.push({ type: "ip", value: ip, username: u, reason: reason });
-  if (dev)
-    items.push({
-      type: "device",
-      value: dev,
-      username: u,
-      reason: reason,
-    });
-  if (items.length) await postJ("/api/admin/blacklist", { items: items });
-  alert(
-    "已封禁 " +
-      banDaysLabel(days) +
-      (items.length ? "，IP/设备已同步拉黑" : ""),
-  );
-  loadBans();
-  loadBlacklist();
-}
-async function loadBans() {
-  var j = await api("/api/admin/bans");
-  if (!j.ok) return;
-  navBanCount = j.list.length;
-  syncBnBadge();
-  var h = "";
-  if (!j.list.length) h = '<div class="card empty-state">封禁名单为空</div>';
-  for (var i = 0; i < j.list.length; i++) {
-    var b = j.list[i];
-    h +=
-      '<div class="card bancard" data-u="' +
-      esc(b.username) +
-      '"><div class="row"><div style="min-width:0"><span class="entry-tag ban">封禁' +
-      banDaysLabel(b.days) +
-      "</span><b>" +
-      esc(b.username) +
-      '</b><div class="sm" style="margin-top:5px">解封：' +
-      fmtT(b.until) +
-      "</div>" +
-      (b.reason
-        ? '<span class="entry-reason">理由：' +
-          esc(b.reason) +
-          "</span>"
-        : "") +
-      '</div><button class="bv" data-u="' +
-      esc(b.username) +
-      '">解除</button></div></div>';
-  }
-  document.getElementById("banl").innerHTML = h;
-  bindSelBan();
-  var bs = document
-    .getElementById("banl")
-    .querySelectorAll("button[data-u]");
-  for (var k = 0; k < bs.length; k++) {
-    bs[k].onclick = function () {
-      unbanUser(this.getAttribute("data-u"));
-    };
-  }
-}
-async function unbanUser(u) {
-  if (!confirm("解除封禁 " + u + "？")) return;
-  var r = await fetch("/api/admin/ban", {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: u }),
-  });
-  var j = await r.json();
-  if (j.ok) loadBans();
-  else alert("失败");
-}
-function bindSelBan() {
-  var cs = document.getElementById("banl").querySelectorAll(".bancard");
-  for (var i = 0; i < cs.length; i++) {
-    var c = cs[i];
-    if (selBan[c.getAttribute("data-u")]) c.classList.add("sel");
-    c.onclick = function (e) {
-      if (e.target.closest("button")) return;
-      var u = this.getAttribute("data-u");
-      if (this.classList.contains("sel")) {
-        this.classList.remove("sel");
-        delete selBan[u];
-      } else {
-        this.classList.add("sel");
-        selBan[u] = 1;
-      }
-      updSelBan();
-    };
-  }
-  updSelBan();
-}
-document.getElementById("bSelBan").onclick = function () {
-  var cs = document.getElementById("banl").querySelectorAll(".bancard");
-  selBan = {};
-  for (var i = 0; i < cs.length; i++) {
-    cs[i].classList.add("sel");
-    selBan[cs[i].getAttribute("data-u")] = 1;
-  }
-  updSelBan();
-};
-document.getElementById("bCanBan").onclick = function () {
-  selBan = {};
-  var cs = document.getElementById("banl").querySelectorAll(".bancard");
-  for (var i = 0; i < cs.length; i++) cs[i].classList.remove("sel");
-  updSelBan();
-};
-document.getElementById("bUnbBan").onclick = async function () {
-  var us = Object.keys(selBan);
-  if (!us.length) {
-    alert("请先点选");
-    return;
-  }
-  if (!confirm("解除 " + us.length + " 个封禁？")) return;
-  var r = await fetch("/api/admin/ban", {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ usernames: us }),
-  });
-  var j = await r.json();
-  if (j.ok) {
-    selBan = {};
-    loadBans();
-  } else alert("失败");
-};
-document.getElementById("bBanU").onclick = async function () {
-  var us = Object.keys(selU);
-  if (!us.length) {
-    alert("请先点选用户卡片");
-    return;
-  }
-  var c = prompt(
-    "封禁 " +
-      us.length +
-      " 个用户，请选择时长：\n1. 一天\n2. 三天\n3. 五天\n4. 一个月\n5. 一年",
-    "1",
-  );
-  if (c === null) return;
-  var days = { 1: 1, 2: 3, 3: 5, 4: 30, 5: 365 }[c.trim()];
-  if (!days) {
-    alert("请输入 1-5");
-    return;
-  }
-  var reason = prompt("封禁理由（可空）:", "");
-  if (reason === null) return;
-  reason = reason.trim().slice(0, 100);
-  var bans = [];
-  var items = [];
-  for (var i = 0; i < us.length; i++) {
-    bans.push({ username: us[i], days: days, reason: reason });
-    var x = selU[us[i]];
-    if (x.ip)
-      items.push({
-        type: "ip",
-        value: x.ip,
-        username: us[i],
-        reason: reason,
-      });
-    if (x.dev)
-      items.push({
-        type: "device",
-        value: x.dev,
-        username: us[i],
-        reason: reason,
-      });
-  }
-  var j = await postJ("/api/admin/ban", { bans: bans });
-  if (!j.ok) {
-    alert(j.error || "失败");
-    return;
-  }
-  if (items.length) await postJ("/api/admin/blacklist", { items: items });
-  alert(
-    "已封禁 " +
-      us.length +
-      " 个用户 " +
-      banDaysLabel(days) +
-      (items.length ? "，IP/设备已同步拉黑" : ""),
-  );
-  loadBans();
-  loadBlacklist();
-};
-var selU = {},
-  selF = {},
-  selB = {};
-function updSelU() {
-  var n = Object.keys(selU).length;
-  document.getElementById("bGrantU").disabled = !n;
-  var e = document.getElementById("selUCount");
-  if (e) e.textContent = n ? "已选 " + n + " 个" : "";
-}
+document.getElementById("bBanU").onclick = withSelectedUsers(banUsers);
+document.getElementById("bBlkU").onclick = withSelectedUsers(blockUsers);
+document.getElementById("bDelU").onclick = withSelectedUsers(removeUsers);
+document.getElementById("bDelBlkU").onclick = withSelectedUsers(users => blockUsers(users, true));
+document.getElementById("bUnbB").onclick = () => liftBlocks([...blockSelection.selected.values()]);
+document.getElementById("bUnbBan").onclick = () => liftBans([...banSelection.selected.keys()]);
+let feedbackItems = [];
 var feedbackBusy = false;
 var feedbackIncomplete = false;
 const feedbackErrors = new Map();
@@ -1009,115 +920,10 @@ function setFeedbackBusy(busy) {
   for (var id of ["fbBtn", "fbSite", "bSelF", "bCanF"]) {
     document.getElementById(id).disabled = busy;
   }
-  updSelF();
+  feedbackSelection.update();
 }
-function updSelF() {
-  var n = Object.keys(selF).length;
-  document.getElementById("bDelF").disabled = feedbackBusy || !n;
-  var e = document.getElementById("selFCount");
-  if (e) e.textContent = n ? "已选 " + n + " 条" : "";
-}
-function updSelB() {
-  var n = Object.keys(selB).length;
-  var e = document.getElementById("selBCount");
-  if (e) e.textContent = n ? "已选 " + n + " 条" : "";
-}
-function toggleCard(c, map, key, get) {
-  if (c.classList.contains("sel")) {
-    c.classList.remove("sel");
-    delete map[key];
-  } else {
-    c.classList.add("sel");
-    map[key] = get();
-  }
-}
-function bindSelU() {
-  var cs = document.getElementById("ul").querySelectorAll(".ucard");
-  for (var i = 0; i < cs.length; i++) {
-    var c = cs[i];
-    if (selU[c.getAttribute("data-u")]) c.classList.add("sel");
-    c.onclick = function (e) {
-      if (e.target.closest("button")) return;
-      var u = this.getAttribute("data-u");
-      toggleCard(
-        this,
-        selU,
-        u,
-        function () {
-          return {
-            generation: this.getAttribute("data-g"),
-            ip: this.getAttribute("data-ip"),
-            dev: this.getAttribute("data-dev"),
-          };
-        }.bind(this),
-      );
-      updSelU();
-    };
-  }
-  updSelU();
-}
-function bindSelB() {
-  var cs = document.getElementById("bl").querySelectorAll(".bcard");
-  for (var i = 0; i < cs.length; i++) {
-    var c = cs[i];
-    var k = c.getAttribute("data-t") + ":" + c.getAttribute("data-v");
-    if (selB[k]) c.classList.add("sel");
-    c.onclick = function (e) {
-      if (e.target.closest("button")) return;
-      var kk =
-        this.getAttribute("data-t") + ":" + this.getAttribute("data-v");
-      toggleCard(
-        this,
-        selB,
-        kk,
-        function () {
-          return {
-            t: this.getAttribute("data-t"),
-            v: this.getAttribute("data-v"),
-          };
-        }.bind(this),
-      );
-      updSelB();
-    };
-  }
-  updSelB();
-}
-function bindSelF() {
-  var cs = document.getElementById("fl").querySelectorAll(".fcard");
-  for (var i = 0; i < cs.length; i++) {
-    var c = cs[i];
-    if (selF[c.getAttribute("data-id")]) c.classList.add("sel");
-    c.onclick = function (e) {
-      if (e.target.closest("button") || e.target.closest("a")) return;
-      if (feedbackBusy) return;
-      var fid = this.getAttribute("data-id");
-      toggleCard(this, selF, fid, function () {
-        return 1;
-      });
-      updSelF();
-    };
-  }
-  updSelF();
-}
-function clearSel(cls, map, upd) {
-  selU = cls === "u" ? {} : selU;
-  selF = cls === "f" ? {} : selF;
-  selB = cls === "b" ? {} : selB;
-  var cs = document.querySelectorAll(
-    cls === "u" ? ".ucard" : cls === "f" ? ".fcard" : ".bcard",
-  );
-  for (var i = 0; i < cs.length; i++) cs[i].classList.remove("sel");
-  upd();
-}
-async function postJ(p, b, signal) {
-  var r = await fetch(p + "", {
-    signal: signal,
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(b),
-  });
-  return r.json();
-}
+const feedbackSelection = makeSelection("F", "fl", ".fcard", ({id}) => [id, id],
+  n => { document.getElementById("bDelF").disabled = feedbackBusy || !n; }, () => feedbackBusy);
 var grantDialog = document.getElementById("grantDialog");
 var grantNumber = document.getElementById("grantNumber");
 var grantConfirm = document.getElementById("grantConfirm");
@@ -1149,9 +955,13 @@ function grantPreview() {
 }
 function openGrant(names,batch) {
   if (!names.length || granting || grantDialog.open) return;
-  var targets = names.map(n => grantAccounts.get(n));
+  if (names.length > batchLimit) return alert("一次最多发放给 " + batchLimit + " 人，请分批选择。");
+  const targets = names.map(name => {
+    const user = accounts.get(name);
+    return user && {username:name, generation:user.generation, issued:user.cardsIssued, remaining:user.resetCards};
+  });
   if (targets.some(t => !t || !Number.isSafeInteger(t.issued) || !Number.isSafeInteger(t.remaining)
-      || t.remaining < 0 || t.remaining > t.issued || (batch && t.generation !== selU[t.username].generation))) {
+      || t.remaining < 0 || t.remaining > t.issued || (batch && t.generation !== userSelection.selected.get(t.username)?.generation))) {
     alert("账号信息已变更，请刷新后重新选择。");
     return;
   }
@@ -1176,7 +986,7 @@ function openGrant(names,batch) {
 grantNumber.oninput = grantPreview;
 grantCancel.onclick = function () { grantDialog.close(); };
 grantDialog.oncancel = function (e) { if (granting) e.preventDefault(); };
-document.getElementById("bGrantU").onclick = function () { openGrant(Object.keys(selU),true); };
+document.getElementById("bGrantU").onclick = function () { openGrant([...userSelection.selected.keys()],true); };
 document.getElementById("grantForm").onsubmit = async function (event) {
   event.preventDefault();
   if (granting || grantConfirm.hidden || !grantDialog.open || !grantTargets.length) return;
@@ -1188,12 +998,12 @@ document.getElementById("grantForm").onsubmit = async function (event) {
     : {action:"set",quantity:count,targets:grantTargets};
   grantResult.textContent = grantBatch ? "正在发放…" : "正在保存…";
   try {
-    var result = await postJ("/api/admin/reset-cards",payload,AbortSignal.timeout?.(15000));
+    var result = await api("/api/admin/reset-cards", "POST", payload, window.AbortSignal?.timeout?.(15000));
     if (result.ok) {
       grantResult.textContent = grantBatch
         ? "已向 " + result.users + " 人发放，共 " + result.granted + " 张重置卡。"
         : "已将 " + grantTargets[0].username + " 的重置卡数量设为 " + result.resetCards + " 张。";
-      if (grantBatch) selU = {};
+      if (grantBatch) userSelection.clear();
       else document.getElementById("grantNames").textContent = grantTargets[0].username + " · 修改前剩余 " + grantTargets[0].remaining + " 张";
     } else {
       grantResult.textContent = result.error || "操作结果未确认，请刷新核对。";
@@ -1206,118 +1016,17 @@ document.getElementById("grantForm").onsubmit = async function (event) {
   grantConfirm.hidden = true;
   grantCancel.textContent = "完成";
   grantCancel.focus();
-  var list = await api("/api/admin/users");
-  if (list.ok) {
-    DELC = list.deleted || null;
-    showUsers(list.users,list.cleanup);
-  } else if (grantDialog.open && grantConfirm.hidden) {
+  if ((await refreshUsers({quiet:true})) === false && grantDialog.open && grantConfirm.hidden)
     grantResult.textContent += " 列表未刷新，请手动刷新。";
-  }
-};
-document.getElementById("bSelU").onclick = function () {
-  var cs = document.getElementById("ul").querySelectorAll(".ucard");
-  selU = {};
-  for (var i = 0; i < cs.length; i++) {
-    cs[i].classList.add("sel");
-    var u = cs[i].getAttribute("data-u");
-    selU[u] = {
-      generation: cs[i].getAttribute("data-g"),
-      ip: cs[i].getAttribute("data-ip"),
-      dev: cs[i].getAttribute("data-dev"),
-    };
-  }
-  updSelU();
-};
-document.getElementById("bCanU").onclick = function () {
-  clearSel("u", selU, updSelU);
-};
-document.getElementById("bDelU").onclick = async function () {
-  var us = Object.keys(selU);
-  if (!us.length) {
-    alert("请先点选用户卡片");
-    return;
-  }
-  if (!confirm("删除 " + us.length + " 个用户及所有记录？不可恢复！"))
-    return;
-  await deleteSelected(us,Object.fromEntries(us.map(u=>[u,selU[u].generation])));
-};
-document.getElementById("bBlkU").onclick = async function () {
-  var us = Object.keys(selU),
-    items = [];
-  for (var i = 0; i < us.length; i++) {
-    var x = selU[us[i]];
-    if (x.ip) items.push({ type: "ip", value: x.ip, username: us[i] });
-    if (x.dev)
-      items.push({ type: "device", value: x.dev, username: us[i] });
-  }
-  if (!us.length) {
-    alert("请先点选用户卡片");
-    return;
-  }
-  var reason = prompt("拉黑 " + us.length + " 个用户的理由（可空）:", "");
-  if (reason === null) return;
-  reason = reason.trim().slice(0, 100);
-  for (var ri = 0; ri < items.length; ri++) items[ri].reason = reason;
-  if (!items.length) {
-    alert("所选用户无IP/设备记录");
-    return;
-  }
-  var j = await postJ("/api/admin/blacklist", { items: items });
-  if (j.ok) {
-    loadBlacklist();
-    alert("已拉黑");
-  } else alert(j.error || "失败");
-};
-document.getElementById("bDelBlkU").onclick = async function () {
-  var us = Object.keys(selU),
-    items = [];
-  for (var i = 0; i < us.length; i++) {
-    var x = selU[us[i]];
-    if (x.ip) items.push({ type: "ip", value: x.ip, username: us[i] });
-    if (x.dev)
-      items.push({ type: "device", value: x.dev, username: us[i] });
-  }
-  if (!us.length) {
-    alert("请先点选用户卡片");
-    return;
-  }
-  var reason2 = prompt(
-    "删除并拉黑 " + us.length + " 个用户的理由（可空）:",
-    "",
-  );
-  if (reason2 === null) return;
-  reason2 = reason2.trim().slice(0, 100);
-  for (var rj = 0; rj < items.length; rj++) items[rj].reason = reason2;
-  if (!confirm("删除并拉黑 " + us.length + " 个用户？不可恢复！")) return;
-  var generations = Object.fromEntries(us.map(u=>[u,selU[u].generation]));
-  if (items.length) await postJ("/api/admin/blacklist", { items: items });
-  await deleteSelected(us,generations);
-};
-document.getElementById("bSelF").onclick = function () {
-  var cs = document.getElementById("fl").querySelectorAll(".fcard");
-  selF = {};
-  for (var i = 0; i < cs.length; i++) {
-    cs[i].classList.add("sel");
-    selF[cs[i].getAttribute("data-id")] = 1;
-  }
-  updSelF();
-};
-document.getElementById("bCanF").onclick = function () {
-  clearSel("f", selF, updSelF);
 };
 document.getElementById("bDelF").onclick = async function () {
-  const ids = Object.keys(selF);
+  const ids = [...feedbackSelection.selected.keys()];
   if (feedbackBusy || !ids.length) return;
   if (!confirm("删除 " + ids.length + " 条反馈（含附件）？不可恢复！")) return;
   setFeedbackBusy(true);
   feedbackMessage("正在删除反馈…");
   try {
-    const response = await fetch("/api/admin/feedbacks", {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids }),
-    });
-    const data = await response.json();
+    const data = await api("/api/admin/feedbacks", "DELETE", {ids});
     if (!Array.isArray(data.results)) {
       feedbackMessage(data.error || "删除结果未确认，请重新加载后核对。", true);
       return;
@@ -1327,18 +1036,18 @@ document.getElementById("bDelF").onclick = async function () {
       if (row.status === "deleted" || row.status === "missing") {
         done.add(row.id);
         feedbackErrors.delete(row.id);
-        delete selF[row.id];
+        feedbackSelection.selected.delete(row.id);
       } else {
         feedbackErrors.set(row.id, row.error);
       }
     }
     // 只移除已确认的条目。立即重新读取 KV 可能读到刚刚删除的旧版本。
-    renderFeedbacks(window._fbs.filter(item => !done.has(item.id)));
+    renderFeedbacks(feedbackItems.filter(item => !done.has(item.id)));
     const summary = ["已删除 " + data.deleted + " 条"];
     if (data.missing) summary.push("已不存在 " + data.missing + " 条");
     if (data.pending) summary.push("附件待清理 " + data.pending + " 条");
     if (data.failed) summary.push("失败 " + data.failed + " 条");
-    const retry = Object.keys(selF).length > 0;
+    const retry = feedbackSelection.selected.size > 0;
     const hint = retry ? "未完成项仍已选中，点击「删除所选」重试。" : "";
     feedbackMessage(summary.join("，") + "。" + hint, retry);
   } catch {
@@ -1347,78 +1056,9 @@ document.getElementById("bDelF").onclick = async function () {
     setFeedbackBusy(false);
   }
 };
-document.getElementById("bSelB").onclick = function () {
-  var cs = document.getElementById("bl").querySelectorAll(".bcard");
-  selB = {};
-  for (var i = 0; i < cs.length; i++) {
-    cs[i].classList.add("sel");
-    selB[
-      cs[i].getAttribute("data-t") + ":" + cs[i].getAttribute("data-v")
-    ] = {
-      t: cs[i].getAttribute("data-t"),
-      v: cs[i].getAttribute("data-v"),
-    };
-  }
-  updSelB();
-};
-document.getElementById("bCanB").onclick = function () {
-  clearSel("b", selB, updSelB);
-};
-document.getElementById("bUnbB").onclick = async function () {
-  var ks = Object.keys(selB);
-  if (!ks.length) {
-    alert("请先点选");
-    return;
-  }
-  if (!confirm("解除 " + ks.length + " 条拉黑？")) return;
-  var items = [];
-  for (var i = 0; i < ks.length; i++) items.push(selB[ks[i]]);
-  var r = await fetch(
-    "/api/admin/blacklist",
-    {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ items: items }),
-    },
-  );
-  var j = await r.json();
-  if (j.ok) {
-    selB = {};
-    loadBlacklist();
-  } else alert(j.error || "失败");
-};
 document.getElementById("ki").addEventListener("keydown", function (e) {
   if (e.key === "Enter") doLogin();
 });
-function copyFbText(i) {
-  var fbs = window._fbs || [];
-  var f = fbs[i];
-  if (!f) return;
-  var txt = f.text || "";
-  function ok() {
-    alert("已复制");
-  }
-  function fb() {
-    var ta = document.createElement("textarea");
-    ta.value = txt;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    try {
-      document.execCommand("copy");
-      ok();
-    } catch (e) {
-      alert("复制失败");
-    }
-    ta.remove();
-  }
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(txt).then(ok, fb);
-  } else {
-    fb();
-  }
-}
 async function saveFbFile(url, name) {
   try {
     var r = await fetch(url);
@@ -1438,67 +1078,43 @@ async function saveFbFile(url, name) {
     alert("保存失败，可长按附件手动保存");
   }
 }
-function showFbFiles(i) {
-  var fbs = window._fbs || [];
-  var f = fbs[i];
-  if (!f || !f.files || !f.files.length) return;
-  var el = document.getElementById("fbf" + i);
-  if (el.style.display !== "none") {
-    el.style.display = "none";
+function showFbFiles(container, files) {
+  // 附件名只作文本显示，下载沿用原文件名，无须拼接行内 JavaScript。
+  if (!container.hidden) {
+    container.querySelectorAll("video").forEach(video => video.pause());
+    container.hidden = true;
     return;
   }
-  var h = "";
-  for (var k = 0; k < f.files.length; k++) {
-    var fl = f.files[k];
-    var url =
-      "/api/admin/feedback-file?" +
-      "k=" +
-      encodeURIComponent(fl.key);
-    var nm = esc(fl.name || "附件");
-    var nmJs = esc(String(fl.name || "附件").replace(/[\\'"<>&\r\n`]/g, ""));
-    if ((fl.type || "").indexOf("image/") === 0) {
-      h +=
-        '<div style="margin-bottom:8px"><img src="' +
-        url +
-        '" style="max-width:100%;border-radius:8px"><br><button class="bv" style="padding:4px 10px;font-size:12px" onclick="saveFbFile(\'' +
-        url +
-        "','" +
-        nmJs +
-        '\')">保存图片</button> <a href="' +
-        url +
-        '" target="_blank" class="blue">' +
-        nm +
-        "</a></div>";
-    } else if ((fl.type || "").indexOf("video/") === 0) {
-      h +=
-        '<div style="margin-bottom:8px"><video src="' +
-        url +
-        '" controls style="max-width:100%;border-radius:8px"></video><br><button class="bv" style="padding:4px 10px;font-size:12px" onclick="saveFbFile(\'' +
-        url +
-        "','" +
-        nmJs +
-        '\')">保存视频</button> <span class="sm">' +
-        nm +
-        "</span></div>";
-    } else {
-      h +=
-        '<div><a href="' +
-        url +
-        '" target="_blank" class="blue">附件: ' +
-        nm +
-        "</a></div>";
+  container.hidden = false;
+  if (container.childElementCount) return;
+  for (const file of files) {
+    const row = node("div", "");
+    const url = "/api/admin/feedback-file?k=" + encodeURIComponent(file.key);
+    const name = file.name || "附件";
+    const type = String(file.type || "").split("/")[0];
+    const preview = type === "image" || type === "video";
+    if (preview) {
+      const media = document.createElement(type === "image" ? "img" : "video");
+      if (type === "image") media.alt = name;
+      else media.controls = true;
+      media.src = url;
+      const save = node("button", type === "image" ? "保存图片" : "保存视频", "bv");
+      save.onclick = () => saveFbFile(url, name);
+      row.append(media, document.createElement("br"), save, " ");
     }
+    const link = node("a", preview ? name : "附件 " + name, "blue");
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener";
+    row.append(link);
+    container.append(row);
   }
-  el.innerHTML = h;
-  el.style.display = "block";
 }
 document.getElementById("fbSite").onchange = function () {
-  selF = {};
+  feedbackSelection.clear();
   feedbackIncomplete = false;
   feedbackErrors.clear();
-  window._fbs = [];
-  document.getElementById("fl").textContent = "";
-  updSelF();
+  renderFeedbacks([]);
   feedbackMessage("请加载所选站点的反馈。");
 };
 document.getElementById("fbBtn").onclick = async function () {
@@ -1509,11 +1125,11 @@ document.getElementById("fbBtn").onclick = async function () {
     const site = document.getElementById("fbSite").value;
     const data = await api("/api/admin/feedbacks?site=" + encodeURIComponent(site));
     if (!data?.ok || !Array.isArray(data.feedbacks)) {
-      const hint = window._fbs?.length ? "，下方保留上次加载的记录。" : "，请重试。";
+      const hint = feedbackItems.length ? "，下方保留上次加载的记录。" : "，请重试。";
       feedbackMessage((data?.error || "反馈列表读取失败") + hint, true);
       return;
     }
-    selF = {};
+    feedbackSelection.clear();
     feedbackIncomplete = !!data.incomplete;
     feedbackErrors.clear();
     renderFeedbacks(data.feedbacks);
@@ -1523,52 +1139,51 @@ document.getElementById("fbBtn").onclick = async function () {
   }
 };
 function renderFeedbacks(items) {
-  window._fbs = items;
-  var badge = document.getElementById("navBadgeFb");
-  if (badge) badge.textContent = items.length ? String(items.length) : "";
-  var h = "";
-  for (var i = 0; i < items.length; i++) {
-    var f = items[i];
-    var txt = esc(f.text).replace(/\n/g, "<br>");
-    var short = txt.length > 150;
-    h +=
-      '<div class="card fcard" data-id="' +
-      esc(f.id) +
-      '"><div class="fb-txt' +
-      (short ? " clamp" : "") +
-      '" id="fbt' +
-      i +
-      '">' +
-      txt +
-      "</div>" +
-      (short
-        ? '<a href="javascript:void(0)" class="fb-expand" onclick="var e=document.getElementById(\'fbt' +
-          i +
-          "');e.classList.toggle('clamp');this.textContent=e.classList.contains('clamp')?'展开全文':'收起'\">展开全文</a>"
-        : "") +
-      '<div class="fb-foot"><span class="fb-meta">' +
-      fmtT(f.t) +
-      " · " +
-      esc(f.ip || "--") +
-      (f.contact ? " · " + esc(f.contact) : "") +
-      '</span><div class="fb-acts"><button class="bv" onclick="copyFbText(' +
-      i +
-      ')">复制文本</button>' +
-      (f.files && f.files.length
-        ? '<button class="bv" onclick="showFbFiles(' +
-          i +
-          ')">查看附件 (' +
-          f.files.length +
-          ")</button>"
-        : "") +
-      "</div></div>" +
-      (feedbackErrors.has(f.id) ? '<div class="feedback-warning">' + esc(feedbackErrors.get(f.id)) + "</div>" : "") +
-      '<div id="fbf' +
-      i +
-      '" style="display:none;margin-top:10px"></div></div>';
+  feedbackItems = items;
+  document.getElementById("navBadgeFb").textContent = items.length ? String(items.length) : "";
+  const fragment = document.createDocumentFragment();
+  for (const entry of items) {
+    const card = node("div", "", "card fcard");
+    card.dataset.id = entry.id;
+    const text = String(entry.text || "");
+    const content = node("div", text, "fb-txt");
+    card.append(content);
+    if (text.length > 150 || text.split("\n").length > 3) {
+      content.classList.add("clamp");
+      const toggle = node("button", "展开全文", "fb-expand");
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.onclick = () => {
+        const collapsed = content.classList.toggle("clamp");
+        toggle.textContent = collapsed ? "展开全文" : "收起";
+        toggle.setAttribute("aria-expanded", String(!collapsed));
+      };
+      card.append(toggle);
+    }
+    const footer = node("div", "", "fb-foot");
+    const meta = [fmtT(entry.t), entry.ip || "--", entry.contact].filter(Boolean).join(" · ");
+    const actions = node("div", "", "fb-acts");
+    const copy = node("button", "复制文本", "bv");
+    copy.onclick = async () => alert(await copyAdminMessage(text) ? "已复制" : "复制失败");
+    actions.append(copy);
+    footer.append(node("span", meta, "fb-meta"), actions);
+    card.append(footer);
+    if (feedbackErrors.has(entry.id)) card.append(node("div", feedbackErrors.get(entry.id), "feedback-warning"));
+    if (Array.isArray(entry.files) && entry.files.length) {
+      const container = node("div", "", "fb-files");
+      container.hidden = true;
+      const show = node("button", "查看附件 (" + entry.files.length + ")", "bv");
+      show.onclick = () => {
+        showFbFiles(container, entry.files);
+        show.setAttribute("aria-expanded", String(!container.hidden));
+      };
+      show.setAttribute("aria-expanded", "false");
+      actions.append(show);
+      card.append(container);
+    }
+    fragment.append(card);
   }
-  document.getElementById("fl").innerHTML = h;
-  bindSelF();
+  document.getElementById("fl").replaceChildren(fragment);
+  feedbackSelection.bind();
 }
 // 已登录（Cookie 有效）直接进入；旧书签 ?key= 由服务器换成 Cookie 后跳转回来，地址栏里不会留下密码
 (function () {
@@ -1578,7 +1193,10 @@ function renderFeedbacks(items) {
     lm(M[e[1]] || "登录失败");
     try { history.replaceState(null, "", location.pathname); } catch (_e) {}
   }
-  api("/api/admin/users").then(function (j) { if (j && j.ok) enterAdmin(j); });
+  const request = ++usersRequest;
+  api("/api/admin/users").then(data => {
+    if (request === usersRequest && data.ok && Array.isArray(data.users)) enterAdmin(data);
+  });
 })();
 
 // Fetch just the visible list. Only open the question and answer on demand.
@@ -1587,19 +1205,12 @@ function initReplyVotes() {
   const list = get("voteList"), status = get("voteStatus"), more = get("voteMore");
   const form = get("voteFilters"), refresh = get("voteRefresh");
   let sequence = 0, next = null, filters;
-  function node(tag, text, className) {
-    const element = document.createElement(tag);
-    if (className) element.className = className;
-    element.textContent = text;
-    return element;
-  }
   function renderVote(item) {
     const card = document.createElement("details");
     const summary = document.createElement("summary");
     const meta = node("span", "", "vote-meta");
     const up = item.vote === 1;
-    const model = item.model === "deepseek-v4-flash" ? "V4 Flash" :
-      item.model === "deepseek-v4-pro" ? "V4 Pro" : item.model || "模型未知";
+    const model = modelLabel(item.model);
     meta.append(node("b", up ? "点赞" : "点踩", up ? "vote-up" : "vote-down"),
       node("strong", item.username), node("time", fmtT(item.rated_at)),
       node("span", model));

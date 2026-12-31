@@ -142,6 +142,7 @@ try {
     await shot(dialog,name);
     await admin.click('#grantConfirm');
     await admin.waitForFunction(()=>document.querySelector('#grantConfirm').hidden);
+    assert.equal(await admin.isVisible('#grantConfirm'),false,'CSS must respect the completed grant state');
     assert.match(await admin.innerText('#grantResult'),new RegExp('已将 demo 的重置卡数量设为 '+value+' 张'));
     await admin.click('#grantCancel');
     await admin.waitForFunction(n=>document.querySelector('.ucard[data-u="demo"] .card-stock').innerText==='重置卡剩余 '+n+' 张',value);

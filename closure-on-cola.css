@@ -27,7 +27,6 @@ html.cl-on-cola {
   --card: rgba(16, 18, 40, 0.94);
   --text: #ece7f7;
   --muted: #a99cc0;
-  --user: #363144;
   --cl-cyan: #35e0d0;
   --cl-px-line: rgba(136, 112, 176, 0.45);
   --cl-px-outer: #06070f;
@@ -951,7 +950,7 @@ body:has(#thinkBox.open) :is(#dsh-closure-pet,#dsh-closure-pet-sticker) {z-index
 @keyframes send-in {from {transform:translateY(5px) scale(.7);opacity:.3}}
 @keyframes wait-dot {0%,60%,100% {translate:0 0;opacity:.55} 30% {translate:0 -4px;opacity:1}}
 @media(prefers-reduced-motion:reduce),(forced-colors:active) {
-  #inputBar :is(button,.switch,.knob,.ds-chev),#chat .act-btn {transition:none}
+  #inputBar :is(button,.ds-chev),#chat .act-btn {transition:none}
   #chat .cursor .msg-body::after,#chat .code-file.generating .code-file-badge {animation:none}
 }
 

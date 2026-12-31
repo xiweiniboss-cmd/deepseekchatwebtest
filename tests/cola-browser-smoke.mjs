@@ -47,7 +47,7 @@ const server=http.createServer(async(q,r)=>{
    r.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});r.flushHeaders();
    const event=payload=>r.write('data: '+JSON.stringify(payload)+'\n\n');
    const decode=text=>event({choices:[{delta:{content:text}}]});
-   streams.push({add:decode,event,end(){r.end('data: [DONE]\n\n');}});
+   streams.push({add:decode,event,disconnect(){r.end();},end(){r.end('data: [DONE]\n\n');}});
    return;
  }
  const file=path.join(root,u.pathname==='/'?'index.html':u.pathname);
@@ -929,6 +929,7 @@ try {
  await checkModelPicker();
  await checkTranscript();
  await checkChatTools();
+ await checkImageModel();
  await checkHistory();
 } finally {await browser.close();server.close();}
 
@@ -1393,8 +1394,53 @@ async function checkTranscript(){
   await loc('.msg.ai').last().locator('.msg-actions').waitFor();
   await atBottom();
   assert.equal(await pg.evaluate(()=>/[\p{Extended_Pictographic}]/u.test(document.querySelector('#chat').textContent+document.querySelector('#inputBar').textContent)),false);
+  await pg.waitForFunction(()=>!sending);
+  await loc('.retry-note button').last().click();
+  assert.equal(await pg.evaluate(()=>sending),false,'an older retry must not send the newest question');
+  assert.equal(streams.length,start+3);
+  assert.match(await loc('#fbToast').innerText(),/已有新内容/);
   assert.deepEqual(errors,[]);
   console.log('PASS transcript: streamed reasoning, keyboard, files, literal markup, raw copy, receipts and retry actions.');
+ } finally { await ctx.close(); }
+}
+
+async function checkImageModel(){
+ const {pg,ctx,errors}=await page({touch:true});
+ const start=streams.length;
+ try {
+  await pg.locator('.starter').first().waitFor();
+  assert.ok(await pg.evaluate(()=>!window.Navigation || window.navigation instanceof Navigation));
+  const source=await pg.evaluate(()=>{
+   setEffort(2);
+   const png=document.createElement('canvas').toDataURL();
+   putDraft({text:'看看这张图',image:png});
+   setModel('deepseek-v4-pro');
+   return png;
+  });
+  await pg.locator('#sendBtn').tap();
+  assert.deepEqual(await pg.evaluate(()=>[$('input').value,pendingImage,messages.length,sending]),['看看这张图',source,0,false]);
+  assert.equal(requests.length,start);
+  await pg.evaluate(()=>setModel('deepseek-v4-flash'));
+  await pg.locator('#sendBtn').tap();
+  await until(()=>streams.length===start+1);
+  assert.equal(requests[start].messages.at(-1).content[1].image_url.url,source);
+  assert.equal(requests[start].effort,'off');
+  assert.equal(await pg.evaluate(()=>effortIdx),2,'the preference must survive a vision turn');
+  streams[start].add('这是半段回复'); streams[start].disconnect();
+  await pg.waitForFunction(()=>!sending);
+  assert.equal(await pg.locator('.msg.ai .msg-actions').count(),1);
+  assert.match(await pg.locator('.retry-note').innerText(),/中断/);
+  assert.deepEqual(await pg.evaluate(()=>[messages.length,messages[1].content,messages[1].model]),[2,'这是半段回复','deepseek-v4-flash']);
+  await pg.evaluate(()=>flushConversation(activeConv));
+  assert.equal(saves.at(-1).messages[0].content[1].text,'[图片]');
+  assert.equal(saves.at(-1).think,'');
+  pg.once('dialog',dialog=>dialog.accept());
+  await pg.evaluate(()=>{ setModel('deepseek-v4-pro'); regenMsg(1); });
+  assert.equal(await pg.evaluate(()=>sending),false);
+  assert.equal(requests.length,start+1,'Pro cannot regenerate an image prompt as text');
+  assert.match(await pg.locator('#fbToast').innerText(),/切回 Flash/);
+  assert.deepEqual(errors,[]);
+  console.log('PASS native navigation, Pro attachment retention, actual Flash effort and partial reply.');
  } finally { await ctx.close(); }
 }
 

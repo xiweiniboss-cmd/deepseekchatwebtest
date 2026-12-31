@@ -1,12 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { join } from 'node:path';
 import { makeD1 } from './d1-shim.mjs';
 
 const workerText = await fs.readFile(new URL('../_worker.js', import.meta.url), 'utf8');
 const workerUrl = 'data:text/javascript;base64,' + Buffer.from(workerText).toString('base64');
 const worker = (await import(workerUrl)).default;
 const origin = 'https://cola.example';
+
+// Keep a normal test run read-only. Opt in to the profiling artifacts when needed.
+async function writeReport(file, content) {
+  const dir = process.env.ROUND3_REPORT_DIR;
+  if (!dir) return;
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(join(dir, file), content);
+}
 
 function makeKV() {
   const vals = new Map();
@@ -365,8 +374,7 @@ test('r3-14 D1 read/write costs for 50/100/500 index rows on list', async () => 
     results[n] = { d1: db.stats(), kv: { ...kv.calls } };
     assert.equal(kv.calls.list, 0, 'migrated account list must not kv.list');
   }
-  // stash for report
-  await fs.writeFile(new URL('../../round3-report/d1-list-costs.json', import.meta.url), JSON.stringify(results, null, 2));
+  await writeReport('d1-list-costs.json', JSON.stringify(results, null, 2));
 });
 
 test('r3-15 daily 600 migration budget exhausts and resets next UTC day', async () => {
@@ -406,7 +414,7 @@ test('r3-17 explain query plan for top-50 list uses index-friendly order', async
     SELECT conv_id FROM conv_index
     WHERE user_name = 'alice' AND generation = 'gen' AND deleted = 0 AND quarantined = 0
     ORDER BY updated_at DESC, version DESC, conv_id DESC LIMIT 50`).all();
-  await fs.writeFile(new URL('../../round3-report/list-query-plan.txt', import.meta.url), plan.map(r => Object.values(r).join(' | ')).join('\n'));
+  await writeReport('list-query-plan.txt', plan.map(r => Object.values(r).join(' | ')).join('\n'));
   assert.ok(plan.length > 0);
 });
 
@@ -418,7 +426,7 @@ test('r3-18 auth retirement check adds limited D1 reads', async () => {
   kv.calls.get = 0;
   await a.list();
   const stats = db.stats();
-  await fs.writeFile(new URL('../../round3-report/auth-d1-reads.json', import.meta.url), JSON.stringify({ list: stats, kvGets: kv.calls.get }, null, 2));
+  await writeReport('auth-d1-reads.json', JSON.stringify({ list: stats, kvGets: kv.calls.get }, null, 2));
   assert.ok(stats.reads >= 1, 'at least retirement/migration reads');
 });
 

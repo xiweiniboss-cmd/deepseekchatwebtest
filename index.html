@@ -6,7 +6,7 @@
 <title>可乐站·DeepSeek</title>
 <link rel="icon" href="/favicon.ico" type="image/x-icon">
 <style>
-:root{ --acc:#4D6BFE; --bg:#0f0f13; --card:#1a1a21; --text:#f1f1f3; --muted:#9a9aa3; --user:#2a2a34; }
+:root{ --acc:#4D6BFE; --bg:#0f0f13; --card:#1a1a21; --text:#f1f1f3; --muted:#9a9aa3; }
 *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
 html,body{ height:100%; touch-action:manipulation; }
 body{ margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; display:flex; flex-direction:column; }
@@ -16,7 +16,7 @@ body{ margin:0; background:var(--bg); color:var(--text); font-family:-apple-syst
 #siteHeader button{ cursor:pointer; }
 #siteHeader button[hidden]{ display:none; }
 #siteHeader .hbtn svg{ width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
-#chat{ flex:1; overflow-y:auto; padding:16px 14px 12px; display:flex; flex-direction:column; gap:14px; max-width:760px; width:100%; margin:0 auto; }
+#chat{ flex:1; overflow-y:auto; padding:14px 14px 12px; display:flex; flex-direction:column; gap:14px; max-width:760px; width:100%; margin:0 auto; }
 .msg{flex:none;min-width:0;overflow-wrap:anywhere}
 .msg-body,.think-body{white-space:pre-wrap}
 .msg.user{align-self:flex-end}
@@ -290,7 +290,6 @@ body{ margin:0; background:var(--bg); color:var(--text); font-family:-apple-syst
 #chatTsWrap.ts-hide{ display:none; }
 #chatTsWrap .ts-tip{ font-size:12px; color:var(--muted); text-align:center; padding:8px; }
 
-/* ===== 界面排版优化 V1.1（背景不变） ===== */
 #flashPrompt{ margin:auto; width:min(360px,calc(100% - 32px)); padding:26px 20px 20px; text-align:center; color:var(--text); background:var(--card); border:1px solid #ffffff20; border-radius:22px; box-shadow:0 18px 60px #0006; }
 #flashPrompt::backdrop{ background:rgba(5,7,18,.62); backdrop-filter:blur(4px); }
 #flashPrompt .ds-wl-logo{ display:block; width:68px; margin:0 auto 16px; }
@@ -300,7 +299,6 @@ body{ margin:0; background:var(--bg); color:var(--text); font-family:-apple-syst
 #flashPrompt button{ flex:1; min-height:44px; border:0; border-radius:12px; background:#ffffff12; color:inherit; font:inherit; font-size:15px; cursor:pointer; }
 #flashPrompt button[value="flash"]{ background:var(--acc); color:white; font-weight:600; }
 #flashPrompt button:hover{ filter:brightness(1.15); }
-#chat{ padding-top:14px; }
 /* ===== 代码文件卡片（AI 代码以附件文件形式呈现） ===== */
 .code-file{ margin:8px 0; width:100%; border-radius:12px; border:1px solid rgba(255,255,255,.10); background:rgba(16,16,24,.92); overflow:hidden; white-space:normal; }
 .code-file-head{ display:flex; align-items:center; gap:10px; padding:10px 12px; flex-wrap:wrap; }
@@ -366,7 +364,7 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
 @media (max-width: 600px) and (orientation: portrait){html.cl-on-cola{--cola-wallpaper-position:74% center}}
 </style>
 
-<link rel="stylesheet" href="closure-on-cola.css?v=20261231-votes">
+<link rel="stylesheet" href="closure-on-cola.css?v=20261231-cleanup">
 <link rel="stylesheet" href="/welcome/entry.css?v=8">
 <link rel="stylesheet" href="/pet-feedback.css?v=20261227-guest">
 </head>
@@ -376,7 +374,7 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
 (function(){
   var lastT = 0, lastX = 0, lastY = 0;
   var TAP_SAFE = 'input, textarea, select, button, a, label, summary, [role="button"], [onclick], [contenteditable="true"], ' +
-    '.switch, .hist-item, [data-cf-act], .act-btn, .think, #effortRail, #siteLoadToggle, [id^="dsh-closure-pet"], #clPetWrap, #clChatWrap';
+    '.hist-item, [data-cf-act], .act-btn, .think, #effortRail, #siteLoadToggle, [id^="dsh-closure-pet"], #clPetWrap, #clChatWrap';
   document.addEventListener('touchstart', function(e){
     if (e.touches && e.touches.length > 1) return;
     var t = e.touches && e.touches[0];
@@ -465,7 +463,7 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
         </span>
         <span class="webLabel">联网<span>搜索</span></span>
       </button>
-      <div id="webCostHint" hidden>联网搜索将按 DeepSeek 官方价格额外收费</div>
+      <div id="webCostHint" hidden>联网搜索成功后按本站设置的单价额外计费</div>
       <div id="siteLoad" hidden>
         <button id="siteLoadToggle" type="button" title="实时压力" aria-label="实时压力" aria-haspopup="dialog" aria-expanded="false" aria-controls="siteLoadPanel">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-7 4 14 3-7h5"/></svg>
@@ -1647,7 +1645,7 @@ function attachActions(div, idx){
       var conv = activeConv, message = messages[idx];
       if (!message || pendingVotes.has(message)) return;
       pendingVotes.add(message);
-      for (var button of choices.querySelectorAll('button')) button.disabled = true;
+      for (const button of choices.querySelectorAll('button')) button.disabled = true;
       try {
         await submitReplyVote(conv,message,label);
         if (conv === activeConv && bar.isConnected) {
@@ -1659,7 +1657,7 @@ function attachActions(div, idx){
         if (conv === activeConv) fbToast(err instanceof TypeError || err.name === 'AbortError' ? '网络异常，评价未确认，请重试' : err.message);
       } finally {
         pendingVotes.delete(message);
-        for (var button of choices.querySelectorAll('button')) button.disabled = false;
+        for (const button of choices.querySelectorAll('button')) button.disabled = false;
       }
     };
     choices.appendChild(option);
@@ -1699,19 +1697,9 @@ function copyMsg(idx, btn){
 }
 function regenMsg(idx){
   if (sending || balancePauseTimer) return;
-  var owner = activeConv;
   var ai = messages[idx];
-  if (!ai || ai.role !== 'assistant') return;
-  var user = messages[idx - 1];
-  if (!user || user.role !== 'user') return;
-  if (!confirm('重新生成这条回答？')) return;
-  function go(){
-    if (sending) return;
-    if (activeConv !== owner || messages[idx] !== ai) return;
-    if (!requireChatTs(go)) return;
-    doSend({ replaceIndex: idx, replaceMessage: ai });
-  }
-  go();
+  if (ai?.role !== 'assistant' || messages[idx - 1]?.role !== 'user') return;
+  if (confirm('重新生成这条回答？')) doSend({replaceIndex:idx, replaceMessage:ai});
 }
 function fmtTime(t){
   var d = new Date(t);
@@ -1919,6 +1907,12 @@ syncThinkUI();
 syncWebSwitch();
 // 图片上传（仅 deepseek-v4-flash 支持看图）
 var pendingImage = null; // dataURL
+var proImageHint = 'Pro 不支持看图，请切回 Flash 或移除图片再发送。已保留草稿。';
+function hasChatImage(message){
+  return Array.isArray(message?.content) && message.content.some(function(part){
+    return part?.type === 'image_url' && part.image_url?.url?.startsWith('data:image/');
+  });
+}
 var imageSelection = 0, imageBusy = false;
 function clearImage(){
   ++imageSelection;
@@ -1996,15 +1990,13 @@ function showFlashPrompt(){
 }
 $('flashPrompt').onclose = function(){
   if (this.returnValue === 'flash') setModel('deepseek-v4-flash');
-  else if (curModel === 'deepseek-v4-pro' && pendingImage) {
-    alert('Pro 模型不支持看图，图片将被忽略（把模型换成 Flash 就能看图）');
-  }
+  else if (curModel === 'deepseek-v4-pro' && pendingImage) fbToast(proImageHint);
 };
 function stopGen(){
   if (aborter) aborter.abort();
 }
 function chatTsToken(){
-  try { if (chatTsId !== null && window.turnstile) return String(turnstile.getResponse(chatTsId) || ''); } catch(e){}
+  try { if (chatTsId !== null && window.turnstile) return String(window.turnstile.getResponse(chatTsId) || ''); } catch(e){}
   return '';
 }
 function setChatTsVisible(on){
@@ -2041,25 +2033,21 @@ async function send(){
   var text = $('input').value.trim();
   if (!text || sending || balancePauseTimer) return;
   if (imageBusy) { fbToast('正在处理图片，请稍候'); return; }
+  // 先确认模型能处理附件。不要清掉草稿、消耗验证令牌或改为只发文字。
+  if (pendingImage && curModel !== 'deepseek-v4-flash') { fbToast(proImageHint); return; }
   if (!requireChatTs(send)) return;
   cancelConvNavigation();
   var imgData = pendingImage;
   activeConv.submitting = {text:$('input').value,image:imgData};
   clearImage();
-  var useVision = imgData && curModel === 'deepseek-v4-flash';
-  if (imgData && !useVision) { showErr('Pro 不能看图，已忽略图片（把模型换成 Flash 就能传图）'); imgData = null; }
-  if (useVision && effortIdx > 0) fbToast('带图片时 Flash 会自动关闭推理来看图');
-  var userContent;
-  if (useVision) {
-    userContent = [ { type:'text', text:text }, { type:'image_url', image_url:{ url: imgData } } ];
-  } else {
-    userContent = text;
-  }
+  var userContent = imgData
+    ? [ { type:'text', text:text }, { type:'image_url', image_url:{ url:imgData } } ]
+    : text;
   var msgTs = Date.now();
   var draft = { role:'user', content: userContent, t: msgTs };
 
   var userHtml = md(text);
-  if (useVision) userHtml = '<img src="' + imgData + '" style="max-width:100%;border-radius:10px;margin-bottom:8px"><br>' + userHtml;
+  if (imgData) userHtml = '<img src="' + imgData + '" style="max-width:100%;border-radius:10px;margin-bottom:8px"><br>' + userHtml;
   addMsg('user', userHtml, msgTs);
   $('input').value = ''; $('input').style.height = 'auto';
   doSend({ draft:draft });
@@ -2119,7 +2107,6 @@ async function doSend(sendOpts){
   var owner = activeConv;
   var requestToken = authToken, session = loginEpoch;
   function sameLogin(){ return session === loginEpoch && authToken === requestToken; }
-  if (!requireChatTs(function(){ if (activeConv === owner && sameLogin()) doSend(sendOpts); })) return;
   sendOpts = sendOpts || null;
   // 保存实际发出请求时的模型。即使流式回复途中切换选择，也不改这条回复的标签。
   var reqModel = curModel;
@@ -2128,17 +2115,36 @@ async function doSend(sendOpts){
   var replacing = sendOpts && Number.isInteger(sendOpts.replaceIndex) && owner.messages[sendOpts.replaceIndex] === sendOpts.replaceMessage;
   var reqMessages = (replacing ? owner.messages.slice(0, sendOpts.replaceIndex) : owner.messages).slice(-30);
   if (sendOpts?.draft) reqMessages = reqMessages.concat(sendOpts.draft).slice(-30);
-  function retryArgs(extra){
-    if (replacing) return Object.assign({}, extra, {replaceIndex:sendOpts.replaceIndex,replaceMessage:sendOpts.replaceMessage});
-    return extra;
+  const question = reqMessages[reqMessages.length - 1];
+  if ((sendOpts?.replaceMessage && !replacing) || (sendOpts?.retryQuestion && question !== sendOpts.retryQuestion)) {
+    fbToast('对话已有新内容，请重新选择要回答的问题');
+    return;
   }
-  function recordReply(message){
-    message.model = reqModel;
-    if (replacing && owner.messages[sendOpts.replaceIndex] === sendOpts.replaceMessage) {
-      owner.messages[sendOpts.replaceIndex] = message;
-      return sendOpts.replaceIndex;
+  if (reqModel === 'deepseek-v4-pro' && hasChatImage(question)) {
+    fbToast('这条提问带有图片，请切回 Flash 再重新回答');
+    return;
+  }
+  if (!requireChatTs(function(){ if (activeConv === owner && sameLogin()) doSend(sendOpts); })) return;
+  if (sendOpts?.retryNode) sendOpts.retryNode.remove();
+  // 与 Worker 一致，整个上下文里只要有实际图片，Flash 本轮便不推理。
+  // 云端历史里的「[图片]」占位文字不算图片，不改变下次选中的档位。
+  if (reqModel === 'deepseek-v4-flash' && reqEffortIdx && reqMessages.some(hasChatImage)) {
+    reqEffortIdx = 0;
+    fbToast('上下文含图片，本轮 Flash 已自动关闭推理');
+  }
+  function retryReply(extra){
+    if (sending || activeConv !== owner || !sameLogin()) return;
+    const options = Object.assign({retryQuestion:question, retryNode:aiDiv}, extra);
+    if (replacing) {
+      options.replaceIndex = sendOpts.replaceIndex;
+      options.replaceMessage = sendOpts.replaceMessage;
     }
-    return owner.messages.push(message) - 1;
+    doSend(options);
+  }
+  function retryButton(icon, label, options){
+    const button = chatAction(icon, label, true);
+    button.onclick = function(event){ event.stopPropagation(); retryReply(options); };
+    return button;
   }
   if (sendOpts && sendOpts.resumeThink) {
     var tip = '\n\n【已完成的思考过程（直接基于以下结论输出最终正文或完整代码，不要重复长篇思考）】\n' + String(sendOpts.resumeThink).slice(-12000);
@@ -2253,12 +2259,29 @@ async function doSend(sendOpts){
     if (thinkDirty || bodyDirty || bodyRenderer) renderReply(true);
     updateLiveRate();
   }
+  // 正常结束、主动停止、传输中断都保留同一份正文、模型和已收到的用量。
+  function recordReply(){
+    if (replyMessage) return;
+    replyMessage = {role:'assistant', content:bodyText, t:Date.now(), model:reqModel};
+    if (usageToks && genMs) {
+      replyMessage.toks = usageToks;
+      replyMessage.ms = genMs;
+      setMsgSpeed(aiDiv, usageToks, genMs, activeConv !== owner);
+    }
+    let index;
+    if (replacing && owner.messages[sendOpts.replaceIndex] === sendOpts.replaceMessage) {
+      index = sendOpts.replaceIndex;
+      owner.messages[index] = replyMessage;
+    } else {
+      index = owner.messages.push(replyMessage) - 1;
+    }
+    if (activeConv === owner && !replacing && aiDiv.isConnected) attachActions(aiDiv, index);
+  }
   var balanceDenied = false;
   var controller = aborter = new AbortController();
   controller.signal.addEventListener('abort',stopLiveRate,{once:true});
   try {
-    var tsToken = '';
-    try { if (chatTsId !== null && window.turnstile) tsToken = turnstile.getResponse(chatTsId); } catch(e){}
+    var tsToken = chatTsToken();
     var requestedWeb = webOn;
     var sample = startBalanceSample();
     var resp = await fetch('/api/chat', {
@@ -2313,33 +2336,13 @@ async function doSend(sendOpts){
         var acts = document.createElement('div');
         acts.className = 'retry-actions';
         if (retryOpts.resumeThink) {
-          var ab = chatAction('forward','按思路直接答',true);
-          ab.onclick = function(ev){
-            ev.stopPropagation();
-            if (sending || activeConv !== owner) return;
-            aiDiv.remove();
-            doSend(retryArgs({ effortIdx: 0, resumeThink: retryOpts.resumeThink }));
-          };
-          acts.appendChild(ab);
+          acts.appendChild(retryButton('forward', '按思路直接答', {effortIdx:0, resumeThink:retryOpts.resumeThink}));
         }
         if (typeof retryOpts.lowerEffortIdx === 'number') {
-          var lb = chatAction('retry','用「' + EFFORTS[retryOpts.lowerEffortIdx].n + '」档重试',true);
-          lb.onclick = function(ev){
-            ev.stopPropagation();
-            if (sending || activeConv !== owner) return;
-            aiDiv.remove();
-            doSend(retryArgs({ effortIdx: retryOpts.lowerEffortIdx }));
-          };
-          acts.appendChild(lb);
+          var lower = retryOpts.lowerEffortIdx;
+          acts.appendChild(retryButton('retry', '用「' + EFFORTS[lower].n + '」档重试', {effortIdx:lower}));
         }
-        var rb = chatAction('retry','重试',true);
-        rb.onclick = function(ev){
-          ev.stopPropagation();
-          if (sending || activeConv !== owner) return;
-          aiDiv.remove();
-          doSend(retryArgs());
-        };
-        acts.appendChild(rb);
+        acts.appendChild(retryButton('retry', '重试'));
         note.appendChild(acts);
       }
       aiDiv.appendChild(note);
@@ -2414,11 +2417,8 @@ async function doSend(sendOpts){
       }
       if (sseError) appendRetryNote('生成中途异常：' + sseError, false);
       else if (finishReason === 'length') appendRetryNote('回复达到长度上限，内容可能未完整输出', false);
-      var aiMsg = { role:'assistant', content: bodyText, t: Date.now() };
-      if (usageToks && genMs) { aiMsg.toks = usageToks; aiMsg.ms = genMs; setMsgSpeed(aiDiv, usageToks, genMs, activeConv !== owner); }
-      var replyIndex = recordReply(aiMsg);
-      replyMessage = aiMsg;
-      attachActions(aiDiv, replyIndex);
+      else if (!gotDone && !finishReason) appendRetryNote('连接中断，已保留部分回复', false);
+      recordReply();
     }
   } catch(e) {
     if (!sameLogin()) { stopLiveRate(); return; }
@@ -2440,12 +2440,7 @@ async function doSend(sendOpts){
         if (thinkDiv) {
           finishThinking('思考过程', false);
         }
-        var stopMsg = { role:'assistant', content: bodyText, t: Date.now() };
-        if (usageToks && genMs) { stopMsg.toks = usageToks; stopMsg.ms = genMs; setMsgSpeed(aiDiv, usageToks, genMs, activeConv !== owner); }
-        else if (genMs) updateLiveRate();
-        var replyIndex = recordReply(stopMsg);
-        replyMessage = stopMsg;
-        attachActions(aiDiv, replyIndex);
+        recordReply();
       } else if (thinkDiv) {
         finishThinking('思考过程（已停止）', false);
       } else {
@@ -2454,10 +2449,7 @@ async function doSend(sendOpts){
     } else {
       if (bodyText && bodyText.trim()) {
         if (thinkDiv) finishThinking('思考过程',false);
-        var partMsg = { role:'assistant', content: bodyText, t: Date.now() };
-        var replyIndex = recordReply(partMsg);
-        replyMessage = partMsg;
-        attachActions(aiDiv, replyIndex);
+        recordReply();
         if (activeConv === owner) showErr('连接中断（已保留部分回复）：' + (e.message || '请求失败'));
       } else if (thinkDiv) {
         finishThinking('思考过程（连接中断）', true);
@@ -2466,9 +2458,7 @@ async function doSend(sendOpts){
         var errLine = document.createElement('span');
         errLine.append(chatGlyph('warning'),'连接中断：' + (e.message || '请求失败'));
         errNote.appendChild(errLine);
-        var rb2 = chatAction('retry','重试',true);
-        rb2.onclick = function(ev){ ev.stopPropagation(); if (sending || activeConv !== owner) return; aiDiv.remove(); doSend(retryArgs()); };
-        errNote.appendChild(rb2);
+        errNote.appendChild(retryButton('retry', '重试'));
         aiDiv.appendChild(errNote);
       } else {
         aiDiv.remove();
@@ -2488,7 +2478,7 @@ async function doSend(sendOpts){
   setChatWorkMode('idle');
   btn.classList.remove('stop'); btn.setAttribute('aria-label', '发送'); btn.setAttribute('title', '发送');
   aborter = null;
-  try { if (chatTsId !== null && window.turnstile) turnstile.reset(chatTsId); } catch(e){}
+  try { if (chatTsId !== null && window.turnstile) window.turnstile.reset(chatTsId); } catch(e){}
   if (chatTsHasKey) setChatTsVisible(false);
   chatTsResume = null;
   btn.disabled = !!balancePauseTimer;
@@ -2502,8 +2492,7 @@ async function doSend(sendOpts){
     pet.showBubble('本次消耗额度 ' + formatReceiptCost(receipt), 5000);
   }
   if (earlyAnswerThink) {
-    var carriedThink = earlyAnswerThink;
-    setTimeout(function(){ if (activeConv === owner && sameLogin()) doSend(retryArgs({ effortIdx: 0, resumeThink: carriedThink })); }, 0);
+    setTimeout(function(){ retryReply({effortIdx:0, resumeThink:earlyAnswerThink}); }, 0);
   }
 }
 
@@ -3669,7 +3658,7 @@ function bindLogin(){
   var ub=document.getElementById('userBadge');
   if(ub) ub.onclick=function(){ showUserModal(); };
 }
-var convListCache = [], convRecords = new Map(), navigation = 0, convLoad = null, listRequest = 0;
+var convListCache = [], convRecords = new Map(), convNavigationSeq = 0, convLoad = null, listRequest = 0;
 var removingConvs = new Set();
 function makeConversation(id, items, data) {
   return {id:id || null, messages:items || [], think:data && data.think || '', web:!!(data && data.web),
@@ -3677,10 +3666,10 @@ function makeConversation(id, items, data) {
 }
 var activeConv = makeConversation(null, messages);
 function cancelConvNavigation(){
-  navigation++;
+  convNavigationSeq++;
   if (convLoad) convLoad.abort();
   convLoad = null;
-  return navigation;
+  return convNavigationSeq;
 }
 function activateConversation(next){
   if (next === activeConv) return;
@@ -4004,7 +3993,7 @@ async function openConv(id){
   try{
     var r = await fetch('/api/conv?id='+encodeURIComponent(id),{headers:authHeaders(),signal:req.signal});
     var j = await r.json();
-    if (seq !== navigation || token !== authToken) return;
+    if (seq !== convNavigationSeq || token !== authToken) return;
     if (r.status === 401) { showLogin(); return; }
     if (!r.ok || !j.ok || !Array.isArray(j.messages)) { fbToast(j.error || '读取历史失败，请重试'); return; }
     var data = convListCache.find(function(x){return x.id===id;});
@@ -4018,7 +4007,7 @@ async function openConv(id){
     convRecords.set(id,next);
     activateConversation(next);
   } catch(e) {
-    if (e.name !== 'AbortError' && seq === navigation) fbToast('读取历史失败，请重试');
+    if (e.name !== 'AbortError' && seq === convNavigationSeq) fbToast('读取历史失败，请重试');
   } finally { if (convLoad === req) convLoad = null; }
 }
 async function delConv(id){
@@ -4087,11 +4076,11 @@ function renderMessages(){
 }
 async function loadHistory(){
   if(!authToken) return;
-  var token = authToken, seq = navigation, listSeq = ++listRequest;
+  var token = authToken, seq = convNavigationSeq, listSeq = ++listRequest;
   try{
     var r=await fetch('/api/convs',{headers:authHeaders()});
     var j=await r.json();
-    if (token !== authToken || seq !== navigation || listSeq !== listRequest) return;
+    if (token !== authToken || seq !== convNavigationSeq || listSeq !== listRequest) return;
     if(!j.ok){ if(r.status===401) showLogin(); return; }
     useConversationList(j.convs || []);
     if(convListCache.length) openConv(convListCache[0].id);

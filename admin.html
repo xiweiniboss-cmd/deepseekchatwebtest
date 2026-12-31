@@ -4,14 +4,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>可乐站 · DeepSeek 后台</title>
-    <link rel="stylesheet" href="/admin-base.css?v=2" />
-    <link rel="stylesheet" href="/admin-closure.css?v=3" />
+    <link rel="stylesheet" href="/admin-base.css?v=3" />
+    <link rel="stylesheet" href="/admin-closure.css?v=4" />
   </head>
   <body>
-    <div id="bgv" aria-hidden="true">
-      <div class="gw"><div class="gx"></div></div>
-    </div>
-
     <!-- Split Editorial Access Gate -->
     <div id="kb">
       <div class="login-card">
@@ -213,7 +209,7 @@
                 </span>
               </div>
               <div class="v" id="sumCost">--</div>
-              <div class="s" id="sumNote">按下方价格计算</div>
+              <div class="s" id="sumNote">按记账时价格</div>
             </div>
 
             <div class="stat">
@@ -286,7 +282,7 @@
               <div class="param-field">
                 <label for="pr_pk">
                   <span>高峰时段倍数</span>
-                  <span class="sm">官方默认 2x</span>
+                  <span class="sm" id="defaultPeak"></span>
                 </label>
                 <input class="ni" id="pr_pk" inputmode="decimal" />
               </div>
@@ -311,15 +307,14 @@
             </div>
 
             <div class="pricing-actions">
-              <button class="primary" id="prSave">保存价格设置</button>
-              <button class="bv" id="prDef">恢复官方价</button>
+              <button class="primary" id="prSave" disabled>保存价格设置</button>
+              <button class="bv" id="prDef" disabled>恢复默认价</button>
               <span class="sm" id="prMsg" role="status"></span>
             </div>
 
             <p class="pricing-note">
-              默认为 DeepSeek 官网价（空闲时段）：Flash 命中 0.02 / 未命中 1 / 输出 4，Pro 命中 0.15 / 未命中 4.5 /
-              输出 13.5，联网搜索 5 元/千次。北京时间周一至周五 9–12 点、14–18 点为高峰，按倍数加价（官方为 2
-              倍）；法定节假日官方按空闲价，请在上面填日期（不填就按高峰算）。每次对话的金额在记账时就按当时价格算好存下，改价只影响以后的对话，不会改历史。改版前的旧记录没有分缓存和时段，按当前空闲未命中价估算，标「含估算」。已删除用户的消耗会单独保留在合计里。
+              北京时间周一至周五 9–12 点、14–18 点按高峰倍数计费。上面填写的节假日按空闲价计费。
+              改价只影响后续记账。缺少缓存和时段数据的旧记录按当前空闲未命中价估算，标为「含估算」。合计保留已删除用户的消耗。
             </p>
           </div>
         </section>
@@ -440,6 +435,7 @@
                   <span id="selBanCount" class="bcount"></span>
                 </div>
               </div>
+              <div class="sm" id="bansStatus" role="status"></div>
               <div id="banl"></div>
             </div>
 
@@ -462,6 +458,7 @@
                   <span id="selBCount" class="bcount"></span>
                 </div>
               </div>
+              <div class="sm" id="blacklistStatus" role="status"></div>
               <div id="bl"></div>
             </div>
           </div>
@@ -546,7 +543,7 @@
               placeholder="例如：你是一个专业严谨的助手，回答尽量清晰简洁…"
             ></textarea>
             <div class="prompt-actions">
-              <button class="primary" id="syspSave">保存并生效</button>
+              <button class="primary" id="syspSave" disabled>保存并生效</button>
               <button class="bv" id="syspLoad">重新加载</button>
               <span class="sm" id="syspMsg" role="status"></span>
             </div>
@@ -555,19 +552,7 @@
       </main>
     </div>
 
-    <p class="credit hd" id="credit">
-      背景图：
-      <a href="https://esahubble.org/images/heic0602a/" target="_blank" rel="noopener">
-        M101 风车星系，European Space Agency &amp; NASA
-      </a>
-      ，按
-      <a href="https://creativecommons.org/licenses/by/4.0/deed.zh-hans" target="_blank" rel="noopener">
-        CC BY 4.0
-      </a>
-      许可使用。
-    </p>
-
-    <script src="/admin-monitor.js?v=2"></script>
-    <script id="admin-console" src="/admin-console.js?v=3"></script>
+    <script src="/admin-monitor.js?v=3"></script>
+    <script id="admin-console" src="/admin-console.js?v=4"></script>
   </body>
 </html>
