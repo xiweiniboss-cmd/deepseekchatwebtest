@@ -48,11 +48,11 @@ body{ margin:0; background:var(--bg); color:var(--text); font-family:-apple-syst
   #noticeWrap[open] .year-digits > :nth-child(2){ animation-delay:.11s; }
   #noticeWrap[open] .year-digits > :nth-child(3){ animation-delay:.22s; }
   #noticeWrap[open] .year-digits > :nth-child(4){ animation-delay:.33s; }
-  #noticeWrap[open] .year-star{
+  #noticeWrap[open] .year-star use{
     transform-box:fill-box; transform-origin:center;
     animation:year-twinkle 1.1s .45s ease-in-out 2 backwards;
   }
-  #noticeWrap[open] .year-star:nth-child(2){ animation-delay:.8s; }
+  #noticeWrap[open] .year-star:nth-child(2) use{ animation-delay:.8s; }
 }
 @keyframes year-pop{
   from{ opacity:0; transform:translateY(24px); }
