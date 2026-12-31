@@ -14,6 +14,7 @@ const context = await browser.newContext({...devices['iPhone 13'],viewport:{widt
   deviceScaleFactor:2,serviceWorkers:'block'});
 const fixture = cardFixture();
 const errors = [], actions = [];
+let pendingUse;
 const screenDir = process.env.COLA_SCREENSHOTS;
 async function shot(locator,name){
   if (screenDir) await locator.screenshot({path:path.join(screenDir,name+'.png')});
@@ -60,7 +61,11 @@ await context.route('**/*',async route=>{
   if (url.protocol==='blob:' && url.origin===origin) return route.continue();
   if (url.origin!==origin) return route.abort();
   if (['/admin','/api/admin/login','/api/admin/users','/api/admin/reset-cards','/api/user/reset-card','/api/user/balance'].includes(p)){
-    if (p==='/api/user/reset-card') actions.push(req.postDataJSON().action);
+    if (p==='/api/user/reset-card') {
+      const {action}=req.postDataJSON();
+      actions.push(action);
+      if (action==='use' && pendingUse) await pendingUse.promise;
+    }
     const headers=await req.allHeaders();
     if (wk && !headers.cookie) headers.cookie=(await context.cookies(origin)).map(c=>c.name+'='+c.value).join('; ');
     const r = await fixture.handle(new Request(req.url(), {method:req.method(),headers,body:req.postData()}));
@@ -113,11 +118,14 @@ try {
     assert.deepEqual(await page.locator('#resetCardPanel button').evaluateAll(nodes=>nodes.map(n=>n.id)),['useResetCard']);
   }
   const button=page.locator('#useResetCard'), modal=page.locator('#userModal');
+  const panel=page.locator('#resetCardPanel');
+  const state=()=>panel.getAttribute('data-state');
   const holdFraction=()=>button.evaluate(el=>Number(el.style.getPropertyValue('--hold')));
   await open();
   assert.equal((await page.innerText('#resetCardPanel')).trim(),'暂无重置卡');
   assert.ok(await button.isHidden());
   assert.ok(await button.isDisabled());
+  assert.equal(await state(),'empty');
   await shot(modal,'no-cards');
   await page.click('#userModal .btn-close');
 
@@ -186,19 +194,25 @@ try {
   assert.ok(await button.isVisible());
   assert.ok(await page.isVisible('#resetCardHelp'));
   assert.ok(await button.isEnabled());
-  for (const [width,height] of [[320,568],[375,812],[390,844]]){
+  for (const [width,height] of [[320,568],[568,320],[812,375],[375,812],[390,844]]){
     await page.setViewportSize({width,height});
     assert.ok(await modal.evaluate(el=>[el,el.firstElementChild,el.querySelector('#resetCardPanel'),el.querySelector('#useResetCard')]
       .every(e=>e.scrollWidth<=e.clientWidth+1)), 'content overflows on '+width);
-    if (width===320) {
-      assert.ok(await modal.evaluate(el=>el.firstElementChild.scrollHeight <= el.firstElementChild.clientHeight+1));
-      await shot(modal,'small');
+    assert.ok(await modal.evaluate(el=>el.firstElementChild.scrollHeight<=el.firstElementChild.clientHeight+1),
+      'the complete account dialog should fit on '+width+'x'+height);
+    if (width>height) {
+      assert.ok(await panel.evaluate(el=>el.getBoundingClientRect().left>=document.querySelector('#balancePanel').getBoundingClientRect().right));
     }
+    if (width===320) await shot(modal,'small');
+    if (width===812) await shot(modal,'landscape');
   }
   await page.waitForTimeout(700);
   assert.ok(await page.isHidden('.credit-stars svg:first-child'));
   const sounds=()=>page.evaluate(()=>window.sounds);
   assert.deepEqual(await sounds(),[]);
+  assert.equal(await state(),'ready');
+  assert.ok(await page.isVisible('.reset-tickets'));
+  assert.ok(await page.isHidden('.reset-dial'));
   await shot(modal,'ready');
   const box=await button.boundingBox(), x=box.x+box.width/2, y=box.y+box.height/2;
   await page.mouse.move(x,y);
@@ -209,6 +223,9 @@ try {
   assert.deepEqual((await sounds()).map(e=>e.slice(0,3)),[['start','charge','media']]);
   await page.mouse.up();
   assert.equal(await holdFraction(),0);
+  assert.equal(await state(),'ready');
+  assert.ok(await page.isHidden('.reset-dial'));
+  assert.match(await button.innerText(),/长按 5 秒/);
   await page.waitForFunction(()=>window.sounds.at(-1)[0]==='stop');
   assert.deepEqual((await sounds()).at(-1).slice(0,2),['stop','charge']);
   await page.mouse.down();
@@ -223,6 +240,24 @@ try {
   assert.ok(!actions.includes('use'));
   assert.equal(fixture.sql.prepare('SELECT used FROM chat_reset_card').get().used,0);
 
+  // A failed start must return to a usable ticket, never a stale timer or checkmark.
+  await page.route('**/api/user/reset-card',route=>{
+    assert.equal(route.request().postDataJSON().action,'begin');
+    return route.fulfill({status:503,json:{ok:false,error:'请稍后重试'}});
+  },{times:1});
+  const rechecked=page.waitForResponse(r=>r.url()===origin+'/api/user/balance');
+  await page.keyboard.down('Space');
+  await page.waitForSelector('#resetCardStatus[data-error]');
+  await page.keyboard.up('Space');
+  await rechecked;
+  assert.equal(await state(),'ready');
+  assert.ok(await button.isEnabled());
+  assert.ok(await page.isHidden('.reset-dial'));
+  assert.equal(await page.innerText('#resetCardCount'),'剩余 2 张');
+  assert.equal(await page.innerText('#resetCardStatus'),'请稍后重试');
+  await page.click('#userModal .btn-close');
+  await open();
+  assert.equal(await page.innerText('#resetCardStatus'),'');
   assert.ok(!(await sounds()).some(e=>e[1]==='ding'));
   assert.ok(await page.isHidden('.credit-stars svg:first-child'));
   await page.evaluate(()=>{
@@ -253,6 +288,7 @@ try {
       return fetchOriginal.call(window,endpoint,opts);
     };
   });
+  pendingUse=Promise.withResolvers();
   await down();
   await page.waitForTimeout(2400);
   const fraction=await holdFraction();
@@ -264,9 +300,29 @@ try {
   assert.equal(fill[0],0);
   assert.ok(fill[1]>0.4 && fill[1]<0.7);
   assert.ok(!actions.includes('use'));
+  assert.equal(await state(),'holding');
+  assert.match(await page.innerText('#resetCardTip'),/松开.*取消/);
+  assert.ok(await panel.evaluate(el=>{
+    const button=el.querySelector('button'), arc=el.querySelector('#resetArc');
+    const progress=Number(button.style.getPropertyValue('--hold'));
+    return Math.abs(100 - parseFloat(arc.style.strokeDashoffset) - progress*100)<0.01 &&
+      Number(el.querySelector('#resetSeconds').textContent)===Math.ceil(5*(1-progress)) &&
+      el.querySelector('.reset-dial').getBoundingClientRect().bottom<button.getBoundingClientRect().top;
+  }), 'the countdown and button should agree and stay readable above the finger');
   await shot(modal,'holding');
-  await page.waitForFunction(()=>document.querySelector('#resetCardCount').textContent.includes('1 张'));
+  await page.waitForSelector('#resetCardPanel[data-state="pending"]');
   await up();
+  assert.equal(await button.getAttribute('aria-busy'),'true');
+  assert.ok(await button.isDisabled());
+  assert.ok(await page.isHidden('.reset-check'));
+  assert.equal(await page.innerText('#resetCardCount'),'剩余 2 张');
+  assert.ok(!(await sounds()).some(e=>e[1]==='ding'));
+  await shot(modal,'pending');
+  pendingUse.resolve();
+  pendingUse=null;
+  await page.waitForSelector('#resetCardPanel[data-state="restored"]');
+  assert.equal(await page.innerText('#resetCardCount'),'剩余 1 张');
+  assert.ok(await page.isVisible('.reset-check'));
   const duration=await page.evaluate(()=>window.firstCardUse);
   assert.ok(duration>=5000,'client sent the request at '+duration+' ms');
   assert.equal(await page.innerText('#balancePercent'),'100%');
@@ -300,7 +356,11 @@ try {
   assert.equal(await page.innerText('#balancePercent'),'100%');
   assert.ok(await page.isHidden('.credit-stars svg:first-child'));
   assert.equal(await page.innerText('#balanceStatus'),'');
+  assert.equal(await state(),'full');
+  assert.equal(await button.getAttribute('aria-busy'),null);
+  assert.match(await button.innerText(),/额度已满/);
   assert.ok(await button.isDisabled());
+  await shot(modal,'full');
   assert.equal(fixture.sql.prepare('SELECT used FROM chat_reset_card').get().used,1);
   assert.equal((await sounds()).filter(e=>e[0]==='start' && e[1]==='ding').length,1);
   await page.click('#userModal .btn-close');
@@ -312,9 +372,15 @@ try {
   assert.ok(await page.isDisabled('#sendBtn'));
   await button.focus();
   await page.keyboard.down('Enter');
-  await page.waitForSelector('#resetCardPanel[data-empty]');
+  await page.waitForSelector('#resetCardPanel[data-state="holding"]');
+  assert.equal(await panel.evaluate(el=>el.getAnimations({subtree:true}).length),0);
+  await page.waitForSelector('#resetCardPanel[data-state="restored"]');
   await page.keyboard.up('Enter');
-  assert.equal((await page.innerText('#resetCardPanel')).trim(),'暂无重置卡');
+  assert.equal(await page.innerText('#resetCardTitle'),'已使用 1 张重置卡');
+  assert.equal(await page.innerText('#resetCardCount'),'剩余 0 张');
+  assert.ok(await page.isVisible('.reset-check'));
+  assert.equal(await panel.evaluate(el=>el.getAnimations({subtree:true}).length),0);
+  await shot(modal,'last-card');
   assert.ok(await button.isHidden());
   assert.equal(await page.innerText('#balanceStatus'),'额度已恢复100%！');
   assert.equal(await page.locator('.credit-stars svg:visible').count(),3);
@@ -326,6 +392,11 @@ try {
   const fallback=(await sounds()).filter(e=>e[0]==='start').slice(-2);
   assert.deepEqual(fallback.map(e=>e.slice(1,3)),[['charge','running'],['ding','running']]);
   assert.equal(await page.getAttribute('#balanceNext','datetime'),reset);
+  await page.click('#userModal .btn-close');
+  await open();
+  assert.equal(await state(),'empty');
+  assert.equal((await panel.innerText()).trim(),'暂无重置卡');
+  assert.ok(await button.isHidden());
   assert.deepEqual(errors,[]);
   console.log('keyboard, restored chat and no browser errors passed');
 } finally {

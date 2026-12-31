@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>可乐站·DeepSeek</title>
 <link rel="icon" href="/favicon.ico" type="image/x-icon">
-<link rel="stylesheet" href="/closure-on-cola.css?v=20270101-glass">
+<link rel="stylesheet" href="/closure-on-cola.css?v=20270101-refill">
 <link rel="stylesheet" href="/welcome/entry.css?v=8">
 <link rel="stylesheet" href="/pet-feedback.css?v=20261227-guest">
 </head>
@@ -406,7 +406,7 @@
   <div class="card">
     <h3 id="userTitle">用户中心</h3>
     <div id="accountSummary">
-    <div class="uinfo"><b id="uinfoName">-</b><span>聊天记录云端同步中</span></div>
+    <div class="uinfo"><b id="uinfoName">-</b><span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 18.5a5 5 0 0 1-1-9.9A7 7 0 0 1 19 10a4.3 4.3 0 0 1-.5 8.5M9 14.5l2.2 2.2L15.5 12"/></svg>聊天记录云端同步中</span></div>
     <section class="weekly-credit" id="balancePanel" aria-label="本周额度" aria-live="polite">
       <div class="credit-head">
         <div>本周可用余额<strong id="balanceAmount">—</strong></div>
@@ -453,20 +453,79 @@
       <div id="balanceStatus"></div>
     </section>
     <section id="resetCardPanel" aria-labelledby="resetCardTitle" hidden>
-      <div class="reset-card-head">
-        <svg width="32" height="24" viewBox="0 0 32 24" shape-rendering="crispEdges" aria-hidden="true">
-          <path fill="#0d0922" d="M2 1h28v2h2v7h-2v4h2v7h-2v2H2v-2H0v-7h2v-4H0V3h2z"/>
-          <path fill="#9864ed" d="M3 3h26v1h1v5h-2v6h2v5h-1v1H3v-1H2v-5h2V9H2V4h1z"/>
-          <path fill="#d9baff" d="M3 3h26v2H3zM2 5h2v4H2zM4 9h2v6H4zM2 15h2v5H2z"/>
-          <path fill="#54379f" d="M4 19h25v2H4zM28 5h2v4h-2zM26 9h2v6h-2zM28 15h2v4h-2zM22 5h2v3h-2zm0 5h2v4h-2zm0 6h2v3h-2z"/>
-          <path fill="#fff6ff" d="M8 7h2v2h2V7h6v2h2v3h-2V9h-6v2h2v2H8zm2 7h2v1h5v-1h2v2h-2v1h-5v-1h-2z"/>
-        </svg>
-        <strong id="resetCardTitle">额度重置卡</strong>
-        <span id="resetCardCount"></span>
+      <svg class="reset-silk" viewBox="0 0 360 160" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="silkLight" x1="0" y1="0" x2="1" y2=".35">
+            <stop stop-color="#b8c4ff" stop-opacity="0"/>
+            <stop offset=".55" stop-color="#9587ff" stop-opacity=".35"/>
+            <stop offset=".85" stop-color="#94f6ff" stop-opacity=".75"/>
+            <stop offset="1" stop-color="#cda4ff" stop-opacity=".35"/>
+          </linearGradient>
+          <path id="silkFold" d="M-70 121C168 81 214 202 394 -22"/>
+        </defs>
+        <path fill="url(#silkLight)" opacity=".3" d="M-70 121C168 81 214 202 394 -22V190H-70Z"/>
+        <g fill="none" stroke="url(#silkLight)" stroke-width=".8">
+          <use href="#silkFold"/>
+          <use href="#silkFold" transform="translate(0 6)" opacity=".6"/>
+          <use href="#silkFold" transform="translate(0 12)" opacity=".4"/>
+          <path d="M40 148C210 32 289 132 380 5" opacity=".6"/>
+        </g>
+      </svg>
+      <div class="reset-face">
+        <div class="reset-copy">
+          <div class="reset-card-head">
+            <strong id="resetCardTitle">额度重置卡</strong>
+            <span id="resetCardCount"></span>
+          </div>
+          <div id="resetCardHelp">使用 1 张，额度恢复至 <b>100%</b><br><span id="resetCardTip" role="status">每周重置时间不变</span></div>
+        </div>
+        <div class="reset-art" aria-hidden="true">
+          <svg class="reset-tickets" viewBox="0 0 112 84" fill="none">
+            <defs>
+              <path id="resetTicket" d="M9 0H67Q76 0 76 9V17A7 7 0 0 0 76 31V39Q76 48 67 48H9Q0 48 0 39V31A7 7 0 0 0 0 17V9Q0 0 9 0Z"/>
+              <linearGradient id="ticketPrism" x2=".9" y2="1">
+                <stop stop-color="#f6f8ff"/><stop offset=".25" stop-color="#c6caff"/>
+                <stop offset=".6" stop-color="#8487ff"/><stop offset="1" stop-color="#5af4ff"/>
+              </linearGradient>
+              <linearGradient id="ticketEdge" x2=".4" y2="1">
+                <stop stop-color="white"/><stop offset=".54" stop-color="#c1c5ff"/>
+                <stop offset="1" stop-color="#c6fbff"/>
+              </linearGradient>
+              <path id="ticketStar" d="M0-8Q1-1 8 0Q1 1 0 8Q-1 1-8 0Q-1-1 0-8" fill="#fff"/>
+            </defs>
+            <g transform="translate(26 6) rotate(13 38 24)">
+              <use href="#resetTicket" y="2" fill="#5043bc"/>
+              <use href="#resetTicket" fill="#a179f4" stroke="#e5bcff" stroke-width="1.6"/>
+              <path d="M5 8Q5 4 10 4H66" stroke="#e6ccff" stroke-linecap="round"/>
+            </g>
+            <g transform="translate(13 23) rotate(-14 38 24)">
+              <use href="#resetTicket" y="3" fill="#6268de" stroke="#737ef1"/>
+              <use href="#resetTicket" fill="url(#ticketPrism)" stroke="url(#ticketEdge)" stroke-width="1.8"/>
+              <path d="M8 1H48L18 47H8Q1 47 1 39V31A8 8 0 0 0 1 17V9Q1 1 8 1Z" fill="#fff" opacity=".16"/>
+              <path d="M55 5V43" stroke="#e7f9ff" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="2 4"/>
+              <path d="M40 20A11 11 0 1 0 40 28M40 13V21H32" stroke="#393da8" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </g>
+            <use href="#ticketStar" x="12" y="18"/>
+            <use href="#ticketStar" x="97" y="63"/>
+            <circle cx="22" cy="9" r="1.6" fill="#a7fdff"/>
+            <circle cx="86" cy="72" r="1.8" fill="#d9ceff"/>
+          </svg>
+          <div class="reset-dial">
+            <svg viewBox="0 0 64 64" fill="none" stroke-width="4">
+              <circle cx="32" cy="32" r="28" stroke="currentColor" opacity=".18"/>
+              <circle id="resetArc" cx="32" cy="32" r="28" pathLength="100" stroke="url(#ticketEdge)" stroke-dasharray="100" stroke-dashoffset="100" stroke-linecap="round" transform="rotate(-90 32 32)"/>
+              <path class="reset-check" d="M20 32L28 40L44 24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/>
+            </svg>
+            <span class="reset-time"><span class="reset-digit"><span id="resetSeconds"></span></span>秒</span>
+          </div>
+        </div>
       </div>
-      <div id="resetCardHelp">使用 1 张恢复至 100%，重置时间不变</div>
-      <button type="button" id="useResetCard" aria-label="长按 5 秒使用重置卡" aria-describedby="resetCardCount resetCardHelp resetCardStatus" disabled>
-        <span id="resetCardLabel" aria-hidden="true">长按 5 秒使用重置卡</span>
+      <button type="button" id="useResetCard" aria-describedby="resetCardCount resetCardHelp resetCardStatus" disabled>
+        <svg class="reset-touch" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.7" aria-hidden="true">
+          <path d="M5.4 4.4a10 10 0 0 1 15.9 5.1M2.6 14.7c.6-2.9-.1-4.3 1-6.8M5 18c1.4-2.9.5-6 1.6-8.5a6 6 0 0 1 11.4 2.6c0 3.5-.6 6.3-1.4 8.4M21.4 13.2c0 1.5-.3 3.2-.7 4.4"/>
+          <path d="M8 20.5c1.8-3.7 1.2-7.9 1.7-9.3a2.5 2.5 0 0 1 4.8.9c0 4.3-.8 7.9-1.9 10"/>
+        </svg>
+        <span id="resetCardLabel">长按 5 秒使用重置卡</span>
       </button>
       <div id="cardAudioStatus" role="status"></div>
       <div id="resetCardStatus" role="status"></div>

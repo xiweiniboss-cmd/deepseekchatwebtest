@@ -492,7 +492,7 @@ function displayBalance(data, status){
     $('balanceDetails').hidden = false;
 
     if (status && !data.estimated) status = data.resetCards > 0
-      ? '本周余额已用完，可使用下方的重置卡。' : '本周余额已用完，周一恢复发送。';
+      ? '本周余额已用完，可用重置卡恢复。' : '本周余额已用完，周一恢复发送。';
     $('balanceStatus').textContent = status || (data.estimated ? '含预估费用，结算后以实际用量为准。' : '');
 }
 async function refreshUserBalance(recheck, verification){
@@ -694,6 +694,7 @@ function confirmCard(result,h){
   // A newer charge may already have arrived. Never claim a stale 100%.
   if (result.balanceMicros === result.limitMicros) {
     $('balancePanel').dataset.refilled = '';
+    drawResetCard();
     $('balanceStatus').textContent = '额度已恢复100%！';
   } else if (!$('balanceStatus').textContent) {
     $('balanceStatus').textContent = '已使用 1 张重置卡。';
@@ -710,15 +711,17 @@ function drawResetCard(){
   panel.hidden = !data;
   if (!data) return;
   var btn = $('useResetCard'), full = data.balanceMicros === data.limitMicros;
-  if (data.resetCards) delete panel.dataset.empty;
-  else panel.dataset.empty = '';
-  $('resetCardTitle').textContent = data.resetCards ? '额度重置卡' : '暂无重置卡';
-  $('resetCardCount').textContent = data.resetCards ? '剩余 ' + data.resetCards + ' 张' : '';
+  // Keep the receipt visible even when the user just spent their last card.
+  var restored = $('balancePanel').dataset.refilled !== undefined;
+  $('resetCardTitle').textContent = restored ? '已使用 1 张重置卡' : data.resetCards ? '额度重置卡' : '暂无重置卡';
+  $('resetCardCount').textContent = '剩余 ' + data.resetCards + ' 张';
   btn.disabled = !data.resetCards || full || !!cardHold?.submitting;
   if (cardHold) return;
-  delete btn.dataset.submitting;
+  panel.dataset.state = restored ? 'restored' : !data.resetCards ? 'empty' : full ? 'full' : 'ready';
+  btn.removeAttribute('aria-busy');
   btn.style.removeProperty('--hold');
-  $('resetCardLabel').textContent = full ? '额度已满 · 无需使用' : '长按 5 秒使用重置卡';
+  $('resetCardTip').textContent = '每周重置时间不变';
+  $('resetCardLabel').textContent = full ? '额度已满，无需使用' : '长按 5 秒使用重置卡';
 }
 function setCardBalance(data){
   delete $('balancePanel').dataset.refilled;
@@ -778,8 +781,11 @@ async function finishCardHold(h){
   cancelAnimationFrame(h.frame);
   var btn = $('useResetCard');
   btn.style.setProperty('--hold',1);
-  btn.dataset.submitting = '';
+  $('resetArc').style.strokeDashoffset = 0;
+  $('resetCardPanel').dataset.state = 'pending';
+  btn.setAttribute('aria-busy','true');
   btn.disabled = true;
+  $('resetCardTip').textContent = '已完成长按，可以松开了';
   $('resetCardLabel').textContent = '正在恢复额度…';
   try {
     await h.ready;
@@ -822,15 +828,27 @@ function beginCardHold(e){
     if (!data.holdId) throw Error();
     h.holdId = data.holdId;
   }).catch(function(err){ cardFailed(h,err); });
+  $('resetCardPanel').dataset.state = 'holding';
+  $('resetCardTip').textContent = '松开即可取消，不会扣卡';
+  $('resetCardLabel').textContent = '继续按住';
+  // The dial sits above the finger. Both indicators follow the actual hold clock.
+  var arc = $('resetArc'), digit = $('resetSeconds');
   function progress(){
     if (!currentCardHold(h) || h.submitting) return;
     var elapsed = performance.now() - h.start;
     if (elapsed >= CARD_HOLD_MS) return finishCardHold(h);
-    btn.style.setProperty('--hold',elapsed / CARD_HOLD_MS);
+    var fraction = elapsed / CARD_HOLD_MS;
+    btn.style.setProperty('--hold',fraction);
+    arc.style.strokeDashoffset = 100 * (1 - fraction);
     var seconds = Math.ceil((CARD_HOLD_MS-elapsed)/1000);
     if (h.seconds !== seconds) {
+      digit.dataset.previous = h.seconds || '';
+      digit.textContent = seconds;
+      if (h.seconds && digit.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        digit.animate([{transform:'translateY(100%)'},{transform:'none'}],
+          {duration:260,easing:'cubic-bezier(.2,.85,.28,1.18)'});
+      }
       h.seconds = seconds;
-      $('resetCardLabel').textContent = '继续按住 ' + seconds + ' 秒 · 松开取消';
     }
     h.frame = requestAnimationFrame(progress);
   }
