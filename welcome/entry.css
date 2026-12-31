@@ -255,7 +255,6 @@
 #loginBox #loginPass { padding-right: 50px; }
 #loginBox #entryReveal { position: absolute; right: 0; top: 0; width: 48px; height: 100%; color: #acc1ee; }
 #entryReveal svg { width: 20px; margin: auto; }
-#entryReveal[aria-pressed=false] path:last-child { display: none; }
 #loginTsSlot {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -271,9 +270,11 @@
 #loginTsRetry:disabled { color: #bdcdee; cursor: default; }
 #loginTs:not(:empty) + #loginTsRetry { display: none; }
 #loginBox .entry-actions button:disabled { opacity: .7; cursor: wait; }
-#loginErr { display: none; margin-top: 15px; font-size: 14px; color: #ff9dad; overflow-wrap: anywhere; }
-.entry-actions { display: grid; grid-template-columns: 1fr 1.4fr; gap: 14px; margin-top: 26px; }
-#loginBox .entry-actions button { font-size: 17px; min-height: 48px; }
+/* Reuse the button gap for one line. Longer server messages can still wrap. */
+.entry-feedback { display: grid; align-items: center; min-height: 30px; }
+#loginErr { display: none; padding-block: 5px; line-height: 20px; font-size: 14px; color: #ff9dad; overflow-wrap: anywhere; }
+.entry-actions { display: grid; grid-template-columns: 1fr 1.4fr; gap: 14px; }
+#loginBox .entry-actions button { position: relative; overflow: hidden; font-size: 17px; min-height: 48px; }
 #loginBox #regBtn {
   border: 1px solid #a7c5ff70;
   background: #203970b8;
@@ -286,13 +287,66 @@
   #loginWrap .entry-top button:hover, #loginBox #regBtn:hover { background-color: #2b4584; }
   #entrySteps button:hover::after { background: #fff; }
 }
+/* Keep input geometry stable while the verifier measures its container. */
+#loginBox {
+  --settle: cubic-bezier(.22, .72, .24, 1);
+  --spring: cubic-bezier(.21, .95, .32, 1.12);
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  /* Motion spring({ keyframes: [0, 1], duration: 340, bounce: .28 }).toString() */
+  #loginBox { --spring: linear(0, .2595, .6461, .9025, 1.014, 1.0384, 1.0287, 1.0138, 1.0038, .9995, .9985, 1); }
+}
+#loginBox input[aria-invalid=true] { border-color: #ff9dad; box-shadow: 0 0 0 3px #ff9dad24; }
+#loginBox label:has(+ input:focus), #loginBox label:has(+ .entry-password input:focus),
+#loginBox #entryReveal[aria-pressed=true] { color: var(--ice); }
+#entryReveal path:last-child { stroke-dasharray: 1; }
+#entryReveal[aria-pressed=false] path:last-child { stroke-dashoffset: 1; opacity: 0; }
+#loginBox .entry-actions button[aria-busy=true]::after {
+  content: '';
+  position: absolute;
+  inset: auto auto 5px 0;
+  width: 34%;
+  height: 2px;
+  border-radius: 2px;
+  background: currentColor;
+  pointer-events: none;
+}
 @media (prefers-reduced-motion: no-preference) {
   #entryPages { scroll-behavior: smooth; }
-  #entryAuth:not([hidden]) #loginBox { animation: enterAccount .28s ease-out; }
+  #loginBox { animation: enterAccount 350ms var(--spring), accountFade 190ms ease-out; }
+  #loginBox > :is(h2, p, label, input, .entry-password, .entry-actions) {
+    animation: accountRow 230ms var(--settle) backwards;
+  }
+  #loginBox > :is(label[for=loginUser], #loginUser) { animation-delay: 35ms; }
+  #loginBox > :is(label[for=loginPass], .entry-password) { animation-delay: 70ms; }
+  #loginBox > .entry-actions { animation-delay: 105ms; }
+  #loginBox input { transition: border-color 140ms, box-shadow 180ms var(--settle); }
+  #loginBox label, #loginBox #entryReveal { transition: color 140ms; }
+  #entryReveal path:last-child { transition: stroke-dashoffset 180ms var(--settle), opacity 120ms; }
+  #loginBox .entry-actions button {
+    transition: transform 350ms var(--spring), filter 150ms, background-color 150ms, opacity 140ms;
+  }
+  #loginBox .entry-actions button:enabled:active {
+    transform: translateY(2px) scale(.975);
+    transition: transform 80ms ease-out;
+  }
+  #loginBox .entry-actions button[aria-busy=true]::after {
+    animation: accountBusy 1s ease-in-out infinite alternate;
+  }
+  #loginErr { animation: accountFade 180ms var(--settle); }
 }
-@keyframes enterAccount {
-  from { opacity: 0; transform: translateY(10px); }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  #loginBox .entry-actions button:enabled:hover:not(:active) { transform: scale(1.018); }
 }
+@media (prefers-reduced-motion: reduce) {
+  #loginWrap button { transition: none; }
+  #loginWrap button:active { transform: none; }
+  #loginBox .entry-actions button[aria-busy=true]::after { left: 33%; }
+}
+@keyframes enterAccount { from { transform: translateY(14px); } }
+@keyframes accountFade { from { opacity: .35; } }
+@keyframes accountRow { from { opacity: .45; transform: translateY(6px); } }
+@keyframes accountBusy { from { transform: translateX(12%); } to { transform: translateX(182%); } }
 
 @media (max-aspect-ratio: 3/2) {
   #loginWrap { --inset: 7.5vw; }
@@ -397,7 +451,6 @@
   #loginBox p { margin: 3px 0 10px; font-size: 13px; }
   #loginBox label { margin: 10px 0 4px; font-size: 13px; }
   #loginBox input { height: 40px; }
-  #loginBox .entry-actions { margin-top: 14px; }
   #loginBox .entry-actions button { min-height: 40px; font-size: 15px; }
   #loginBox input:focus { scroll-margin-block: 64px; }
   .entry-art { --x: 60%; --y: 36%; }
@@ -418,7 +471,6 @@
   #loginBox:has(#loginTsSlot:not([hidden])) label { margin: 9px 0 4px; }
   #loginBox:has(#loginTsSlot:not([hidden])) input { height: 42px; }
   #loginTsSlot:not([hidden]) { margin-top: 12px; }
-  #loginTsSlot:not([hidden]) ~ .entry-actions { margin-top: 14px; }
 }
 @media (max-height: 470px) and (min-aspect-ratio: 6/5) {
   #loginBox:has(#loginTsSlot:not([hidden])) p { display: none; }

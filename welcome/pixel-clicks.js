@@ -100,10 +100,10 @@ export function bind(dialog, walk, cache = {}) {
   }
 
   function click(event) {
-    // Chromium forwards a label click to its input with the same coordinates and detail.
     if (!dialog.open || !event.detail || event.button !== 0) return;
-    if (event.target instanceof HTMLInputElement &&
-        document.elementFromPoint(event.clientX, event.clientY)?.closest('label')?.control === event.target) return;
+    // Typing and revealing a password should never be covered by a sprite.
+    // A label still produces one hop because its forwarded input click is ignored.
+    if (event.target.closest('#loginBox input, #entryReveal')) return;
     const atlas = sheet();
     if (!atlas) return;
     const { scale } = atlas;
@@ -112,15 +112,18 @@ export function bind(dialog, walk, cache = {}) {
     canvas.height = 2 * Math.round(halfY * scale);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const x = Math.min(innerWidth - 32, Math.max(32, event.clientX));
-    const above = event.clientY >= 116;
+    // Form clicks hop beside the heading, clear of the verifier and validation message.
+    const title = event.target.closest('#loginBox') && dialog.querySelector('#entryFormTitle').getBoundingClientRect();
+    const above = !!title || event.clientY >= 116;
+    const x = title ? title.right - 34 : Math.min(innerWidth - 32, Math.max(32, event.clientX));
+    const y = title ? title.top + title.height / 2 : event.clientY + (above ? -anchor : anchor);
     canvas.className = 'cl-pixel-click';
     canvas.setAttribute('aria-hidden', 'true');
     Object.assign(canvas.style, {
       width: halfX * 2 + 'px', height: halfY * 2 + 'px',
-      left: Math.round(x - halfX) + 'px',
-      top: Math.round(event.clientY - halfY + (above ? -anchor : anchor)) + 'px'
+      left: Math.round(x - halfX) + 'px', top: Math.round(y - halfY) + 'px'
     });
+    if (title) canvas.style.transform = 'scale(.5)';
     ctx.imageSmoothingEnabled = false;
     ctx.translate(canvas.width / 2, canvas.height / 2);
     ctx.scale(x > innerWidth / 2 ? -1 : 1, 1);
