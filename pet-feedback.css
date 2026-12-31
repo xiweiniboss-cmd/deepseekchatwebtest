@@ -369,6 +369,8 @@ body.cl-pet-feedback-open #dsh-closure-pet-bubble {
   }
   .cl-flight,.cl-chat-emblem,#clPetPrompt::after { display:none; }
   #clChatWrap button,#clPetWrap button { border:1px solid ButtonText; }
+  #clChatWrap .cl-topics svg { color:ButtonText; background:ButtonFace; }
+  .cl-online-tag i { border:1px solid CanvasText; }
   #clChatWrap .cl-topics button[aria-pressed=true] { outline:2px solid Highlight; }
   #clChatInput:focus-visible { outline:2px solid Highlight; }
 }
