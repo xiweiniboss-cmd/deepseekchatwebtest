@@ -102,7 +102,7 @@ window.colaWelcome = (function () {
       clickSprite.src = '/welcome/closure-walk.svg';
     }
     try {
-      const [clicks] = await Promise.all([import('/welcome/pixel-clicks.js?v=2'), clickSprite.decode()]);
+      const [clicks] = await Promise.all([import('/welcome/pixel-clicks.js?v=3'), clickSprite.decode()]);
       if (scene && !stopClicks) stopClicks = clicks.bind(dialog, clickSprite, clickCache);
     } catch {
       clickSprite = null;
