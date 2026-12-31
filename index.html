@@ -366,7 +366,7 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
 @media (max-width: 600px) and (orientation: portrait){html.cl-on-cola{--cola-wallpaper-position:74% center}}
 </style>
 
-<link rel="stylesheet" href="closure-on-cola.css?v=20261230-rail">
+<link rel="stylesheet" href="closure-on-cola.css?v=20261231-actions">
 <link rel="stylesheet" href="/welcome/entry.css?v=8">
 <link rel="stylesheet" href="/pet-feedback.css?v=20261227-guest">
 </head>
@@ -1397,7 +1397,11 @@ var chatPaths = {
   trash:'M4 6.5h16M9 6V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V6m-9.5.5.9 12.2A2.4 2.4 0 0 0 8.8 21h6.4a2.4 2.4 0 0 0 2.4-2.3l.9-12.2M10 10v7m4-7v7',
   search:'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM16 16l5 5',
   signal:'M2 12h3m3-4v8m4-13v18m4-14v10m3-5h3',
-  copy:'M8 10a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2zM15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1',
+  copy:'M6 8h8a2.5 2.5 0 0 1 2.5 2.5v8A2.5 2.5 0 0 1 14 21H6a2.5 2.5 0 0 1-2.5-2.5v-8A2.5 2.5 0 0 1 6 8ZM8.5 8V5A2.5 2.5 0 0 1 11 2.5h7.5A2.5 2.5 0 0 1 21 5v8a2.5 2.5 0 0 1-2.5 2.5h-2',
+  vote:'M4 14H3a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1l3-5c1-1.5 3-.3 2.5 2L9 6.5h2.5A2 2 0 0 1 13.4 9l-1 3.5A2 2 0 0 1 10.5 14H4V7m16 3h1a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-1l-3 5c-1 1.5-3 .3-2.5-2l.5-2.5h-3M20 17v-7h-4',
+  listen:'M2 9a1.5 1.5 0 0 1 1.5-1.5H7l5-4v17l-5-4H3.5A1.5 1.5 0 0 1 2 15ZM16 8a6 6 0 0 1 0 8m4-10a9 9 0 0 1 0 12',
+  stop:'M6 6h12v12H6z',
+  more:'M5 12h.01M12 12h.01M19 12h.01',
   check:'m4 12 5 5L20 6',
   retry:'M3 4v6h6M3.4 10a9 9 0 1 1 .9 7',
   download:'M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
@@ -1428,7 +1432,7 @@ function chatAction(icon, label, showLabel){
   return button;
 }
 function addMsgReceipt(div, receipt){
-  var bar = div.querySelector('.msg-actions');
+  var bar = div.querySelector('.reply-more');
   if (!bar) return;
   if (!validChatReceipt(receipt)) {
     var missing = document.createElement('span');
@@ -1468,7 +1472,7 @@ function addMsgReceipt(div, receipt){
     if (follow) scrollChatToEnd();
   };
   bar.appendChild(more);
-  div.appendChild(detail);
+  bar.appendChild(detail);
 }
 function addMsg(role, html, ts, msgIdx, meta, batch){
   var d = document.createElement('article');
@@ -1517,6 +1521,54 @@ function chatNearEnd(){
   return chat.scrollHeight - chat.scrollTop - chat.clientHeight < 44;
 }
 function scrollChatToEnd(){ var chat = $('chat'); chat.scrollTop = chat.scrollHeight; }
+var replyVotes = new WeakMap();
+var readingReply = null;
+function stopReading(){
+  if (!readingReply) return;
+  readingReply.reset();
+  window.speechSynthesis.cancel();
+}
+window.addEventListener('pagehide',stopReading);
+function readReply(idx, button){
+  var same = readingReply && readingReply.button === button;
+  stopReading();
+  if (same) return;
+  if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+    fbToast('当前浏览器不支持朗读');
+    return;
+  }
+  var text = msgText(idx).trim();
+  if (!text) return;
+  // Long replies can exceed the browser's utterance limit.
+  var chunks = text.match(/.{1,180}(?:[。！？.!?，,；;\s]|$)|.{1,180}/gsu);
+  var lang = /[一-鿿]/.test(text) ? 'zh-CN' : 'en-US';
+  var next = 0;
+  var session = {button, reset};
+  function speakNext(){
+    if (readingReply !== session) return;
+    if (next === chunks.length) return reset();
+    var speech = new SpeechSynthesisUtterance(chunks[next++]);
+    session.speech = speech;
+    speech.lang = lang;
+    speech.onend = speakNext;
+    speech.onerror = function(){
+      if (readingReply !== session) return;
+      reset();
+      fbToast('无法朗读，请检查设备的语音设置');
+    };
+    window.speechSynthesis.speak(speech);
+  }
+  function reset(){
+    if (readingReply !== session) return;
+    readingReply = null;
+    button.replaceChildren(chatGlyph('listen'));
+    button.setAttribute('aria-label',button.title = '朗读');
+  }
+  readingReply = session;
+  button.replaceChildren(chatGlyph('stop'));
+  button.setAttribute('aria-label',button.title = '停止朗读');
+  speakNext();
+}
 function attachActions(div, idx){
   if (!div || div.querySelector('.msg-actions')) return;
   var bar = document.createElement('div');
@@ -1526,12 +1578,64 @@ function attachActions(div, idx){
   var cb = chatAction('copy','复制');
   cb.classList.add('copy-reply');
   cb.onclick = function(){ copyMsg(idx, cb); };
-  var rb = chatAction('retry','重新回答');
+  var vote = chatAction('vote','评价回复');
+  var listen = chatAction('listen','朗读');
+  listen.onclick = function(){ readReply(idx,listen); };
+  var more = chatAction('more','更多');
+  more.classList.add('reply-dots');
+  bar.append(cb,vote,listen,more);
+
+  var choices = document.createElement('div');
+  choices.className = 'reply-choices';
+  var extra = document.createElement('div');
+  extra.className = 'reply-more';
+  function expand(target){
+    var follow = bar.isConnected && chatNearEnd();
+    choices.hidden = target !== choices;
+    extra.hidden = target !== extra;
+    vote.setAttribute('aria-expanded',String(!choices.hidden));
+    more.setAttribute('aria-expanded',String(!extra.hidden));
+    if (follow) scrollChatToEnd();
+  }
+  expand(null);
+  vote.onclick = function(){ expand(choices.hidden ? choices : null); };
+  more.onclick = function(){ expand(extra.hidden ? extra : null); };
+  bar.onkeydown = function(e){
+    if (e.key !== 'Escape' || (extra.hidden && choices.hidden)) return;
+    (extra.hidden ? vote : more).focus();
+    expand(null);
+    e.stopPropagation();
+  };
+  function showVote(){
+    var selected = replyVotes.get(messages[idx]);
+    vote.classList.toggle('rated',!!selected);
+    vote.setAttribute('aria-label',vote.title = selected ? '已' + selected + '，修改评价' : '评价回复');
+    for (var option of choices.children) option.setAttribute('aria-pressed',String(option.textContent === selected));
+  }
+  ['点赞','点踩'].forEach(function(label){
+    var option = document.createElement('button');
+    option.type = 'button';
+    option.className = 'act-btn';
+    option.textContent = label;
+    option.onclick = function(){
+      var message = messages[idx];
+      if (!message) return;
+      if (replyVotes.get(message) === label) replyVotes.delete(message);
+      else replyVotes.set(message,label);
+      showVote();
+      expand(null);
+      vote.focus({preventScroll:true});
+    };
+    choices.appendChild(option);
+  });
+  showVote();
+  bar.append(choices,extra);
+  var rb = chatAction('retry','重新回答',true);
   rb.onclick = function(){ regenMsg(idx); };
-  bar.append(cb,rb);
+  extra.appendChild(rb);
   var cards = div.querySelectorAll('.code-file');
   if (cards.length >= 2) {
-    var db = chatAction('download','下载全部 (' + cards.length + ')');
+    var db = chatAction('download','下载全部 (' + cards.length + ')',true);
     db.onclick = function(){
       cards.forEach(function(card, k){
         var cEl = card.querySelector('.code-file-body code');
@@ -1539,7 +1643,7 @@ function attachActions(div, idx){
         setTimeout(function(){ downloadTextFile(fn, cEl ? cEl.textContent : ''); }, k * 140);
       });
     };
-    bar.appendChild(db);
+    extra.appendChild(db);
   }
   div.appendChild(bar);
 }
@@ -3917,6 +4021,7 @@ function newConversation(){
   activateConversation(makeConversation());
 }
 function renderMessages(){
+  stopReading();
   var chat=$('chat');
   if(!messages.length){ chat.innerHTML=welcomeHtml(); refreshDialogRate(); return; }
   var fragment = document.createDocumentFragment();

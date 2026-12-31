@@ -267,7 +267,7 @@ html.cl-on-cola body > * {
   height:8px;width:8px;border-radius:50%;background:#91ccff
 }
 .msg-actions,.retry-actions {display:flex;align-items:center;flex-wrap:wrap;gap:3px}
-.msg-actions {margin:14px -6px 0;padding-top:6px;border-top:1px solid var(--dialog-rule)}
+.msg-actions {margin:10px -6px 0;gap:0}
 .msg button,.act-btn {font-family:inherit;cursor:pointer}
 .msg button[hidden],#recoverDraft[hidden] {display:none}
 .act-btn,.musage,.think-toggle {
@@ -275,7 +275,13 @@ html.cl-on-cola body > * {
   min-height:36px;border-radius:11px;border:0;background:transparent;
   color:#bdc9e0;padding:5px 9px;font-size:13px;line-height:1.5
 }
-.msg-actions .act-btn {width:36px;padding:0}
+.msg-actions > .act-btn {width:32px;padding:0}
+.msg-actions > .act-btn svg {stroke-width:2}
+.msg-actions > .reply-dots svg {stroke-width:4}
+.msg-actions :is(.rated,[aria-pressed=true],[aria-expanded=true]) {color:#91cdff;background:#78aaff17}
+.msg-actions > div {flex:1 0 100%;min-width:0;display:flex;flex-wrap:wrap;align-items:center}
+.msg-actions > div[hidden] {display:none}
+.reply-more .usage-detail {flex:1 0 100%;box-sizing:border-box}
 .msg-actions .act-btn.copied {color:#83edca;background:#56edbe17}
 .musage {
   margin-left:auto;min-width:0;padding:0 6px;max-width:100%;
@@ -338,14 +344,13 @@ body:has(.usage-detail:not([hidden]),#thinkBox.open) #dsh-closure-pet-bubble {vi
 .code-file-body code {font-size:13px;color:#d9e6f7}
 @media (max-width:650px),(pointer:coarse) {
   .msg-actions .act-btn,.think-toggle,.musage,.think-skip {min-height:40px}
-  .msg-actions .act-btn {width:40px}
   .cf-btn,.code-file-pbar button {height:38px}
 }
 @media (max-width:650px) {
   #chat {padding:15px 10px 10px;gap:14px}
   .msg.ai {padding:14px 16px 6px;border-radius:20px}
   .msg.user {padding:10px 15px 8px;font-size:15.5px}
-  .msg-actions {margin-top:12px;padding-top:4px}
+  .msg-actions {margin-top:8px}
   .code-file-head {gap:9px;padding:10px}
   .code-file-info {min-width:0}
   .code-file-btns {width:100%;gap:4px}
@@ -353,7 +358,6 @@ body:has(.usage-detail:not([hidden]),#thinkBox.open) #dsh-closure-pet-bubble {vi
 }
 @media (max-width:370px) {
   .msg.ai {padding-inline:13px}
-  .msg-actions {gap:0}
   .musage {font-size:11.5px;padding-inline:3px}
   .cf-btn {font-size:12px;padding:0 3px}
 }

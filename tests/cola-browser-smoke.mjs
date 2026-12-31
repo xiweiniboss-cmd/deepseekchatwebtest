@@ -1119,9 +1119,9 @@ async function checkChatTools(){
   await atEnd();
   stream.add('\n结束。');
   stream.end();
-  await loc('#chat .musage').waitFor();
+  await loc('#chat .musage').waitFor({state:'attached'});
   await atEnd();
-  await pg.waitForFunction(()=>document.querySelector('.musage').getBoundingClientRect().bottom<=
+  await pg.waitForFunction(()=>document.querySelector('.msg-actions').getBoundingClientRect().bottom<=
     document.getElementById('dsh-closure-pet').getBoundingClientRect().top+1);
 
   const now=Date.now();
@@ -1237,7 +1237,7 @@ async function checkModelPicker(){
   streams[index].add('已收到');
   streams[index].end();
   assert.deepEqual([request.model,request.effort,request.websearch],[pro,'high',true]);
-  await loc('#chat .musage').waitFor();
+  await loc('#chat .musage').waitFor({state:'attached'});
   await pg.emulateMedia({reducedMotion:'reduce'});
   await pg.keyboard.press('Meta+Shift+m');
   await slider.waitFor();
@@ -1316,12 +1316,31 @@ async function checkTranscript(){
   assert.equal(await loc('.msg-body strong:not(.answer-title)').textContent(),'检查行李');
   assert.equal(await loc('.msg-body b').count(),0);
   assert.equal(await loc('.code-file-body code').textContent(),'const note="**原文**";');
-  assert.equal(await loc('.msg-actions .act-btn svg').count(),2);
+  assert.deepEqual(await loc('.msg-actions > button').evaluateAll(bs=>bs.map(b=>b.title)),['复制','评价回复','朗读','更多']);
+  assert.equal(await loc('.musage').isVisible(),false);
+  await loc('[aria-label="评价回复"]').tap();
+  await loc('.reply-choices button').first().tap();
+  await loc('[aria-label="已点赞，修改评价"]').tap();
+  assert.equal(await loc('.reply-choices button').first().getAttribute('aria-pressed'),'true');
+  await loc('.reply-choices button').last().tap();
+  assert.equal(await loc('[aria-label="已点踩，修改评价"]').count(),1);
+  await pg.evaluate(()=>{
+    Object.defineProperty(window,'speechSynthesis',{value:{
+      speak(utterance){window.spoken=utterance;},
+      cancel(){window.stopped=true;}
+    }});
+  });
+  await loc('[aria-label="朗读"]').tap();
+  assert.equal(await pg.evaluate(()=>window.spoken.text),parts.join(''));
+  await loc('[aria-label="停止朗读"]').tap();
+  assert.equal(await pg.evaluate(()=>window.stopped),true);
+  assert.equal(await loc('[aria-label="朗读"]').count(),1);
   const copy=loc('.copy-reply');
   await copy.tap();
   await pg.waitForFunction(()=>window.lastCopy);
   assert.equal(await pg.evaluate(()=>window.lastCopy),parts.join(''));
   assert.equal(await copy.getAttribute('aria-label'),'已复制');
+  await loc('.reply-dots').tap();
   assert.equal(await loc('.musage').textContent(),'175 tokens · ¥0.000603');
   await loc('.musage').tap();
   assert.deepEqual(await loc('.usage-detail dd').allTextContents(),['46 tokens','175 tokens','¥0.000603']);
