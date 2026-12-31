@@ -1709,8 +1709,15 @@ function calcCost(tok, pricing){
 // 记一笔用量（usage 为 DeepSeek 返回的 usage；searched 为本次是否成功调用了联网搜索）
 function usageCost6(tier, hit, miss, out, peak, pricing){
   const m = peak ? (num0(pricing.peak_mult) || 1) : 1;
-  const yuan = ((hit / 1e6) * pricing[tier + '_hit'] + (miss / 1e6) * pricing[tier + '_miss'] + (out / 1e6) * pricing[tier + '_out']) * m;
-  return Math.round(yuan * 1e6);
+  // 元/百万 tokens 等于微元/token。官方单价转为百分之一微元，合计后只取整一次。
+  const rates = [pricing[tier + '_hit'], pricing[tier + '_miss'], pricing[tier + '_out']];
+  const units = rates.map(rate => Math.round(rate * 100));
+  if (rates.every((rate, i) => units[i] / 100 === rate) && Number.isSafeInteger(m)) {
+    const total = (hit * units[0] + miss * units[1] + out * units[2]) * m;
+    if (Number.isSafeInteger(total)) return Math.round(total / 100);
+  }
+  // 保留后台自定义的更细单价及非整数倍率。
+  return Math.round((hit * rates[0] + miss * rates[1] + out * rates[2]) * m);
 }
 function chatUsageCharge(model, usage, searched, pricing, now){
   const tier = modelTier(model);
