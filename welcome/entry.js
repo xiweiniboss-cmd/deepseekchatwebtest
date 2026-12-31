@@ -16,7 +16,8 @@ window.colaWelcome = (function () {
     sections.forEach((page, i) => {
       const step = document.createElement('button');
       step.type = 'button';
-      step.setAttribute('aria-label', '第 ' + (i + 1) + ' 页，' + page.dataset.label);
+      step.textContent = page.dataset.step;
+      step.setAttribute('aria-label', page.dataset.step + '，第 ' + (i + 1) + ' 页，' + page.dataset.label);
       step.addEventListener('click', () => go(i));
       total.before(step);
       steps.push(step);
@@ -147,6 +148,8 @@ window.colaWelcome = (function () {
   navigator.connection?.addEventListener?.('change', syncScene);
 
   function mark(index) {
+    // Keep keyboard navigation on the new chapter after following a link.
+    const leavingCopy = index !== current && sections[current].querySelector('.entry-copy').contains(document.activeElement);
     current = index;
     tour.toggleAttribute('data-first', index === 0);
     chat.hidden = index !== 0;
@@ -155,8 +158,16 @@ window.colaWelcome = (function () {
     steps.forEach((step, i) => {
       if (i === index) step.setAttribute('aria-current', 'step');
       else step.removeAttribute('aria-current');
-      sections[i].querySelector('button').tabIndex = i === index ? 0 : -1;
+      sections[i].toggleAttribute('data-current', i === index);
+      for (const button of sections[i].querySelectorAll('.entry-copy button')) {
+        button.tabIndex = i === index ? 0 : -1;
+      }
     });
+    if (leavingCopy) {
+      const heading = sections[index].querySelector('h2');
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
   }
 
   function go(index, instant = false) {
@@ -205,6 +216,25 @@ window.colaWelcome = (function () {
       sections.forEach(page => centre.observe(page));
     }).observe(pages);
   }
+
+  const pricingPage = sections.indexOf(get('entryModels').closest('section'));
+  get('entryPricing').addEventListener('click', () => go(pricingPage));
+  const question = get('entryQuestion');
+  const examples = [
+    question.textContent,
+    '帮我把这段会议记录整理成待办清单。',
+    '用生活中的例子讲讲什么是相对论。',
+    '给这张夜景照片配一句简短的文案。',
+  ];
+  let example = 0;
+  get('entryShuffle').addEventListener('click', () => {
+    example = (example + 1) % examples.length;
+    question.textContent = examples[example];
+    if (!stillImages()) {
+      question.animate?.([{ opacity: .45, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 180, easing: 'cubic-bezier(.22,.72,.24,1)' });
+    }
+  });
 
   pages.querySelectorAll('.entry-next').forEach((button, i) => {
     button.addEventListener('click', () => go(i + 1));

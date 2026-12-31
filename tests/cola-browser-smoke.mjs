@@ -692,7 +692,7 @@ try {
   await pg.waitForFunction(()=>document.querySelector('#entryPet span').textContent.includes('博士'));
   assert.equal(await pg.locator('#clPetPrompt').isVisible(),false);
   assert.equal(await pg.evaluate(()=>localStorage.getItem('dshcl-pos')),null);
-  assert.equal(await pg.locator('#entrySteps button').count(),5);
+  assert.deepEqual(await pg.locator('#entrySteps button').allTextContents(),['初见','搜索','同步','计费','提问']);
   assert.equal(await pg.locator('#entryTotal').textContent(),'05');
   assert.equal(await pg.locator('#entryModels').evaluate(el=>el.closest('section')===document.querySelectorAll('.entry-page')[3]),true);
   assert.equal(seen.slice(startTour).some(([,url])=>url==='/welcome/models.webp'),false);
@@ -745,6 +745,12 @@ try {
   await at(3);
   await pg.keyboard.press('End');
   await at(4);
+  const example = pg.locator('#entryQuestion');
+  const initialQuestion = await example.innerText();
+  const joinTop = await pg.locator('#entryJoin').evaluate(el=>el.offsetTop);
+  await pg.locator('#entryShuffle').click();
+  assert.notEqual(await example.innerText(), initialQuestion);
+  assert.equal(await pg.locator('#entryJoin').evaluate(el=>el.offsetTop),joinTop);
   await pg.getByRole('button',{name:'欢迎加入我们',exact:true}).click();
   await form.waitFor();
   await moving('whale');
@@ -759,6 +765,13 @@ try {
   await at(0);
   await pg.emulateMedia({reducedMotion:'reduce'});
   await pg.waitForFunction(()=>!document.querySelector('.entry-frame canvas'));
+  await pg.locator('#entryPricing').focus();
+  await pg.keyboard.press('Enter');
+  await at(3);
+  assert.equal(await pg.evaluate(()=>document.activeElement.id),'entryModels');
+  assert.equal(await pg.locator('.entry-page:not([data-current]) .entry-copy button:not([tabindex="-1"])').count(),0);
+  await pg.keyboard.press('Home');
+  await at(0);
   await pg.getByRole('button',{name:'开始探索'}).click();
   assert.equal(await clicks.count(),0,'reduced motion clears and disables click effects');
   await at(1);
@@ -767,9 +780,21 @@ try {
   await pg.mouse.move(191,332);
   await pg.mouse.wheel(0,750);
   await at(1);
-  await pg.setViewportSize({width:320,height:568});
-  await pg.locator('#entrySteps button').last().click();
-  await at(4);
+  // The compact rate table and the new chapter labels must not cover the primary action.
+  for (const [width,height] of [[568,320],[740,560],[320,568]]) {
+    await pg.setViewportSize({width,height});
+    for (let i=0;i<5;i++) {
+      await pg.locator('#entrySteps button').nth(i).click();
+      await at(i);
+      const clear=await pg.evaluate(()=>{
+        const rect=selector=>document.querySelector(selector).getBoundingClientRect();
+        const button=rect('.entry-page[data-current] .entry-primary'), nav=rect('#entrySteps');
+        return button.bottom<=innerHeight && button.left>=0 && button.right<=innerWidth &&
+          (button.bottom<=nav.top || button.left>=nav.right);
+      });
+      assert.ok(clear,'chapter '+i+' at '+width+'×'+height);
+    }
+  }
   await pg.locator('#entryJoin').click();
   assert.equal(await pg.locator('.entry-frame canvas').count(),0);
   assert.equal(await form.evaluate(el=>el.getAnimations({subtree:true}).length),0);
