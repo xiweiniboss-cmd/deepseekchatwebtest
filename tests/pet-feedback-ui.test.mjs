@@ -5,7 +5,7 @@ import vm from 'node:vm';
 const code = fs.readFileSync(new URL('../pet-feedback.js', import.meta.url), 'utf8');
 
 // Exercise the real feedback entry point with deterministic viewport, frames, timers and transport.
-function mountFeedback({session = false, challenge = false, unread = 0, guest = false} = {}) {
+function mountFeedback({session = false, challenge = false, unread = 0, guest = false, user = ''} = {}) {
   const ids = new Map(), listeners = {}, documentListeners = {}, frames = new Map(), timers = new Map(), calls = [];
   let change, seq = 0, hideCount = 0, x = 100, reads = 0, captcha;
   const node = (id='') => {
@@ -26,7 +26,7 @@ function mountFeedback({session = false, challenge = false, unread = 0, guest = 
   const storage = new Map();
   const key = 'cl_chat_sess_deepseek_v1';
   if (session) storage.set(key,JSON.stringify({sessionId:'ch_member', token:'member'}));
-  const window = {document,MutationObserver:class {constructor(fn){change=fn;}observe(){}}, innerWidth:480, innerHeight:720,
+  const window = {document,AbortController,AbortSignal,authUser:user,authToken:user?'fixture':'',MutationObserver:class {constructor(fn){change=fn;}observe(){}}, innerWidth:480, innerHeight:720,
     colaTurnstile:{getSiteKey:async()=>challenge?'fixture':'',load:async()=>window.turnstile},
     turnstile:{render(_,opts){captcha=opts;return 'widget';},getResponse:()=>'',reset(){}},
     getDeviceId:()=>'', location:{href:'http://fixture.local/'}, performance:{now:()=>0},
@@ -195,4 +195,80 @@ test('人机验证等待时改写消息，验证完成后不自动发送已编�
   assert.equal(input.value,'改过的消息');
   assert.equal(h.el('clChatSendBtn').disabled,false);
   assert.match(h.el('clToast').textContent,/重新发送/);
+});
+
+test('仅迁移启动时已登录的原会话，会员切换后各自查看，不混用结束记录',async()=>{
+  const h=mountFeedback({session:true,user:'MemberA'});
+  const key='cl_chat_sess_deepseek_v1:u:membera';
+  assert.ok(h.storage.has(key));
+  assert.ok(!h.storage.has('cl_chat_sess_deepseek_v1'));
+  h.el('clOpenChatBtn').onclick();await settle();
+  assert.equal(h.el('clEndBtn').disabled,false);
+  const original=h.window.fetch;
+  let finish;
+  h.window.fetch=()=>new Promise(resolve=>{finish=resolve;});
+  h.el('clEndBtn').onclick();
+  const confirmation=h.el('clEndConfirm').onclick();
+  h.window.fetch=original;
+  h.setGuest(true);
+  h.window.authUser='MemberB';
+  h.setGuest(false);
+  h.el('clOpenChatBtn').onclick();await settle();
+  h.el('clChatInput').value='保留 B 的草稿';
+  finish(Response.json({ok:true,status:'closed',endedAt:123}));
+  await confirmation;
+  assert.equal(h.el('clChatInput').value,'保留 B 的草稿');
+  assert.equal(h.el('clEndBtn').disabled,true);
+  assert.equal(h.storage.has(key),false);
+  assert.equal(JSON.parse(h.storage.get(key+':history'))[0].endedAt,123);
+  assert.equal(h.storage.has('cl_chat_sess_deepseek_v1:u:memberb:history'),false);
+});
+
+test('结束时存储权限被禁用，不向服务器发送结束请求，取消后继续原对话',async()=>{
+  const h=mountFeedback({session:true});
+  h.el('clOpenChatBtn').onclick();await settle();
+  h.window.localStorage.setItem=()=>{throw new Error('quota');};
+  h.el('clEndBtn').onclick();
+  await h.el('clEndConfirm').onclick();
+  assert.match(h.el('clEndError').textContent,/存储/);
+  assert.ok(h.calls.every(({url})=>!url.includes('/end')));
+  h.el('clEndCancel').onclick();
+  assert.equal(h.el('clEndDialog').open,false);
+  assert.equal(h.el('clEndBtn').disabled,false);
+  assert.equal(h.storage.has('cl_chat_sess_deepseek_v1'),true);
+});
+
+test('确认丢失后重开从已结束状态恢复到历史，只保存一条凭据，保留草稿',async()=>{
+  const h=mountFeedback({session:true});
+  await settle();
+  h.window.fetch=async url=>Response.json({ok:true,exists:true,
+    ...(/sessionId/.test(url)?{sessionStatus:'closed',status:'closed',endedAt:987}:{}),messages:[]});
+  h.el('clChatInput').value='草稿';
+  h.el('clOpenChatBtn').onclick();await settle();
+  const key='cl_chat_sess_deepseek_v1';
+  assert.equal(h.storage.has(key),false);
+  assert.deepEqual(JSON.parse(h.storage.get(key+':history')),[{sessionId:'ch_member',token:'member',endedAt:987}]);
+  assert.equal(h.el('clChatInput').value,'草稿');
+  assert.equal(h.el('clEndBtn').disabled,true);
+  assert.equal(h.el('clChatStart').hidden,false);
+});
+
+test('其他标签页结束会话后，延迟返回的旧消息不出现在新会话',async()=>{
+  const h=mountFeedback({session:true});
+  await settle();
+  let finish;
+  const original=h.window.fetch;
+  h.window.fetch=async (url,opts)=>url.includes('/messages')?new Promise(resolve=>{finish=resolve;}):original(url,opts);
+  h.el('clOpenChatBtn').onclick();await settle();
+  const key='cl_chat_sess_deepseek_v1';
+  h.storage.delete(key);
+  h.fire('storage',{key,newValue:null});
+  finish(Response.json({ok:true,exists:true,messages:[{id:9,sender:'admin',body:'旧消息'}]}));
+  await settle();
+  assert.equal(h.el('clChatMsgs').children.length,0);
+  assert.equal(h.el('clChatStart').hidden,false);
+  assert.equal(h.el('clEndBtn').disabled,true);
+  h.storage.set(key,JSON.stringify({sessionId:'ch_other',token:'second'}));
+  h.fire('storage',{key,newValue:h.storage.get(key)});
+  assert.equal(h.el('clEndBtn').disabled,false);
 });

@@ -13,7 +13,9 @@ const SID_RE = /^ch_[a-z0-9_]{6,64}$/;
 const TOKEN_RE = /^[a-f0-9]{32,96}$/;
 // The shared inbox recognizes this server-issued prefix. The label never grants access.
 const GUEST_PREFIX = 'ch_guest_';
-const chatCookie = sid => sid.startsWith(GUEST_PREFIX) ? 'cl_chat_guest_auth' : 'cl_chat_auth';
+// Reading an archive must not rotate the cookie used by the current thread's media.
+const chatCookie = (sid, history) =>
+  (sid.startsWith(GUEST_PREFIX) ? 'cl_chat_guest_auth' : 'cl_chat_auth') + (history ? '_history' : '');
 const FILE_MAX = 20 * 1024 * 1024;
 const JSON_BODY_MAX = 16 * 1024;
 const FORM_BODY_MAX = FILE_MAX + 512 * 1024;
@@ -99,11 +101,11 @@ function lcSameOrigin(request, requireProof) {
   return true;
 }
 
-function lcReadAuthCookie(request, sid) {
+function lcReadAuthCookie(request, sid, history) {
   const raw = request.headers.get('Cookie') || '';
   for (const part of raw.split(';')) {
     const idx = part.indexOf('=');
-    if (idx > 0 && part.slice(0, idx).trim() === chatCookie(sid)) {
+    if (idx > 0 && part.slice(0, idx).trim() === chatCookie(sid, history)) {
       const val = part.slice(idx + 1).trim();
       const dot = val.indexOf('.');
       if (dot > 0) return { sid: val.slice(0, dot), token: val.slice(dot + 1) };
@@ -112,14 +114,15 @@ function lcReadAuthCookie(request, sid) {
   return { sid: '', token: '' };
 }
 
-function lcMakeAuthCookie(sid, token) {
-  return chatCookie(sid) + '=' + sid + '.' + token + '; Path=/api/chat; Max-Age=2592000; HttpOnly; Secure; SameSite=Strict';
+function lcMakeAuthCookie(sid, token, history) {
+  const scope = history ? '/api/chat/file/' + sid + '; Max-Age=3600' : '/api/chat; Max-Age=2592000';
+  return chatCookie(sid, history) + '=' + sid + '.' + token + '; Path=' + scope + '; HttpOnly; Secure; SameSite=Strict';
 }
 
-function lcTokenFor(request, sid) {
+function lcTokenFor(request, sid, history = false) {
   const hdr = request.headers.get('X-Chat-Token') || '';
   if (hdr) return hdr;
-  const ck = lcReadAuthCookie(request, sid);
+  const ck = lcReadAuthCookie(request, sid, history);
   if (ck.sid && ck.token && (!sid || ck.sid === sid)) return ck.token;
   return '';
 }
@@ -142,7 +145,7 @@ async function getAdminPresence(db) {
 
 async function authSession(db, sid, token) {
   if (!SID_RE.test(sid) || !TOKEN_RE.test(token)) return { ok: false, exists: false, row: null };
-  const row = await db.prepare('SELECT id, token_hash, status, unread_user FROM chat_sessions WHERE id = ?').bind(sid).first();
+  const row = await db.prepare('SELECT id, token_hash, status, unread_user, updated_at FROM chat_sessions WHERE id = ? AND site = ?').bind(sid, SITE).first();
   if (!row) return { ok: true, exists: false, row: null };
   const hash = await sha256(token);
   if (!safeEqual(hash, row.token_hash || '')) return { ok: false, exists: true, row: null };
@@ -263,19 +266,74 @@ async function handleStatus(request, env) {
   const token = lcTokenFor(request, sid);
   const adminPresence = await getAdminPresence(db);
   const humanRequired = lcTurnstileRequired(env);
-  let unreadUser = 0, sessionStatus = '', exists = false, humanVerified = !humanRequired;
+  let unreadUser = 0, endedAt = 0, sessionStatus = '', exists = false, humanVerified = !humanRequired;
   if (sid && token) {
     const auth = await authSession(db, sid, token);
     if (auth.ok && auth.exists && auth.row) {
       exists = true;
       unreadUser = Number(auth.row.unread_user) || 0;
       sessionStatus = auth.row.status || 'open';
+      if (sessionStatus === 'closed') endedAt = Number(auth.row.updated_at);
       if (humanRequired) {
         humanVerified = await hasHumanPass(db, sid, request.headers.get('cf-connecting-ip') || '');
       }
     }
   }
-  return lcJson({ ok: true, ...adminPresence, unreadUser, sessionStatus, exists, humanRequired, humanVerified });
+  return lcJson({ ok: true, ...adminPresence, unreadUser, sessionStatus, endedAt, exists, humanRequired, humanVerified });
+}
+
+// Only the owner of a given site/session credential can end it. Never erase the
+// transcript or acknowledge the operator's unread messages. A lost response is retryable.
+async function handleEnd(request, env) {
+  if (!lcSameOrigin(request, true)) return lcJson({ ok: false, error: '禁止跨站请求' }, 403);
+  const db = env.PARSE_DB;
+  const sid = new URL(request.url).searchParams.get('sessionId') || '';
+  const guest = request.headers.get('X-Chat-Entry') === 'welcome';
+  const token = request.headers.get('X-Chat-Token') || '';
+  const auth = await authSession(db, sid, token);
+  if (!auth.ok || !auth.exists || guest !== sid.startsWith(GUEST_PREFIX)) {
+    return lcJson({ ok: false, error: '会话校验失败' }, 403);
+  }
+  const row = await db.prepare(
+    "UPDATE chat_sessions SET updated_at=CASE WHEN status='closed' THEN updated_at ELSE ? END, status='closed' " +
+    'WHERE id=? AND site=? RETURNING updated_at'
+  ).bind(Date.now(), sid, SITE).first();
+  if (!row) return lcJson({ ok: false, error: '对话已不存在' }, 404);
+  return lcJson({ ok: true, status: 'closed', endedAt: Number(row.updated_at) });
+}
+
+// Fetch only the summaries for the visible page. The browser keeps credentials
+// and end times, never message bodies. No device/IP-based conversation lookup.
+async function handleHistory(request, env) {
+  if (!lcSameOrigin(request, true)) return lcJson({ ok: false, error: '禁止跨站请求' }, 403);
+  if (!request.headers.get('Content-Type')?.startsWith('application/json') ||
+      Number(request.headers.get('Content-Length')) > JSON_BODY_MAX) {
+    return lcJson({ ok: false, error: '请求格式错误' }, 400);
+  }
+  const db = env.PARSE_DB;
+  const ip = request.headers.get('cf-connecting-ip') || '';
+  if (await isBlocked(db, ip, '', request.headers.get('X-Device-Fp'))) return lcJson({ ok: false, error: '访问受限' }, 403);
+  const guest = request.headers.get('X-Chat-Entry') === 'welcome';
+  const items = (await request.json().catch(() => null))?.sessions;
+  if (!Array.isArray(items) || !items.length || items.length > 20 || items.some(item =>
+    typeof item?.sessionId !== 'string' || !SID_RE.test(item.sessionId) ||
+    guest !== item.sessionId.startsWith(GUEST_PREFIX) || typeof item.token !== 'string' || !TOKEN_RE.test(item.token))) {
+    return lcJson({ ok: false, error: '无效的对话列表' }, 400);
+  }
+  const hashes = new Map(await Promise.all(items.map(async item => [item.sessionId, await sha256(item.token)])));
+  const rows = await db.prepare(
+    'SELECT id,token_hash,last_msg,last_sender,unread_user,' +
+    " (SELECT CASE WHEN body<>'' THEN substr(body,1,120) WHEN att_type LIKE 'video/%' THEN '[视频]' ELSE '[图片]' END" +
+    ' FROM chat_messages WHERE session_id=s.id ORDER BY id LIMIT 1) AS title' +
+    ' FROM chat_sessions s WHERE site=? AND id IN (' + items.map(() => '?').join(',') + ')'
+  ).bind(SITE, ...items.map(item => item.sessionId)).all();
+  const summaries = [];
+  for (const row of rows.results || []) {
+    if (!safeEqual(hashes.get(row.id), row.token_hash || '')) continue;
+    summaries.push({ sessionId: row.id, title: lcCleanPreview(row.title), lastMessage: lcCleanPreview(row.last_msg),
+      fromAdmin: row.last_sender === 'admin', unread: Number(row.unread_user) > 0 });
+  }
+  return lcJson({ ok: true, summaries });
 }
 
 async function handleMessages(request, env) {
@@ -286,16 +344,22 @@ async function handleMessages(request, env) {
   if (await isBlocked(db, clientIp, '', fp)) return lcJson({ ok: false, error: '访问受限' }, 403);
   const sp = new URL(request.url).searchParams;
   const sid = sp.get('sessionId') || '';
-  const token = lcTokenFor(request, sid);
+  const history = sp.get('history') === '1';
+  const token = history ? request.headers.get('X-Chat-Token') || '' : lcTokenFor(request, sid);
+  const beforeId = sp.has('beforeId') ? Number(sp.get('beforeId')) : Number.MAX_SAFE_INTEGER;
+  if (history && (!Number.isSafeInteger(beforeId) || beforeId < 1)) return lcJson({ ok: false, error: '无效的消息位置' }, 400);
   const afterId = Math.max(0, parseInt(sp.get('afterId') || '0', 10) || 0);
   const adminPresence = await getAdminPresence(db);
   const auth = await authSession(db, sid, token);
   if (!auth.ok) return lcJson({ ok: false, error: '会话校验失败' }, 403);
   if (!auth.exists) return lcJson({ ok: true, exists: false, ...adminPresence, status: '', messages: [] });
   const rows = await db.prepare(
-    'SELECT id, sender, body, att_key, att_type, att_name, att_size, created_at FROM chat_messages WHERE session_id = ? AND id > ? ORDER BY id ASC LIMIT 100'
-  ).bind(sid, afterId).all();
-  const list = ((rows && rows.results) || []).map((m) => ({
+    'SELECT id, sender, body, att_key, att_type, att_name, att_size, created_at FROM chat_messages WHERE session_id = ? ' +
+    (history ? 'AND id < ? ORDER BY id DESC LIMIT 101' : 'AND id > ? ORDER BY id ASC LIMIT 100')
+  ).bind(sid, history ? beforeId : afterId).all();
+  const messages = rows.results || [];
+  const hasEarlier = history && messages.length > 100;
+  const list = (history ? messages.slice(0, 100).reverse() : messages).map((m) => ({
     id: Number(m.id),
     sender: m.sender,
     body: m.body || '',
@@ -305,15 +369,21 @@ async function handleMessages(request, env) {
     attSize: Number(m.att_size) || 0,
     createdAt: Number(m.created_at) || 0,
   }));
-  if (Number(auth.row.unread_user) > 0) {
+  const readingLatest = history ? !sp.has('beforeId') : auth.row.status !== 'closed';
+  if (readingLatest && Number(auth.row.unread_user) > 0) {
     try { await db.prepare('UPDATE chat_sessions SET unread_user = 0 WHERE id = ?').bind(sid).run(); } catch {}
   }
   return lcJson(
-    { ok: true, exists: true, status: auth.row.status || 'open', ...adminPresence, messages: list },
+    { ok: true, exists: true, status: auth.row.status || 'open', ...adminPresence, messages: list,
+      ...(auth.row.status === 'closed' ? { endedAt: Number(auth.row.updated_at) } : {}), ...(history ? {hasEarlier} : {}) },
     200,
-    { 'Set-Cookie': lcMakeAuthCookie(sid, token) }
+    // One narrow media path per archived thread, including when two tabs open
+    // different transcripts at once. Text-only pages need no additional cookie.
+    !history || list.some(m => m.attKey) ? { 'Set-Cookie': lcMakeAuthCookie(sid, token, history) } : undefined
   );
 }
+
+const closedSession = () => lcJson({ ok: false, code: 'SESSION_CLOSED', error: '对话已结束，请在新对话中发送' }, 409);
 
 async function handleSend(request, env) {
   if (request.method !== 'POST') return lcJson({ ok: false, error: '方法不支持' }, 405);
@@ -386,6 +456,7 @@ async function handleSend(request, env) {
   if (sid && token) {
     const auth = await authSession(db, sid, token);
     if (!auth.ok) return lcJson({ ok: false, error: '会话校验失败，请刷新页面重试' }, 403);
+    if (auth.row?.status === 'closed') return closedSession();
     if (auth.exists) activeSid = sid;
   }
 
@@ -450,12 +521,19 @@ async function handleSend(request, env) {
   let msgId = 0;
   try {
     const ins = await db.prepare(
-      "INSERT INTO chat_messages (session_id, sender, body, att_key, att_type, att_name, att_size, created_at) VALUES (?, 'user', ?, ?, ?, ?, ?, ?) RETURNING id"
-    ).bind(activeSid, body, attKey, attType, attName, attSize, t).first();
+      "INSERT INTO chat_messages (session_id, sender, body, att_key, att_type, att_name, att_size, created_at) " +
+      "SELECT ?, 'user', ?, ?, ?, ?, ?, ? WHERE EXISTS " +
+      "(SELECT 1 FROM chat_sessions WHERE id=? AND site=? AND status='open') RETURNING id"
+    ).bind(activeSid, body, attKey, attType, attName, attSize, t, activeSid, SITE).first();
+    // A different tab can finish the conversation during an upload.
+    if (!ins) {
+      if (attKey) { try { await env.FEEDBACK_BUCKET.delete(attKey); } catch {} }
+      return closedSession();
+    }
     msgId = Number(ins && ins.id) || 0;
     const preview = lcCleanPreview(body || (attKey ? (attType.startsWith('video/') ? '[视频]' : '[图片]') : ''));
     await db.prepare(
-      "UPDATE chat_sessions SET status = 'open', unread_admin = unread_admin + 1, last_msg = ?, last_sender = 'user', last_msg_at = ?, updated_at = ? WHERE id = ?"
+      "UPDATE chat_sessions SET unread_admin = unread_admin + 1, last_msg = ?, last_sender = 'user', last_msg_at = ?, updated_at = ? WHERE id = ?"
     ).bind(preview, t, t, activeSid).run();
   } catch {
     if (attKey) { try { await env.FEEDBACK_BUCKET.delete(attKey); } catch {} }
@@ -486,10 +564,11 @@ async function handleFile(request, env) {
   if (await isBlocked(db, clientIp, '', request.headers.get('X-Device-Fp') || '')) {
     return new Response('访问受限', { status: 403 });
   }
-  const sp = new URL(request.url).searchParams;
-  const key = sp.get('key') || '';
-  const sid = sp.get('sid') || '';
-  const token = lcTokenFor(request, sid);
+  const url = new URL(request.url);
+  const key = url.searchParams.get('key') || '';
+  const history = url.pathname.startsWith('/api/chat/file/');
+  const sid = history ? url.pathname.slice('/api/chat/file/'.length) : url.searchParams.get('sid') || '';
+  const token = lcTokenFor(request, sid, history);
   const m = key.match(/^chat\/(ch_[a-z0-9_]{6,64})\/[A-Za-z0-9._-]{1,120}$/);
   if (!m || m[1] !== sid || key.includes('..')) return new Response('参数错误', { status: 400 });
   const auth = await authSession(db, sid, token);
@@ -534,4 +613,4 @@ async function handleFile(request, env) {
   return new Response(obj.body, { status, headers: h });
 }
 
-export { handleStatus, handleMessages, handleSend, handleFile };
+export { handleStatus, handleMessages, handleSend, handleFile, handleEnd, handleHistory };

@@ -12,7 +12,9 @@ const errors=[], sends=[];
 page.on('pageerror',e=>errors.push(e.message));
 const loc=selector=>page.locator(selector);
 const origin='https://feedback.example';
-let id=0, incoming=[], hold, fail=false;
+let id=0, incoming=[], hold, fail=false, endCalls=0, historyCalls=0;
+const archived=Array.from({length:103},(_,i)=>({id:i+1,sender:i%2?'admin':'user',body:'历史消息 '+(i+1),createdAt:Date.now()}));
+Object.assign(archived.at(-1),{attKey:'archived image',attName:'archived.webp',attType:'image/webp'});
 const status={ok:true,exists:true,adminOnline:true,humanRequired:false,humanVerified:true};
 await page.route('**/*',async route=>{
   const req=route.request(),url=new URL(req.url());
@@ -29,8 +31,29 @@ await page.route('**/*',async route=>{
     return route.fulfill({path:'.'+url.pathname});
   }
   if (url.pathname==='/api/chat/status') return route.fulfill({json:status});
+  if (url.pathname==='/api/chat/end') {
+    endCalls++;
+    assert.equal(req.method(),'POST');
+    assert.equal(url.searchParams.get('sessionId'),'ch_member');
+    assert.equal(req.headers()['x-chat-token'],'fixture');
+    if (fail) return route.fulfill({status:503,json:{ok:false}});
+    return route.fulfill({json:{ok:true,status:'closed',endedAt:Date.now()}});
+  }
+  if (url.pathname==='/api/chat/history') {
+    historyCalls++;
+    assert.deepEqual(req.postDataJSON().sessions,[{sessionId:'ch_member',token:'fixture'}]);
+    if (fail) return route.fulfill({status:503,json:{ok:false}});
+    return route.fulfill({json:{ok:true,summaries:[{sessionId:'ch_member',title:'<b>记录标题</b>',lastMessage:'收到',fromAdmin:true,unread:true}]}});
+  }
+  if (url.pathname==='/api/chat/messages' && url.searchParams.has('history')) {
+    assert.equal(req.headers()['x-chat-token'],'fixture');
+    assert.equal(url.searchParams.get('sessionId'),'ch_member');
+    const before=Number(url.searchParams.get('beforeId')) || Infinity;
+    const rows=archived.filter(m=>m.id<before);
+    return route.fulfill({json:{ok:true,exists:true,hasEarlier:rows.length>100,messages:rows.slice(-100)}});
+  }
   if (url.pathname==='/api/chat/messages') return route.fulfill({json:{...status,messages:incoming.splice(0)}});
-  if (url.pathname==='/api/chat/file') return route.fulfill({contentType:'image/webp',body:readFileSync('welcome/cloud.webp')});
+  if (url.pathname==='/api/chat/file' || url.pathname==='/api/chat/file/ch_member') return route.fulfill({contentType:'image/webp',body:readFileSync('welcome/cloud.webp')});
   if (url.pathname==='/api/chat/send') {
     sends.push(req);
     if (hold) await hold.promise;
@@ -62,6 +85,11 @@ try {
   await loc('#clChatOnlineTag.on').waitFor();
   assert.ok(await send.isDisabled());
   assert.ok(await loc('#clChatStart').isVisible());
+  assert.ok(await loc('#clEndBtn').isDisabled());
+  await loc('#clHistoryBtn').tap();
+  await loc('#clHistoryEmpty').waitFor();
+  assert.equal(historyCalls,0);
+  await loc('#clHistoryBack').tap();
   await loc('#clTopicIdea').tap();
   await input.press('End');
   await page.keyboard.insertText('保留这段正文');
@@ -87,6 +115,8 @@ try {
     await visibleInside(input);
     await visibleInside(send);
     await visibleInside(loc('#clChatCloseBtn'));
+    await visibleInside(loc('#clHistoryBtn'));
+    await visibleInside(loc('#clEndBtn'));
     assert.ok(await loc('#clChatSheet').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   }
   await input.dispatchEvent('keydown',{key:'Enter',isComposing:true});
@@ -104,6 +134,8 @@ try {
   await send.click();
   await req;
   assert.ok(await send.isDisabled());
+  assert.ok(await loc('#clEndBtn').isDisabled());
+  assert.ok(await loc('#clHistoryBtn').isDisabled());
   await input.fill('下一条草稿');
   hold.resolve();
   await loc('.cl-msg.is-user').waitFor();
@@ -156,6 +188,71 @@ try {
   assert.equal(await loc('#clChatMsgs').evaluate(el=>el.scrollTop),0);
   await loc('#clJump').tap();
   await loc('#clJump').waitFor({state:'hidden'});
+  // Closing the overlay, cancelling the end dialog and retrying never discard the draft.
+  await input.fill('下一次再发');
+  await loc('#clImgInput').setInputFiles('welcome/cloud.webp');
+  await loc('#clEndBtn').tap();
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'clEndCancel');
+  await page.keyboard.press('Escape');
+  await loc('#clEndDialog').waitFor({state:'hidden'});
+  assert.equal(endCalls,0);
+  await loc('#clEndBtn').tap();
+  fail=true;
+  await loc('#clEndConfirm').tap();
+  await loc('#clEndError:not(:empty)').waitFor();
+  assert.ok(await loc('#clEndDialog').isVisible());
+  assert.ok(await page.evaluate(()=>!!localStorage.getItem('cl_chat_sess_deepseek_v1')));
+  fail=false;
+  await loc('#clEndConfirm').tap();
+  await loc('#clChatStart').waitFor();
+  assert.equal(endCalls,2);
+  assert.ok(await loc('#clEndBtn').isDisabled());
+  assert.equal(await input.inputValue(),'下一次再发');
+  assert.ok(await loc('#clChatPick').isVisible());
+  assert.equal(await loc('#clChatMsgs .cl-msg').count(),0);
+  assert.equal(await page.evaluate(()=>localStorage.getItem('cl_chat_sess_deepseek_v1')),null);
+  assert.deepEqual(await page.evaluate(()=>Object.keys(JSON.parse(localStorage.getItem('cl_chat_sess_deepseek_v1:history'))[0]).sort()),['endedAt','sessionId','token']);
+  fail=true;
+  await loc('#clHistoryBtn').tap();
+  await loc('#clHistoryMore').waitFor();
+  fail=false;
+  await loc('#clHistoryMore').tap();
+  await loc('.cl-record-unread').waitFor();
+  assert.equal(await loc('.cl-record-title').innerText(),'<b>记录标题</b>');
+  await loc('.cl-history-row').tap();
+  await loc('#clHistoryMsgs .cl-msg').nth(99).waitFor();
+  assert.ok(await input.isHidden());
+  assert.equal(await loc('#clHistoryMsgs .cl-bub').first().innerText(),'历史消息 4');
+  const media=loc('#clHistoryMsgs .cl-c-img');
+  assert.match(await media.getAttribute('src'),/\/api\/chat\/file\/ch_member\?key=/);
+  assert.doesNotMatch(await media.getAttribute('src'),/fixture/);
+  await media.tap();
+  await loc('#clImgZoom.show').waitFor();
+  await page.keyboard.press('Escape');
+  await loc('#clImgZoom').waitFor({state:'hidden'});
+  await loc('#clHistoryEarlier').click();
+  await loc('#clHistoryMsgs .cl-msg').nth(102).waitFor();
+  assert.equal(await loc('#clHistoryMsgs .cl-bub').first().innerText(),'历史消息 1');
+  assert.equal(await loc('#clHistoryMsgs .cl-day').count(),1);
+  assert.equal(await loc('#clHistoryMsgs .cl-msg').count(),103);
+  await page.keyboard.press('Escape');
+  await loc('#clHistoryIndex').waitFor();
+  assert.ok(await loc('.cl-record-unread').isHidden());
+  assert.ok(await loc('.cl-history-row').evaluate(el=>document.activeElement===el));
+  await page.keyboard.press('Escape');
+  await input.waitFor();
+  assert.equal(await input.inputValue(),'下一次再发');
+  assert.ok(await loc('#clChatPick').isVisible());
+  assert.equal(sends.length,3);
+  await page.reload();
+  await openMember();
+  await loc('#clHistoryBtn').tap();
+  await loc('.cl-history-row').tap();
+  await loc('#clHistoryMsgs .cl-msg').first().waitFor();
+  await loc('#clHistoryResume').tap();
+  await input.waitFor();
+  assert.equal(historyCalls,3);
+  assert.ok(await loc('#clEndBtn').isDisabled());
   await page.emulateMedia({reducedMotion:'reduce'});
   await loc('#clChatCloseBtn').tap();
   await page.evaluate(()=>loginWrap.showModal());
@@ -165,8 +262,12 @@ try {
   assert.equal(await loc('.cl-msg').count(),0);
   assert.equal(await input.inputValue(),'');
   assert.equal(await loc('#clChatSheet').evaluate(el=>el.getAnimations({subtree:true}).length),0);
+  await loc('#clHistoryBtn').tap();
+  await loc('#clHistoryEmpty').waitFor();
+  assert.equal(historyCalls,3,'guest must not fetch member records');
+  assert.equal(await loc('#clHistoryPane').evaluate(el=>el.getAnimations({subtree:true}).length),0);
   assert.deepEqual(errors,[]);
-  console.log('PASS topics, layouts, draft safety, send/retry, drops, preview, new replies, guest isolation, reduced motion');
+  console.log('PASS topics, layouts, draft safety, send/retry, drops, preview, new replies, end/cancel/retry, history, reload, pagination, guest isolation, reduced motion');
 } finally {
   hold?.resolve();
   await browser.close();

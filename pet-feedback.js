@@ -44,10 +44,72 @@
               <div class="cl-chat-titles"><h3 id="clChatTitle" tabindex="-1" autofocus>在线反馈</h3><span id="clGuestBadge" hidden>游客</span></div>
               <span class="cl-online-tag" id="clChatOnlineTag"><i aria-hidden="true"></i><span>正在连接…</span></span>
             </div>
-            <button type="button" class="cl-close" id="clChatCloseBtn" aria-label="关闭对话">
+            <div class="cl-session-tools">
+              <button type="button" id="clHistoryBtn" aria-label="历史对话" title="历史对话" aria-controls="clHistoryPane">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 10a8.6 8.6 0 1 1 1 6.1M3 5.4V10h4.6M12 7.5V12l3.1 1.9"/></svg>历史
+              </button>
+              <button type="button" id="clEndBtn" aria-label="结束本次对话" title="结束本次对话" aria-haspopup="dialog" aria-controls="clEndDialog" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><rect x="8.5" y="8.5" width="7" height="7" rx="1.6" fill="currentColor" stroke="none"/></svg>结束
+              </button>
+            </div>
+            <div id="clHistoryNav" hidden>
+              <button type="button" class="cl-close" id="clHistoryBack" aria-label="返回当前对话">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7"/></svg>
+              </button>
+              <div><h3 id="clHistoryTitle" tabindex="-1">历史对话</h3><div id="clHistorySub"></div></div>
+            </div>
+            <button type="button" class="cl-close" id="clChatCloseBtn" aria-label="关闭对话" title="关闭窗口，保留对话">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
             </button>
           </header>
+          <section id="clHistoryPane" aria-labelledby="clHistoryTitle" hidden>
+            <div id="clHistoryIndex">
+              <div id="clHistoryEmpty" hidden>
+                <svg viewBox="0 0 128 116" fill="none" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="clClock" x1=".2" y1="0" x2=".8" y2="1">
+                      <stop stop-color="#defdff"/><stop offset=".48" stop-color="#76ceff"/><stop offset="1" stop-color="#9285ff"/>
+                    </linearGradient>
+                    <linearGradient id="clClockFace" x2=".8" y2="1">
+                      <stop stop-color="#b1eaff" stop-opacity=".42"/><stop offset="1" stop-color="#5155ff" stop-opacity=".13"/>
+                    </linearGradient>
+                  </defs>
+                  <circle cx="64" cy="56" r="43" fill="url(#clClockFace)" stroke="#c7e9ff" stroke-opacity=".34"/>
+                  <path d="M31 45a35 35 0 1 1 3 29M17 29l11 20 20-11" stroke="url(#clClock)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M64 35v22l15 9" stroke="#e0faff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M101 7q1 9 9 10-8 1-9 10-1-9-9-10 8-1 9-10M22 79q1 7 7 8-6 1-7 8-1-7-7-8 6-1 7-8" fill="#cbecff"/>
+                </svg>
+                <h4>还没有历史对话</h4>
+                <p>结束对话后，就能在这里回看消息和附件。</p>
+              </div>
+              <template id="clHistoryRow">
+                <button type="button" class="cl-history-row">
+                  <span class="cl-record-mark">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 11.4a8.8 8.8 0 0 1-9 8.4c-1.3 0-2.5-.2-3.6-.7L3 20.5l1.4-5A8 8 0 0 1 3 11.4C3 6.8 7 3 12 3s8.8 3.8 8.8 8.4ZM8 10h8m-8 4h5"/></svg>
+                    <span class="cl-record-unread" aria-label="有新回复" role="img" hidden></span>
+                  </span>
+                  <span class="cl-record-copy">
+                    <span class="cl-record-heading"><span class="cl-record-title"></span><span class="cl-record-time"></span></span>
+                    <span class="cl-record-preview"></span>
+                  </span>
+                </button>
+              </template>
+              <div id="clHistoryRows"></div>
+              <div id="clHistoryHint" role="status"></div>
+              <button type="button" id="clHistoryMore" hidden>显示更多对话</button>
+            </div>
+            <div id="clHistoryDetail" role="region" aria-label="已结束的对话" tabindex="0" hidden>
+              <div id="clHistoryState" role="status"></div>
+              <button type="button" id="clHistoryEarlier" hidden>查看更早的消息</button>
+              <div id="clHistoryMsgs"></div>
+            </div>
+            <div class="cl-history-foot">
+              <button type="button" id="clHistoryResume">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M16.5 4.5l3 3M9 15l.8-3.8L18 3a2.1 2.1 0 0 1 3 3l-8.2 8.2Z"/></svg>
+                <span id="clHistoryResumeText">返回当前对话</span>
+              </button>
+            </div>
+          </section>
           <div class="cl-thread">
             <div id="clChatStart" hidden>
               <div class="cl-start-body">
@@ -144,6 +206,16 @@
           </form>
           <div id="clDropHint" hidden>松开添加图片或视频<small>单个文件，最大 20 MB</small></div>
         </div>
+        <dialog id="clEndDialog" aria-labelledby="clEndTitle" aria-describedby="clEndHint">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5h18V10H3zM5 10v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8M10 14h4"/></svg>
+          <h3 id="clEndTitle">结束本次对话？</h3>
+          <p id="clEndHint">在此浏览器的「历史对话」里仍能查看消息和附件。</p>
+          <div id="clEndError" role="alert"></div>
+          <div class="cl-end-actions">
+            <button type="button" id="clEndCancel" autofocus>取消</button>
+            <button type="button" id="clEndConfirm">确认结束</button>
+          </div>
+        </dialog>
         <div id="clImgZoom" role="dialog" aria-label="大图预览" aria-modal="true">
           <button type="button" class="cl-close" id="clImgZoomClose" aria-label="关闭大图">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
@@ -164,6 +236,17 @@
     var entryChat = $c('entryChat');
     var chatWrap = $c('clChatWrap');
     var sheet = $c('clChatSheet');
+    var historyBtn = $c('clHistoryBtn');
+    var historyPane = $c('clHistoryPane');
+    var historyIndex = $c('clHistoryIndex');
+    var historyRows = $c('clHistoryRows');
+    var historyDetail = $c('clHistoryDetail');
+    var historyMsgs = $c('clHistoryMsgs');
+    var historyTitle = $c('clHistoryTitle');
+    var historyEarlier = $c('clHistoryEarlier');
+    var endBtn = $c('clEndBtn');
+    var endDialog = $c('clEndDialog');
+    var endConfirm = $c('clEndConfirm');
     var start = $c('clChatStart');
     var loading = $c('clChatLoading');
     var jump = $c('clJump');
@@ -184,20 +267,41 @@
     var toastEl = $c('clToast');
 
     function showToast(msg) {
+      var composer = $c('clChatForm');
+      toastEl.style.setProperty('--cl-toast-above', Math.min(composer.offsetHeight + 28, window.innerHeight * .55) + 'px');
       toastEl.textContent = msg;
       toastEl.style.display = 'block';
       clearTimeout(toastEl._t);
       toastEl._t = setTimeout(function () { toastEl.style.display = 'none'; }, 3000);
     }
 
-    // Keep the two inboxes separate even if a tab signs in or out during a request.
+    // Keep one credential per conversation. Message contents are fetched only on demand.
+    function validSession(raw, guest) {
+      return raw && typeof raw.sessionId === 'string' && /^ch_[a-z0-9_]+$/.test(raw.sessionId) &&
+        raw.sessionId.startsWith('ch_guest_') === guest && typeof raw.token === 'string' && !!raw.token;
+    }
+
     function readSession(key) {
       try {
         var raw = JSON.parse(localStorage.getItem(key) || 'null');
-        if (raw && typeof raw.sessionId === 'string' && typeof raw.token === 'string' &&
-            raw.sessionId.startsWith('ch_guest_') === (key === GUEST_KEY)) return raw;
+        if (validSession(raw, key === GUEST_KEY)) return raw;
       } catch {}
       return null;
+    }
+
+    function readHistory(owner) {
+      var records = JSON.parse(localStorage.getItem(owner.key + ':history') || '[]');
+      return records.filter(function (item) {
+        return validSession(item, owner.guest) && Number.isFinite(item.endedAt);
+      });
+    }
+
+    function saveHistory(owner, session, endedAt) {
+      var records = readHistory(owner).filter(function (item) { return item.sessionId !== session.sessionId; });
+      records.unshift({sessionId:session.sessionId, token:session.token, endedAt:endedAt || Date.now()});
+      localStorage.setItem(owner.key + ':history', JSON.stringify(records));
+      // Another tab may have started a new chat while this request was pending.
+      if (readSession(owner.key)?.sessionId === session.sessionId) localStorage.removeItem(owner.key);
     }
 
     var profile, sess;
@@ -209,6 +313,8 @@
     var pollTimer = null;
     var statusTimer = null;
     var sending = false;
+    var ending = false;
+    var historyView = null;
     var pickFile = null;
     var pickUrl = '';
     var lastDay = '';
@@ -347,12 +453,123 @@
       saveSess(null);
       clearTranscript();
       humanVerified = !humanRequired;
+      if (endDialog.open) endDialog.close();
+      updateTools();
       if (chatOpen) addWelcome();
     }
 
+    function updateTools() {
+      historyBtn.disabled = sending || ending;
+      endBtn.disabled = !sess || sending || ending;
+      endBtn.title = sess ? '结束本次对话' : '发送第一条消息后可结束对话';
+      $c('clHistoryResumeText').textContent = sess ? '返回当前对话' : '开始新对话';
+    }
+
+    function changeSession(next) {
+      flushTsWaiters(false, new Error('对话已切换，草稿已保留，请重新发送'));
+      sess = next;
+      clearTranscript();
+      resetTurnstileWidget();
+      hideTurnstileBox();
+      humanVerified = !humanRequired;
+      if (endDialog.open) endDialog.close();
+      updateTools();
+      if (chatOpen) {
+        loading.hidden = !sess;
+        loading.textContent = '正在读取对话…';
+        start.hidden = !!sess;
+        if (historyView && !historyView.detail) showHistoryList();
+        if (!historyView) updateComposer();
+      }
+      syncPolling();
+    }
+
+    function archive(owner, session, endedAt) {
+      try {
+        saveHistory(owner, session, endedAt);
+      } catch {
+        var message = '无法保存历史对话，请允许本站使用浏览器存储并检查剩余空间。';
+        if (owner === profile && endDialog.open) $c('clEndError').textContent = message;
+        else if (owner === profile && chatOpen) showToast(message);
+        return;
+      }
+      if (owner !== profile || session !== sess) return;
+      changeSession(readSession(owner.key));
+      if (chatOpen) {
+        showToast('对话已结束，可在「历史」中查看');
+        if (!historyView) $c('clChatTitle').focus({preventScroll:true});
+      }
+    }
+
+    endBtn.onclick = function () {
+      if (!sess || sending || ending || historyView || !chatOpen) return;
+      $c('clEndError').textContent = '';
+      $c('clEndHint').textContent = '在此浏览器的「历史对话」里仍能查看消息和附件。' +
+        (chatInput.value || pickFile ? '未发送的内容会保留到新对话。' : '');
+      endDialog.showModal();
+      $c('clEndCancel').focus({preventScroll:true});
+    };
+    $c('clEndCancel').onclick = function () { if (!ending) endDialog.close(); };
+    endDialog.addEventListener('cancel', function (e) { if (ending) e.preventDefault(); });
+    endDialog.addEventListener('keydown', function (e) {
+      if (ending && e.key === 'Escape') e.preventDefault();
+    });
+
+    function setEnding(active) {
+      ending = active;
+      endConfirm.disabled = $c('clEndCancel').disabled = active;
+      endConfirm.textContent = active ? '正在结束…' : '确认结束';
+      updateTools();
+    }
+
+    endConfirm.onclick = async function () {
+      if (!sess || sending || ending || !endDialog.open) return;
+      var owner = profile, session = sess;
+      var error = $c('clEndError');
+      error.textContent = '';
+      // Don't end a conversation if this browser can't retain the credential.
+      try {
+        var key = owner.key + ':history';
+        readHistory(owner);
+        localStorage.setItem(key + ':check', ' '.repeat(256));
+        localStorage.removeItem(key + ':check');
+      } catch {
+        error.textContent = '无法保存历史对话，请允许本站使用浏览器存储并检查剩余空间。';
+        return;
+      }
+      setEnding(true);
+      var headers = {'X-Chat-Token':session.token};
+      if (owner.guest) headers['X-Chat-Entry'] = 'welcome';
+      try {
+        var r = await fetch('/api/chat/end?sessionId=' + encodeURIComponent(session.sessionId), {
+          method:'POST', credentials:'same-origin', headers:headers, signal:AbortSignal.timeout(12000)
+        });
+        var data = await r.json();
+        if (!data?.ok || data.status !== 'closed') throw new Error();
+        archive(owner, session, data.endedAt);
+      } catch {
+        if (owner === profile && session === sess) error.textContent = '暂时无法确认是否已结束，请检查网络后重试。';
+      } finally {
+        if (owner === profile) setEnding(false);
+      }
+    };
+
     function syncProfile() {
       var guest = !!login.open;
-      if (profile && profile.guest === guest) return;
+      var user = String(window.authUser || '').trim().toLowerCase();
+      var key = guest ? GUEST_KEY : user ? MEMBER_KEY + ':u:' + encodeURIComponent(user) : MEMBER_KEY;
+      if (profile?.key === key) return;
+      // The previous version kept one unscoped member credential. Only migrate
+      // on startup with an existing sign-in, never on a switch to a different account.
+      if (!profile && !guest && user && window.authToken && !readSession(key)) {
+        var legacy = readSession(MEMBER_KEY);
+        if (legacy) {
+          try {
+            localStorage.setItem(key, JSON.stringify(legacy));
+            localStorage.removeItem(MEMBER_KEY);
+          } catch {}
+        }
+      }
       if (profile) {
         if (chatOpen) closeChat();
         hidePrompt();
@@ -375,8 +592,9 @@
         humanRequired = true;
         humanVerified = false;
       }
-      profile = { guest, key: guest ? GUEST_KEY : MEMBER_KEY };
-      sess = readSession(profile.key);
+      profile = {guest, key};
+      sess = readSession(key);
+      setEnding(false);
       chatWrap.classList.toggle('is-guest', guest);
       $c('clChatTitle').textContent = guest ? '在线对话' : '在线反馈';
       $c('clGuestBadge').hidden = !guest;
@@ -430,23 +648,22 @@
       zoomTrigger = null;
     }
 
-    function addDay(date) {
+    function dayLabel(date) {
       var day = date.toDateString();
-      if (lastDay === day) return;
-      lastDay = day;
       var now = new Date();
       var label = document.createElement('div');
       label.className = 'cl-day';
       label.textContent = now.toDateString() === day ? '今天' :
         (now.getFullYear() === date.getFullYear() ? '' : date.getFullYear() + ' 年 ') +
         (date.getMonth() + 1) + ' 月 ' + date.getDate() + ' 日';
-      chatMsgs.appendChild(label);
+      return label;
     }
 
     // 不再在图片/视频 URL 中拼接明文 token，由服务端下发的 HttpOnly 同源 Cookie 鉴权
-    function fileUrl(attKey) {
-      if (!sess || !attKey) return '';
-      return '/api/chat/file?key=' + encodeURIComponent(attKey) + '&sid=' + encodeURIComponent(sess.sessionId);
+    function fileUrl(attKey, thread) {
+      var sid = encodeURIComponent(thread.sessionId);
+      var key = encodeURIComponent(attKey);
+      return thread === sess ? '/api/chat/file?key=' + key + '&sid=' + sid : '/api/chat/file/' + sid + '?key=' + key;
     }
 
     function appendMsg(m, animate) {
@@ -455,7 +672,15 @@
       if (m.id > lastMsgId) lastMsgId = m.id;
       start.hidden = loading.hidden = true;
       var date = m.createdAt ? new Date(m.createdAt) : null;
-      if (date) addDay(date);
+      if (date && date.toDateString() !== lastDay) {
+        lastDay = date.toDateString();
+        chatMsgs.appendChild(dayLabel(date));
+      }
+      chatMsgs.appendChild(messageRow(m, date, sess, animate));
+      return true;
+    }
+
+    function messageRow(m, date, thread, animate) {
       var isAdmin = m.sender === 'admin';
       var row = document.createElement('div');
       row.className = 'cl-msg ' + (isAdmin ? 'is-admin' : 'is-user');
@@ -471,13 +696,14 @@
         bub.appendChild(t);
       }
       if (m.attKey) {
-        var src = fileUrl(m.attKey);
+        var src = fileUrl(m.attKey, thread);
+        var loaded = thread === sess ? settleMedia : settleHistoryMedia;
         if (/^video\//i.test(m.attType || '')) {
           var vid = document.createElement('video');
           vid.className = 'cl-c-vid';
           vid.src = src;
           vid.controls = true;
-          vid.addEventListener('loadedmetadata', settleMedia);
+          vid.addEventListener('loadedmetadata', loaded);
           vid.preload = 'metadata';
           vid.setAttribute('playsinline', '');
           bub.appendChild(vid);
@@ -487,7 +713,7 @@
           img.src = src;
           img.alt = m.attName || '截图';
           img.loading = 'lazy';
-          img.addEventListener('load', settleMedia);
+          img.addEventListener('load', loaded);
           var openImage = document.createElement('button');
           openImage.type = 'button';
           openImage.className = 'cl-open-image';
@@ -510,9 +736,235 @@
       meta.textContent = (isAdmin ? '站长' : profile.guest ? '游客' : '我') +
         (date ? ' · ' + date.toTimeString().slice(0, 5) : '');
       row.appendChild(meta);
-      chatMsgs.appendChild(row);
-      return true;
+      return row;
     }
+
+    // Separate DOM and request state keep the live transcript and draft intact while browsing.
+    function setHistoryHeader(detail) {
+      historyTitle.textContent = detail ? '对话记录' : '历史对话';
+      $c('clHistoryBack').setAttribute('aria-label', detail ? '返回历史对话' : '返回当前对话');
+      $c('clHistorySub').textContent = detail ? historyTime(detail.record.endedAt, true) + ' · 已结束' :
+        '仅显示此浏览器中已结束的对话';
+      historyIndex.hidden = !!detail;
+      historyDetail.hidden = !detail;
+      historyTitle.focus({preventScroll:true});
+    }
+
+    function historyTime(time, full) {
+      var date = new Date(time), today = new Date();
+      var yesterday = new Date(today);
+      yesterday.setDate(today.getDate() - 1);
+      var day = date.toDateString();
+      var stamp = (date.getFullYear() !== today.getFullYear() || full ? date.getFullYear() + '年' : '') +
+        (date.getMonth() + 1) + '月' + date.getDate() + '日';
+      if (!full && day === today.toDateString()) stamp = '今天';
+      if (!full && day === yesterday.toDateString()) stamp = '昨天';
+      return stamp + ' ' + date.toTimeString().slice(0, 5);
+    }
+
+    function showHistoryList() {
+      if (!chatOpen || sending || ending || endDialog.open) return;
+      clearTimeout(pollTimer);
+      clearTimeout(toastEl._t);
+      toastEl.style.display = 'none';
+      dropHint.hidden = true;
+      chatMsgs.querySelectorAll?.('video').forEach(function (video) { video.pause(); });
+      historyView?.controller?.abort();
+      historyView = {records:[], offset:0, detail:null};
+      sheet.classList.add('is-history');
+      chatWrap.setAttribute('aria-labelledby', 'clHistoryTitle');
+      historyPane.hidden = $c('clHistoryNav').hidden = false;
+      historyRows.textContent = $c('clHistoryHint').textContent = '';
+      historyIndex.scrollTop = 0;
+      $c('clHistoryMore').hidden = true;
+      $c('clHistoryEmpty').hidden = true;
+      setHistoryHeader(null);
+      try {
+        historyView.records = readHistory(profile).filter(function (entry) {
+          return entry.sessionId !== sess?.sessionId;
+        }).sort(function (a,b) { return b.endedAt - a.endedAt; });
+      } catch {
+        $c('clHistoryHint').textContent = '无法读取历史对话，请检查浏览器存储权限。';
+        return;
+      }
+      if (historyView.records.length) loadSummaries();
+      else $c('clHistoryEmpty').hidden = false;
+    }
+
+    // Each page has its own deadline. A timeout may be retried in the same view.
+    async function historyRequest(view, url, options) {
+      var controller = view.controller = new AbortController();
+      var timeout = setTimeout(function () { controller.abort(); }, 15000);
+      try {
+        var response = await fetch(url, {
+          ...options, credentials:'same-origin', cache:'no-store', signal:controller.signal
+        });
+        return {status:response.status, data:await response.json()};
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    async function loadSummaries() {
+      var view = historyView;
+      if (!view || view.loading) return;
+      var page = view.records.slice(view.offset, view.offset + 20);
+      var hint = $c('clHistoryHint'), more = $c('clHistoryMore');
+      view.loading = true;
+      more.hidden = true;
+      hint.textContent = '正在读取历史对话…';
+      var headers = {'Content-Type':'application/json'};
+      if (profile.guest) headers['X-Chat-Entry'] = 'welcome';
+      try {
+        var result = await historyRequest(view, '/api/chat/history', {
+          method:'POST', headers:headers, body:JSON.stringify({sessions:page.map(function (record) {
+            return {sessionId:record.sessionId, token:record.token};
+          })})
+        });
+        var data = result.data;
+        if (historyView !== view) return;
+        if (!data?.ok || !Array.isArray(data.summaries)) throw new Error();
+        var summaries = new Map(data.summaries.map(function (row) { return [row.sessionId, row]; }));
+        page.forEach(function (record) {
+          var summary = summaries.get(record.sessionId);
+          var row = $c('clHistoryRow').content.firstElementChild.cloneNode(true);
+          row.querySelector('.cl-record-time').textContent = historyTime(record.endedAt);
+          row.querySelector('.cl-record-title').textContent = summary?.title || '在线对话';
+          row.title = summary?.title || '';
+          row.querySelector('.cl-record-preview').textContent = !summary ? '记录已不可用' :
+            summary.lastMessage && summary.lastMessage !== summary.title ?
+              (summary.fromAdmin ? '站长：' : profile.guest ? '游客：' : '我：') + summary.lastMessage : '已结束';
+          row.disabled = !summary;
+          row.querySelector('.cl-record-unread').hidden = !summary?.unread;
+          row.onclick = function () { openHistoryDetail(record, row); };
+          historyRows.appendChild(row);
+        });
+        view.offset += page.length;
+        hint.textContent = '';
+        more.textContent = '显示更多对话';
+        more.hidden = view.offset >= view.records.length;
+      } catch {
+        if (historyView !== view) return;
+        hint.textContent = '暂时无法加载历史对话';
+        more.textContent = '重新加载';
+        more.hidden = false;
+      } finally {
+        view.loading = false;
+      }
+    }
+
+    function openHistoryDetail(record, row) {
+      var detail = {record, row, follow:true, before:0};
+      historyView.detail = detail;
+      historyMsgs.textContent = '';
+      historyEarlier.hidden = true;
+      setHistoryHeader(detail);
+      loadEarlier();
+    }
+
+    async function loadEarlier() {
+      var detail = historyView?.detail;
+      if (!detail || detail.loading) return;
+      detail.loading = true;
+      var state = $c('clHistoryState');
+      historyEarlier.disabled = true;
+      state.textContent = detail.before ? '' : '正在读取对话记录…';
+      historyEarlier.textContent = '正在读取…';
+      var record = detail.record;
+      var url = '/api/chat/messages?history=1&sessionId=' + encodeURIComponent(record.sessionId);
+      if (detail.before) url += '&beforeId=' + detail.before;
+      try {
+        var result = await historyRequest(detail, url, {headers:{'X-Chat-Token':record.token}});
+        var data = result.data;
+        if (historyView?.detail !== detail) return;
+        if (result.status === 403 || data?.exists === false) {
+          state.textContent = '暂时无法查看这段对话，记录可能已被移除。';
+          historyEarlier.hidden = true;
+          return;
+        }
+        if (!data?.ok || !Array.isArray(data.messages)) throw new Error();
+        detail.row.querySelector('.cl-record-unread').hidden = true;
+        state.textContent = data.messages.length || detail.before ? '' : '这段对话没有消息。';
+        var height = historyDetail.scrollHeight, top = historyDetail.scrollTop;
+        var fragment = document.createDocumentFragment(), day = '';
+        data.messages.forEach(function (m) {
+          var date = m.createdAt ? new Date(m.createdAt) : null;
+          if (date && day !== date.toDateString()) {
+            day = date.toDateString();
+            fragment.appendChild(dayLabel(date));
+          }
+          fragment.appendChild(messageRow(m, date, record, false));
+        });
+        if (day && day === detail.firstDay && historyMsgs.firstElementChild?.classList.contains('cl-day')) {
+          historyMsgs.firstElementChild.remove();
+        }
+        historyMsgs.prepend(fragment);
+        historyEarlier.hidden = !data.hasEarlier;
+        historyEarlier.textContent = '查看更早的消息';
+        if (detail.before) {
+          detail.follow = false;
+          historyDetail.scrollTop = top + historyDetail.scrollHeight - height;
+          historyDetail.focus({preventScroll:true});
+        } else {
+          historyDetail.scrollTop = historyDetail.scrollHeight;
+        }
+        if (data.messages.length) {
+          detail.before = data.messages[0].id;
+          detail.firstDay = new Date(data.messages[0].createdAt).toDateString();
+        }
+      } catch {
+        if (historyView?.detail !== detail) return;
+        state.textContent = '暂时无法读取消息';
+        historyEarlier.textContent = '重新加载';
+        historyEarlier.hidden = false;
+      } finally {
+        detail.loading = false;
+        if (historyView?.detail === detail) historyEarlier.disabled = false;
+      }
+    }
+
+    historyDetail.addEventListener('scroll', function () {
+      if (historyView?.detail) {
+        historyView.detail.follow = historyDetail.scrollHeight - historyDetail.scrollTop - historyDetail.clientHeight < 40;
+      }
+    });
+    function settleHistoryMedia() {
+      if (historyView?.detail?.follow) historyDetail.scrollTop = historyDetail.scrollHeight;
+    }
+
+    function historyBack() {
+      var detail = historyView?.detail;
+      if (!detail) { leaveHistory(); return; }
+      detail.controller?.abort();
+      historyView.detail = null;
+      historyMsgs.textContent = '';
+      setHistoryHeader(null);
+      detail.row.focus({preventScroll:true});
+    }
+
+    function leaveHistory() {
+      if (!historyView) return;
+      historyView.detail?.controller?.abort();
+      historyView.controller?.abort();
+      historyView = null;
+      historyRows.textContent = historyMsgs.textContent = '';
+      historyPane.hidden = $c('clHistoryNav').hidden = true;
+      sheet.classList.remove('is-history');
+      chatWrap.setAttribute('aria-labelledby', 'clChatTitle');
+      if (!chatOpen) return;
+      updateComposer();
+      historyBtn.focus({preventScroll:true});
+      if (followTail) scrollBottom();
+      syncPolling();
+    }
+    historyBtn.onclick = showHistoryList;
+    $c('clHistoryBack').onclick = historyBack;
+    $c('clHistoryResume').onclick = function () {
+      leaveHistory();
+      if (window.innerWidth >= 720) chatInput.focus({preventScroll:true});
+    };
+    $c('clHistoryMore').onclick = loadSummaries;
+    historyEarlier.onclick = loadEarlier;
 
     function scrollBottom() {
       followTail = true;
@@ -521,12 +973,12 @@
     }
 
     function settleMedia() {
-      if (!chatOpen || !lastMsgId) return;
+      if (!chatOpen || historyView || !lastMsgId) return;
       if (followTail || chatMsgs.scrollHeight <= chatMsgs.clientHeight) scrollBottom();
     }
 
     chatMsgs.addEventListener('scroll', function () {
-      if (!chatOpen || !lastMsgId) return;
+      if (!chatOpen || historyView || !lastMsgId) return;
       followTail = chatMsgs.scrollHeight - chatMsgs.scrollTop - chatMsgs.clientHeight < 40;
       if (followTail) jump.hidden = true;
       else if (jump.hidden) {
@@ -554,6 +1006,7 @@
     }
 
     function setSending(label) {
+      updateTools();
       sendState.textContent = label;
       if (label) chatSendBtn.setAttribute('aria-busy', 'true');
       else chatSendBtn.removeAttribute('aria-busy');
@@ -611,7 +1064,7 @@
         var hdr = sess ? { 'X-Chat-Token': sess.token } : {};
         var r = await fetch(u, { headers: hdr, cache: 'no-store', credentials: 'same-origin' });
         var j = await r.json().catch(function () { return null; });
-        if (owner !== profile || requested !== sess) return;
+        if (owner !== profile || requested !== sess || historyView || ending) return;
         if (!j || !j.ok) { paintOnline(null); return; }
         paintOnline(j);
         if (typeof j.humanRequired === 'boolean') humanRequired = j.humanRequired;
@@ -623,6 +1076,7 @@
         if (sess && j.exists === false) {
           discardSession(); return;
         }
+        if (sess && j.sessionStatus === 'closed' && !sending) { archive(owner, sess, j.endedAt); return; }
         var unread = Number(j.unreadUser) || 0;
         if (profile.guest) markUnread(!chatOpen && unread > 0);
         else if (unread > 0 && !chatOpen && announce) {
@@ -643,13 +1097,14 @@
           credentials: 'same-origin',
         });
         var j = await r.json().catch(function () { return null; });
-        if (owner !== profile || requested !== sess) return;
+        if (owner !== profile || requested !== sess || historyView || ending) return;
         if (!j || !j.ok) {
           if (r.status === 403) { discardSession(); return; }
           throw new Error('加载反馈失败');
         }
         paintOnline(j);
         if (j.exists === false) { discardSession(); return; }
+        if (j.status === 'closed' && !sending) { archive(owner, sess, j.endedAt); return; }
         var added = false;
         (j.messages || []).forEach(function (m) {
           if (appendMsg(m, !initial && followTail)) added = true;
@@ -663,7 +1118,7 @@
           }
         }
       } catch (e) {
-        if (owner !== profile || requested !== sess) return;
+        if (owner !== profile || requested !== sess || historyView || ending) return;
         paintOnline(null);
         if (!lastMsgId) loading.textContent = '暂时无法加载消息，正在重试…';
       }
@@ -671,9 +1126,9 @@
 
     function startChatPoll() {
       clearTimeout(pollTimer);
-      if (!chatOpen || document.hidden) return;
+      if (!chatOpen || historyView || document.hidden) return;
       pollTimer = setTimeout(async function () {
-        if (chatOpen && !document.hidden) await pollMessages(false);
+        if (chatOpen && !historyView && !document.hidden) await pollMessages(false);
         startChatPoll();
       }, sess ? 2500 : 25000);
     }
@@ -691,6 +1146,7 @@
       if (chatOpen) return;
       hidePrompt();
       chatOpen = true;
+      updateTools();
       clearTimeout(statusTimer);
       markUnread(false);
       start.hidden = !!(sess || lastMsgId);
@@ -715,6 +1171,9 @@
       flushTsWaiters(false, new Error('反馈已关闭'));
       clearTimeout(pollTimer);
       closeZoom();
+      if (endDialog.open) endDialog.close();
+      if (historyView) leaveHistory();
+      chatMsgs.querySelectorAll?.('video').forEach(function (video) { video.pause(); });
       dropHint.hidden = true;
       clearTimeout(toastEl._t);
       toastEl.style.display = 'none';
@@ -728,8 +1187,8 @@
     }
 
     async function sendMsg() {
-      if (!chatOpen || sending) return;
-      var owner = profile;
+      if (!chatOpen || sending || ending || historyView || endDialog.open) return;
+      var owner = profile, requested = sess;
       var draft = chatInput.value;
       var attachment = pickFile;
       var text = draft.trim();
@@ -749,7 +1208,7 @@
             return;
           }
         }
-        if (!chatOpen || owner !== profile) return;
+        if (!chatOpen || owner !== profile || requested !== sess) return;
         if (draft !== chatInput.value || attachment !== pickFile) {
           showToast('草稿已更改，请重新发送');
           return;
@@ -782,10 +1241,16 @@
         }
         var r = await fetch('/api/chat/send', init);
         var j = await r.json().catch(function () { return null; });
+        if (owner === profile && requested !== sess) return;
         if (j?.ok && j.sessionId && j.token) saveSess({ sessionId: j.sessionId, token: j.token }, owner);
         if (owner !== profile) return;
         if (usedTs) resetTurnstileWidget();
         if (!j || !j.ok) {
+          if (j?.code === 'SESSION_CLOSED' && requested) {
+            archive(owner, requested);
+            if (!sess) showToast('对话已结束，草稿已保留，请重新发送');
+            return;
+          }
           if (j && (j.code === 'HUMAN_REQUIRED' || j.code === 'HUMAN_FAILED')) {
             humanRequired = true;
             humanVerified = false;
@@ -820,10 +1285,27 @@
     $c('clPromptClose').onclick = function () { hidePrompt(); };
     $c('clOpenChatBtn').onclick = function () { if (!profile.guest) openChat(); };
     entryChat.onclick = function () { if (profile.guest && !entryChat.hidden) openChat(); };
-    chatWrap.addEventListener('cancel', function (e) {
-      e.preventDefault();
+    function backOneLevel() {
       if (imgZoom.classList.contains('show')) closeZoom();
+      else if (historyView) historyBack();
       else closeChat();
+    }
+    // Browsers can make a second native dialog cancel event non-cancelable.
+    // Handle Escape inside the sheet first so it steps through the nested views.
+    chatWrap.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape' || e.isComposing || endDialog.open) return;
+      if (!historyView && !imgZoom.classList.contains('show')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) backOneLevel();
+    });
+    chatWrap.addEventListener('cancel', function (e) {
+      if (endDialog.open) return;
+      e.preventDefault();
+      backOneLevel();
+    });
+    chatWrap.addEventListener('close', function () {
+      if (!chatWrap.open && chatOpen) closeChat();
     });
     $c('clChatBackdrop').onclick = closeChat;
     $c('clChatCloseBtn').onclick = closeChat;
@@ -860,7 +1342,7 @@
     chatWrap.addEventListener('dragover', function (event) {
       if (!fileDrag(event)) return;
       event.preventDefault();
-      var accept = !sheet.inert && sheet.contains(event.target);
+      var accept = !historyView && !endDialog.open && !sheet.inert && sheet.contains(event.target);
       event.dataTransfer.dropEffect = accept ? 'copy' : 'none';
       dropHint.hidden = !accept;
     });
@@ -871,7 +1353,7 @@
       dropHint.hidden = true;
       if (!fileDrag(event)) return;
       event.preventDefault();
-      if (sheet.inert || !sheet.contains(event.target)) return;
+      if (historyView || endDialog.open || sheet.inert || !sheet.contains(event.target)) return;
       var files = event.dataTransfer.files;
       if (files.length !== 1) { showToast('一次只能添加一个文件'); return; }
       setPick(files[0]);
@@ -990,13 +1472,18 @@
       clearTimeout(statusTimer);
       if (document.hidden) return;
       if (!promptBox.hidden) schedulePlace();
-      if (chatOpen) { pollMessages(false); startChatPoll(); }
+      if (chatOpen && !historyView) { pollMessages(false); startChatPoll(); }
       else if (needsStatus()) { refreshStatus(true); startStatusPoll(); }
     }
     function onEntryChange() {
       syncProfile();
       syncPolling();
     }
+    window.addEventListener('storage', function (e) {
+      if (e.key !== profile.key && e.key !== null) return;
+      var other = readSession(profile.key);
+      if (other?.sessionId !== sess?.sessionId) changeSession(other);
+    });
     document.addEventListener('visibilitychange', syncPolling);
     var entryObserver = new MutationObserver(onEntryChange);
     entryObserver.observe(login, { attributes: true, attributeFilter: ['open'] });

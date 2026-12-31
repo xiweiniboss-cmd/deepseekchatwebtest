@@ -4372,6 +4372,8 @@ const voteError = '消息评价暂时不可用，请稍后重试';
 const PATH_ROUTES = new Map([
   ['/api/chat-load/sample', handlePressureSample],
   ['/api/chat/send', liveChat.handleSend],
+  ['/api/chat/end', privateAction(liveChat.handleEnd, '暂时无法结束对话，请稍后重试', 'POST')],
+  ['/api/chat/history', privateAction(liveChat.handleHistory, '暂时无法读取历史对话，请稍后重试', 'POST')],
   ['/api/chat/file', liveChat.handleFile],
   ['/api/user/reset-card', privateAction(handleResetCard, cardError)],
   ['/api/user/delete', privateAction(handleDeleteOwnAccount)],
@@ -4440,6 +4442,7 @@ async function routeRequest(request, env, ctx, url) {
     headers.set('Access-Control-Allow-Origin', '*');
     return new Response(response.body, { status: response.status, headers });
   }
+  if (url.pathname.startsWith('/api/chat/file/')) return liveChat.handleFile(request, env);
   if (url.pathname.startsWith('/api/fb-file/')) return handleFeedbackFile(request, env);
   return serveStatic(request, env, url.pathname);
 }
