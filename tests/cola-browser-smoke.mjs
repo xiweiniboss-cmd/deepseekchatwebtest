@@ -993,7 +993,23 @@ async function checkHeader(){
   await loc('#noticeWrap').waitFor({state:'hidden'});
   assert.equal(await pg.evaluate(()=>document.activeElement.id),'noticeBtn');
   await loc('#noticeBtn').tap();
+  const digits=loc('#newYear .year-digits path');
+  const strokes=await digits.evaluateAll(paths=>paths.map(path=>{
+    const style=getComputedStyle(path);
+    return [style.animationName,parseFloat(style.animationDelay),parseFloat(style.animationDuration)];
+  }));
+  assert.equal(strokes.length,4);
+  strokes.forEach(([name,start,duration],i)=>{
+    assert.equal(name,'year-write');
+    assert.ok(duration>0 && (!i || start>=strokes[i-1][1]+strokes[i-1][2]));
+  });
+  await pg.emulateMedia({reducedMotion:'reduce'});
+  assert.ok(await digits.evaluateAll(paths=>paths.every(path=>{
+    const style=getComputedStyle(path);
+    return style.animationName==='none' && style.strokeDasharray==='none' && style.opacity==='1';
+  })));
   await loc('#noticeOk').tap();
+  await pg.emulateMedia({reducedMotion:'no-preference'});
   await loc('#noticeWrap').waitFor({state:'hidden'});
   await loc('#userBadge').tap();
   assert.equal(await loc('#uinfoName').textContent(),'WWWWWWWW');
