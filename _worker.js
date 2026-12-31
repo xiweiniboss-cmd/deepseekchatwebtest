@@ -736,6 +736,20 @@ function conversationSchema() {
       last_save_hash TEXT,
       PRIMARY KEY (user_name, generation, conv_id)
     )`,
+    `CREATE TABLE IF NOT EXISTS reply_vote (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_name TEXT NOT NULL, generation TEXT NOT NULL, conv_id TEXT NOT NULL,
+      reply_key TEXT NOT NULL, vote INTEGER NOT NULL CHECK (vote IN (-1,1)),
+      rated_at INTEGER NOT NULL, reply_at INTEGER NOT NULL, model TEXT NOT NULL,
+      question TEXT NOT NULL, answer TEXT NOT NULL,
+      UNIQUE(user_name,generation,conv_id,reply_key)
+    )`,
+    `CREATE INDEX IF NOT EXISTS reply_vote_kind ON reply_vote(vote,id)`,
+    `CREATE INDEX IF NOT EXISTS reply_vote_user ON reply_vote(user_name,id)`,
+    `CREATE TRIGGER IF NOT EXISTS reply_vote_clear AFTER UPDATE OF deleted ON conv_index
+      WHEN NEW.deleted=1 BEGIN
+        DELETE FROM reply_vote WHERE user_name=NEW.user_name AND generation=NEW.generation AND conv_id=NEW.conv_id;
+      END`,
     `CREATE TABLE IF NOT EXISTS conv_migration (
       user_name TEXT NOT NULL,
       generation TEXT NOT NULL,
@@ -1189,6 +1203,89 @@ async function handleConvsList(request, env){
     return json({ ok: false, error: '对话列表暂时读不到，请重试' }, 503);
   }
 }
+// Only accept references into the authenticated user's saved conversation.
+// Keep the rated pair intact even when a later regeneration replaces the answer.
+async function voteKey(message) {
+  return sha256(JSON.stringify([message.t, message.content]));
+}
+function voteText(message) {
+  if (!message) return '';
+  const text = Array.isArray(message.content)
+    ? message.content.map(p => p?.type === 'text' ? String(p.text || '') : '[图片]').join('\n')
+    : String(message.content || '');
+  return text.length > 128000 ? text.slice(0,128000).replace(/[\uD800-\uDBFF]$/, '') + '…（内容已截断）' : text;
+}
+async function savedVotes(db, who, id, messages) {
+  const rows = await readAccountState(db.prepare(`SELECT reply_key, vote FROM reply_vote
+    WHERE user_name=? AND generation=? AND conv_id=?`).bind(who.username,who.generation,id));
+  const votes = {};
+  if (rows.length) {
+    const byKey = new Map(rows.map(r => [r.reply_key,r.vote]));
+    for (const [i,m] of messages.entries()) {
+      if (m?.role !== 'assistant') continue;
+      const vote = byKey.get(await voteKey(m));
+      if (vote) votes[i] = vote;
+    }
+  }
+  return votes;
+}
+async function handleReplyVote(request, env) {
+  const who = await convIdentity(request,env);
+  if (who.error) return who.error;
+  const invalid = () => json({ok:false,error:'评价参数错误'},400);
+  let body;
+  try { body = await request.json(); } catch { return invalid(); }
+  const {id,index,t,version,vote} = body || {};
+  if (typeof id !== 'string' || !CONV_ID_RE.test(id) || !Number.isInteger(index) || index < 0 ||
+      index >= 60 || !Number.isSafeInteger(version) || !Number.isSafeInteger(t) || ![1,-1,0].includes(vote)) return invalid();
+  const owner = [who.username,who.generation,id];
+  const row = await readIndexRow(env.DB,...owner);
+  const stale = () => json({ok:false,error:'对话已变更，请重新打开后评价'},409);
+  if (!row?.body_key || row.deleted || row.quarantined || row.version !== version) return stale();
+  const messages = JSON.parse(await env.FEEDBACK_KV.get(row.body_key));
+  if (!Array.isArray(messages)) throw Error('Missing conversation');
+  const reply = messages[index];
+  if (reply?.role !== 'assistant' || reply.t !== t) return stale();
+  const key = await voteKey(reply);
+  if (!vote) {
+    await env.DB.prepare(`DELETE FROM reply_vote WHERE user_name=? AND generation=? AND conv_id=? AND reply_key=?`)
+      .bind(...owner,key).run();
+  } else {
+    const question = messages[index-1]?.role === 'user' ? messages[index-1] : null;
+    // Recheck the conversation pointer atomically, including deletion during the KV read.
+    const result = await env.DB.prepare(`INSERT OR REPLACE INTO reply_vote
+      (user_name,generation,conv_id,reply_key,vote,rated_at,reply_at,model,question,answer)
+      SELECT user_name,generation,conv_id,?,?,?,?,?,?,? FROM conv_index
+      WHERE user_name=? AND generation=? AND conv_id=? AND body_key=? AND deleted=0 AND quarantined=0`)
+      .bind(key,vote,Date.now(),t,reply.model || '',voteText(question),voteText(reply),...owner,row.body_key).run();
+    if (result.meta?.changes !== 1) return stale();
+  }
+  return json({ok:true,vote});
+}
+async function handleAdminVotes(request,env) {
+  if (!(await adminAuth(request,env))) return json({ok:false,error:'无权'},403);
+  const params = new URL(request.url).searchParams;
+  const id = params.get('id'), before = params.get('before'), vote = params.get('vote');
+  const user = (params.get('user') || '').trim().toLowerCase();
+  if ((user && !validUsername(user)) || (vote && !['1','-1'].includes(vote)) ||
+      [id,before].some(x => x !== null && (!Number.isSafeInteger(Number(x)) || Number(x) < 1)))
+    return json({ok:false,error:'筛选条件无效'},400);
+  await ensureConvDb(env.DB);
+  const where = ['c.deleted=0','c.quarantined=0'];
+  const args = [];
+  if (id) { where.push('v.id=?'); args.push(Number(id)); }
+  if (before) { where.push('v.id<?'); args.push(Number(before)); }
+  if (vote) { where.push('v.vote=?'); args.push(Number(vote)); }
+  if (user) { where.push('v.user_name=?'); args.push(user); }
+  const fields = id ? 'v.question,v.answer' : 'substr(v.question,1,100) AS preview';
+  const query = env.DB.prepare(`SELECT v.id,v.user_name AS username,
+      v.conv_id,v.vote,v.rated_at,v.reply_at,v.model,c.title,${fields}
+    FROM reply_vote v JOIN conv_index c USING(user_name,generation,conv_id)
+    WHERE ${where.join(' AND ')} ORDER BY v.id DESC LIMIT 21`);
+  const rows = await readAccountState(args.length ? query.bind(...args) : query);
+  if (id) return rows.length ? json({ok:true,item:rows[0]}) : json({ok:false,error:'评价已更新或撤销，请刷新列表'},404);
+  return json({ok:true,items:rows.slice(0,20),next:rows.length>20 ? rows[19].id : null});
+}
 async function handleConvGet(request, env){
   const who = await convIdentity(request, env);
   if (who.error) return who.error;
@@ -1215,7 +1312,10 @@ async function handleConvGet(request, env){
     return json({ ok: false, error: '对话正文暂时读不到，请重试' }, 503);
   }
   if (!Array.isArray(messages)) return json({ ok: false, error: '对话正文暂时读不到，请重试' }, 503);
-  return json({ ok: true, messages, version: Number(row.version) || 0 });
+  // A ratings outage must not prevent users from reading their conversations.
+  let votes;
+  try { votes = await savedVotes(env.DB,who,id,messages); } catch {}
+  return json({ ok: true, messages, votes, version: Number(row.version) || 0 });
 }
 async function handleConvSave(request, env){
   const who = await convIdentity(request, env);
@@ -5815,6 +5915,15 @@ async function routeRequest(request, env, ctx) {
       return response;
     }
     if (url.pathname === '/api/auth' && request.method === 'POST') return handleAuth(request, env);
+    if (url.pathname === '/api/reply-vote' || url.pathname === '/api/admin/reply-votes') {
+      const admin = url.pathname === '/api/admin/reply-votes';
+      if (request.method !== (admin ? 'GET' : 'POST')) return json({ok:false,error:'请求方法错误'},405);
+      let response;
+      try { response = await (admin ? handleAdminVotes : handleReplyVote)(request,env); }
+      catch { response = json({ok:false,error:'消息评价暂时不可用，请稍后重试'},503); }
+      response.headers.set('Cache-Control','private, no-store');
+      return response;
+    }
     if (url.pathname === '/api/convs' && request.method === 'GET') return handleConvsList(request, env);
     if (url.pathname === '/api/conv' && request.method === 'GET') return handleConvGet(request, env);
     if (url.pathname === '/api/conv' && request.method === 'POST') return handleConvSave(request, env);

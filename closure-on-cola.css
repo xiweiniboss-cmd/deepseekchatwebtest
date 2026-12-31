@@ -281,6 +281,8 @@ html.cl-on-cola body > * {
 .msg-actions :is(.rated,[aria-pressed=true],[aria-expanded=true]) {color:#91cdff;background:#78aaff17}
 .msg-actions > div {flex:1 0 100%;min-width:0;display:flex;flex-wrap:wrap;align-items:center}
 .msg-actions > div[hidden] {display:none}
+.reply-choices small {flex:1 0 100%;padding:0 8px 8px;color:var(--dialog-soft);font-size:12px;line-height:1.6}
+.reply-choices button:disabled {opacity:.5}
 .reply-more .usage-detail {flex:1 0 100%;box-sizing:border-box}
 .msg-actions .act-btn.copied {color:#83edca;background:#56edbe17}
 .musage {

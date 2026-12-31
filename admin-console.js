@@ -82,6 +82,7 @@ function activatePane(id) {
   if (id === "ov") { loadBalance(); loadPricing(); }
   if (id === "bn") { loadBlacklist(); loadBans(); }
   if (id === "sp") loadSysp();
+  if (id === "votes") initReplyVotes();
   // 反馈保持手动按所选站点加载；离开再回来不覆盖未保存表单。
 }
 function enterAdmin(j) {
@@ -1579,3 +1580,78 @@ function renderFeedbacks(items) {
   }
   api("/api/admin/users").then(function (j) { if (j && j.ok) enterAdmin(j); });
 })();
+
+// Fetch just the visible list. Only open the question and answer on demand.
+function initReplyVotes() {
+  const get = id => document.getElementById(id);
+  const list = get("voteList"), status = get("voteStatus"), more = get("voteMore");
+  const form = get("voteFilters"), refresh = get("voteRefresh");
+  let sequence = 0, next = null, filters;
+  function node(tag, text, className) {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    element.textContent = text;
+    return element;
+  }
+  function renderVote(item) {
+    const card = document.createElement("details");
+    const summary = document.createElement("summary");
+    const meta = node("span", "", "vote-meta");
+    const up = item.vote === 1;
+    const model = item.model === "deepseek-v4-flash" ? "V4 Flash" :
+      item.model === "deepseek-v4-pro" ? "V4 Pro" : item.model || "模型未知";
+    meta.append(node("b", up ? "点赞" : "点踩", up ? "vote-up" : "vote-down"),
+      node("strong", item.username), node("time", fmtT(item.rated_at)),
+      node("span", model));
+    summary.append(meta, node("span", item.preview || item.title, "vote-preview"));
+    const body = node("div", "", "vote-body");
+    card.append(summary, body);
+    let loaded = false;
+    card.ontoggle = async () => {
+      if (!card.open || loaded) return;
+      loaded = true;
+      body.textContent = "正在读取问答…";
+      const data = await api("/api/admin/reply-votes?id=" + item.id);
+      if (!data.ok || !data.item) {
+        body.textContent = data.error || "读取失败，请收起后重试";
+        loaded = false;
+        return;
+      }
+      const detail = data.item;
+      const title = detail.title === item.preview ? "" : detail.title + " · ";
+      body.replaceChildren(node("div", title + "对话 " + detail.conv_id, "sm"),
+        renderAdminMessage({role:"user",content:detail.question || "（未保存提问）"}, "q-" + item.id),
+        renderAdminMessage({role:"assistant",content:detail.answer,t:detail.reply_at}, "a-" + item.id));
+    };
+    return card;
+  }
+  async function load(append) {
+    const current = ++sequence;
+    if (!append) {
+      filters = new URLSearchParams({vote:get("voteType").value,user:get("voteUser").value.trim()});
+      list.replaceChildren();
+      next = null;
+    }
+    const query = new URLSearchParams(filters);
+    if (next) query.set("before", next);
+    more.hidden = true;
+    status.textContent = "正在加载评价…";
+    const data = await api("/api/admin/reply-votes?" + query);
+    if (current !== sequence) return;
+    if (!data.ok || !Array.isArray(data.items)) {
+      status.textContent = data.error || "加载失败，请刷新重试";
+    } else {
+      list.append(...data.items.map(renderVote));
+      next = data.next;
+      status.textContent = list.childElementCount
+        ? "已显示 " + list.childElementCount + " 条 · 最新评价在前 · 展开查看问答"
+        : "暂无符合条件的评价";
+    }
+    more.hidden = !next;
+  }
+  form.onsubmit = event => { event.preventDefault(); load(false); };
+  form.onreset = () => setTimeout(() => load(false), 0);
+  get("voteType").onchange = refresh.onclick = () => load(false);
+  more.onclick = () => load(true);
+  load(false);
+}

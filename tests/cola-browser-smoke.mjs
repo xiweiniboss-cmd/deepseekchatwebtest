@@ -33,7 +33,13 @@ const server=http.createServer(async(q,r)=>{
  if(u.pathname==='/api/conv'&&q.method==='POST') {
    const f=[]; for await (const c of q) f.push(c);
    const body=JSON.parse(Buffer.concat(f));saves.push(body);conversations.set(body.id,body.messages);
-   return json(r,{ok:true,id:body.id,title:body.messages[0].content});
+   return json(r,{ok:true,id:body.id,title:body.messages[0].content,version:(body.baseVersion || 0)+1});
+ }
+ if(u.pathname==='/api/reply-vote'&&q.method==='POST'){
+   const f=[]; for await (const c of q) f.push(c);
+   const body=JSON.parse(Buffer.concat(f));
+   assert.equal(conversations.get(body.id)[body.index].t,body.t);
+   return json(r,{ok:true,vote:body.vote});
  }
  if(u.pathname==='/api/chat'&&q.method==='POST'){
    const f=[]; for await (const c of q) f.push(c);
@@ -1323,7 +1329,7 @@ async function checkTranscript(){
   await loc('[aria-label="已点赞，修改评价"]').tap();
   assert.equal(await loc('.reply-choices button').first().getAttribute('aria-pressed'),'true');
   await loc('.reply-choices button').last().tap();
-  assert.equal(await loc('[aria-label="已点踩，修改评价"]').count(),1);
+  await loc('[aria-label="已点踩，修改评价"]').waitFor();
   await pg.evaluate(()=>{
     Object.defineProperty(window,'speechSynthesis',{value:{
       speak(utterance){window.spoken=utterance;},

@@ -366,7 +366,7 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
 @media (max-width: 600px) and (orientation: portrait){html.cl-on-cola{--cola-wallpaper-position:74% center}}
 </style>
 
-<link rel="stylesheet" href="closure-on-cola.css?v=20261231-actions">
+<link rel="stylesheet" href="closure-on-cola.css?v=20261231-votes">
 <link rel="stylesheet" href="/welcome/entry.css?v=8">
 <link rel="stylesheet" href="/pet-feedback.css?v=20261227-guest">
 </head>
@@ -1569,6 +1569,32 @@ function readReply(idx, button){
   button.setAttribute('aria-label',button.title = '停止朗读');
   speakNext();
 }
+var pendingVotes = new WeakSet();
+async function submitReplyVote(conv,message,label){
+  var token = authToken;
+  if (!token) throw new Error('请登录后评价');
+  // A fresh reply may still be waiting for the debounced history save.
+  if (conv.flight) await conv.flight;
+  if (conv.pending && !conv.conflict && token === authToken) await flushConversation(conv);
+  if (token !== authToken || conv.deleted) return;
+  if (!conv.id || conv.pending || conv.conflict || !Number.isInteger(conv.cloudVersion))
+    throw new Error('对话未同步，请稍后重试或重新打开对话');
+  var index = conv.messages.slice(-60).indexOf(message);
+  if (index < 0) throw new Error('这条回复已不在云端历史中');
+  var value = replyVotes.get(message) === label ? 0 : label === '点赞' ? 1 : -1;
+  var controller = new AbortController();
+  var timer = setTimeout(function(){controller.abort();},15000);
+  try {
+    var res = await fetch('/api/reply-vote',{method:'POST',headers:authHeaders(),signal:controller.signal,
+      body:JSON.stringify({id:conv.id,version:conv.cloudVersion,index,t:message.t,vote:value})});
+    var result = await res.json();
+    if (token !== authToken || conv.deleted) return;
+    if (!res.ok || !result.ok || result.vote !== value) throw new Error(result.error || '评价未确认，请重试');
+    if (value) replyVotes.set(message,label);
+    else replyVotes.delete(message);
+    if (conv === activeConv) fbToast(value ? '已' + label : '已撤销评价');
+  } finally { clearTimeout(timer); }
+}
 function attachActions(div, idx){
   if (!div || div.querySelector('.msg-actions')) return;
   var bar = document.createElement('div');
@@ -1610,24 +1636,37 @@ function attachActions(div, idx){
     var selected = replyVotes.get(messages[idx]);
     vote.classList.toggle('rated',!!selected);
     vote.setAttribute('aria-label',vote.title = selected ? '已' + selected + '，修改评价' : '评价回复');
-    for (var option of choices.children) option.setAttribute('aria-pressed',String(option.textContent === selected));
+    for (var option of choices.querySelectorAll('button')) option.setAttribute('aria-pressed',String(option.textContent === selected));
   }
   ['点赞','点踩'].forEach(function(label){
     var option = document.createElement('button');
     option.type = 'button';
     option.className = 'act-btn';
     option.textContent = label;
-    option.onclick = function(){
-      var message = messages[idx];
-      if (!message) return;
-      if (replyVotes.get(message) === label) replyVotes.delete(message);
-      else replyVotes.set(message,label);
-      showVote();
-      expand(null);
-      vote.focus({preventScroll:true});
+    option.onclick = async function(){
+      var conv = activeConv, message = messages[idx];
+      if (!message || pendingVotes.has(message)) return;
+      pendingVotes.add(message);
+      for (var button of choices.querySelectorAll('button')) button.disabled = true;
+      try {
+        await submitReplyVote(conv,message,label);
+        if (conv === activeConv && bar.isConnected) {
+          showVote();
+          expand(null);
+          vote.focus({preventScroll:true});
+        }
+      } catch (err) {
+        if (conv === activeConv) fbToast(err instanceof TypeError || err.name === 'AbortError' ? '网络异常，评价未确认，请重试' : err.message);
+      } finally {
+        pendingVotes.delete(message);
+        for (var button of choices.querySelectorAll('button')) button.disabled = false;
+      }
     };
     choices.appendChild(option);
   });
+  var notice = document.createElement('small');
+  notice.textContent = '管理员可查看你的评价及本轮问答，再次点选可撤销。';
+  choices.appendChild(notice);
   showVote();
   bar.append(choices,extra);
   var rb = chatAction('retry','重新回答',true);
@@ -3969,6 +4008,10 @@ async function openConv(id){
     if (r.status === 401) { showLogin(); return; }
     if (!r.ok || !j.ok || !Array.isArray(j.messages)) { fbToast(j.error || '读取历史失败，请重试'); return; }
     var data = convListCache.find(function(x){return x.id===id;});
+    if (j.votes) j.messages.forEach(function(message,i){
+      if (message.role === 'assistant' && (j.votes[i] === 1 || j.votes[i] === -1))
+        replyVotes.set(message,j.votes[i] === 1 ? '点赞' : '点踩');
+    });
     var next = makeConversation(id, j.messages, data);
     next.drafts = cached?.drafts;
     next.cloudVersion = typeof j.version === 'number' ? j.version : ((data && typeof data.version === 'number') ? data.version : 0);
