@@ -1,9 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-const src=readFileSync(new URL('../_worker.js',import.meta.url),'utf8');
-const {chatUsageCharge,DEFAULT_PRICING}=await import('data:text/javascript;base64,'+
-  Buffer.from(src+'\nexport {chatUsageCharge,DEFAULT_PRICING};').toString('base64'));
+import { chatUsageCharge, DEFAULT_PRICING } from '../server/pricing.js';
+
 const pricing={...DEFAULT_PRICING,holidays:['2027-01-01']};
 function charge(model,hit,miss,out,at,search=false,p=pricing){
   return chatUsageCharge(model,{prompt_tokens:hit+miss,prompt_cache_hit_tokens:hit,

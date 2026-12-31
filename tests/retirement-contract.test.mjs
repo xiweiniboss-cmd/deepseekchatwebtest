@@ -2,14 +2,14 @@
 // COMPARE_MAIN=1 reads the pinned main Worker directly from Git.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import { loadWorker } from './worker-module.mjs';
 import {execFileSync} from 'node:child_process';
 import {makeD1} from './d1-shim.mjs';
 import {siteAssets} from './site-assets.mjs';
 
 const main=process.env.COMPARE_MAIN==='1';
-const source=main?execFileSync('git',['show','e90a7dd:_worker.js']):readFileSync(new URL('../_worker.js',import.meta.url));
-const worker=i=>import('data:text/javascript;base64,'+source.toString('base64')+'#'+i);
+const source = main ? execFileSync('git',['show','e90a7dd:_worker.js']) : null;
+const worker = id => main ? loadWorker('', id, source) : import('../_worker.js#' + id);
 const [a,b]=await Promise.all([worker('initial'),worker('fresh')]);
 const origin='https://local.test';
 const session=main?'sess4_':'sess_';

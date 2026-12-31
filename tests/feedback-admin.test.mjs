@@ -1,17 +1,13 @@
 import { siteAssets } from './site-assets.mjs';
 // 反馈系统 / 后台登录加固测试：node --test tests/
-// _worker.js 是 Pages 高级模式入口，这里复制成 .mjs 再导入（仓库根目录不放 package.json，避免影响 Pages 构建）
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dsk-')), 'worker.mjs');
-fs.copyFileSync(path.join(here, '..', '_worker.js'), tmp);
-const worker = (await import(pathToFileURL(tmp).href)).default;
+import worker from '../_worker.js';
 
 const KEY = 'test-admin-key-not-real';
 const SELF = 'https://deepseekchatkele.pages.dev';
@@ -421,7 +417,7 @@ test('后台入口只从 Pages 读取模板，别名回到同一入口，模板�
   const html = await r.text();
   assert.deepEqual(calls, [['/admin','',[]]]);
   assert.match(html, /id="admin-console"/);
-  assert.match(html, /admin-base\.css/);
+  assert.doesNotMatch(html, /admin-base\.css/);
   assert.match(html, /admin-closure\.css/);
   assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(await (await call(env,'/admin',{method:'HEAD'})).text(),'');
@@ -552,4 +548,84 @@ test('上传带连续句点的文件名时保持展示名称，附件键可读�
   assert.equal((await request(null,'/api/admin/feedback-file?k='+encodeURIComponent(key))).status,200);
   assert.equal((await request([row.id])).status,200);
   assert.ok(!env.FEEDBACK_BUCKET.m.has(key));
+});
+
+test('共用的清理处理器保持权限和前缀隔离，失败时不报告成功', async () => {
+  for (const [action, prefix] of [['reset','tp0k_best_'],['clear-records','tp0k_rec_']]) {
+    const env = makeEnv(), kv = env.FEEDBACK_KV;
+    for (const k of ['tp0k_best_a','tp0k_rec_a','other']) kv.m.set(k, '1');
+    const path = '/api/admin/tp0k/' + action;
+    const submit = () => call(env, path, {method:'POST',headers:{'X-Admin-Key':KEY},body:{prefix:'other'}});
+    assert.equal((await call(env,path,{method:'POST'})).status,403);
+    const remove = kv.delete;
+    kv.delete = async () => { throw Error('busy'); };
+    assert.equal((await submit()).status,503);
+    kv.delete = remove;
+    assert.equal((await submit()).status,200);
+    assert.equal(kv.m.has(prefix + 'a'),false);
+    assert.ok(kv.m.has(prefix === 'tp0k_best_' ? 'tp0k_rec_a' : 'tp0k_best_a'));
+    assert.ok(kv.m.has('other'));
+  }
+});
+
+test('游戏管理的清理操作仅影响目标记录，删除失败可重试', async () => {
+  const keys = ['tp0k_best_a','tp0k_best_b','tp0k_rec_a','brake_best_a','brake_best_b',
+    'brake_run_1_x_s_a','brake_run_2_x_s_b','brake_board_v1','brake_runs_v1','brake_stats_v1','other'];
+  for (const [action, body, expected] of [
+    ['tp0k/delete-entry', {device:'a'}, ['tp0k_best_a']],
+    ['tp0k/delete-record', {key:'tp0k_rec_a'}, ['tp0k_rec_a']],
+    ['brake/delete-entry', {device:'a'}, ['brake_best_a','brake_run_1_x_s_a']],
+    ['brake/reset', {}, keys.filter(k => k.startsWith('brake_'))],
+  ]) {
+    const env = makeEnv(), kv = env.FEEDBACK_KV;
+    for (const k of keys) kv.m.set(k, '1');
+    const path = '/api/admin/' + action;
+    const submit = payload => call(env, path, {method:'POST', headers:{'X-Admin-Key':KEY}, body:payload});
+    assert.equal((await call(env,path,{method:'POST',body})).status,403,action);
+    if (!action.endsWith('/reset')) {
+      assert.equal((await submit({key:'other',device:''})).status,400,action);
+      assert.equal((await submit('invalid json')).status,400,action);
+    }
+    assert.ok(keys.every(k => kv.m.has(k)));
+    const remove = kv.delete;
+    kv.delete = async function(key) {
+      if (key === expected[0]) throw Error('busy');
+      return remove.call(this, key);
+    };
+    const failed = await submit(body);
+    assert.equal(failed.status,503,action);
+    assert.equal((await failed.json()).ok,false);
+    kv.delete = remove;
+    assert.equal((await submit(body)).status,200,action);
+    for (const key of keys) assert.equal(kv.m.has(key),!expected.includes(key),action + ' ' + key);
+  }
+});
+
+test('榜单分页跳过损坏项，分别按成绩降序和时间升序排列', async () => {
+  const env = makeEnv(), kv = env.FEEDBACK_KV;
+  kv.list = async ({prefix, cursor}) => ({
+    keys:(cursor ? ['b'] : ['a','broken']).map(id=>({name:prefix+id})),
+    list_complete:!!cursor, cursor:cursor ? undefined : 'next'
+  });
+  for (const prefix of ['brake_best_', 'tp0k_best_']) {
+    kv.m.set(prefix+'a', JSON.stringify({n:'A',d:'a',ms:900,s:32}));
+    kv.m.set(prefix+'b', JSON.stringify({n:'B',d:'b',ms:600,s:12}));
+    kv.m.set(prefix+'broken', '{');
+  }
+  const scores = await (await call(env, '/api/leaderboard')).json();
+  const times = await (await call(env, '/api/brake/board')).json();
+  assert.deepEqual(scores.entries.map(e=>e.score), [32,12]);
+  assert.deepEqual(times.board.map(e=>e.ms), [600,900]);
+  const path = '/api/admin/tp0k/reset';
+  const reset = () => call(env,path,{method:'POST',headers:{'X-Admin-Key':KEY}});
+  const healthy = kv.list;
+  for (const page of [{keys:[{name:'brake_best_a'}],list_complete:true},{keys:[],list_complete:false}]) {
+    kv.list = async () => page;
+    assert.equal((await reset()).status,503);
+    assert.ok(kv.m.has('brake_best_a'));
+  }
+  kv.list = healthy;
+  assert.equal((await reset()).status,200);
+  assert.ok(!kv.m.has('tp0k_best_a') && !kv.m.has('tp0k_best_b'));
+  assert.ok(kv.m.has('brake_best_a'));
 });

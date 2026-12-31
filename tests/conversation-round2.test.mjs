@@ -1,12 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
 import { makeD1 } from './d1-shim.mjs';
 
-const workerText = await fs.readFile(new URL('../_worker.js', import.meta.url), 'utf8');
-const workerUrl = 'data:text/javascript;base64,' + Buffer.from(workerText).toString('base64');
-const worker = (await import(workerUrl)).default;
+import worker from '../_worker.js';
 const origin = 'https://cola.example';
 
 function makeKV() {
@@ -275,7 +271,7 @@ test('18 concurrent saves from many isolates keep distinct conversations', async
   for (const n of sizes) {
     const workers = [];
     for (let i = 0; i < n; i++) {
-      const mod = await import(workerUrl + '#' + n + '-' + i);
+      const mod = await import('../_worker.js#' + n + '-' + i);
       workers.push(mod.default);
     }
     const ids = [];

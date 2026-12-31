@@ -1,43 +1,18 @@
-// DeepSeek 网页聊天 - Worker 代理 + 反馈系统
-function json(data, status) {
-  return new Response(JSON.stringify(data), {
-    status: status || 200,
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
-  });
-}
+// DeepSeek 网页聊天 - Worker 入口
+import { json, ipLimitKey, safeEqual, sha256 } from './server/shared.js';
+import * as liveChat from './server/live-chat.js';
+import { createGameRoutes } from './server/games.js';
+import {
+  DEFAULT_PRICING, PRICING_KEYS, getPricing, parseHolidaysEx, isPeakTime, handlePricingPeriod,
+  modelTier, num0, calcCost, usageCost6, chatUsageCharge
+} from './server/pricing.js';
 
 /* ================= 安全辅助（管理员登录 / 附件 / 反馈来源） ================= */
-// IPv6 按 /64 归一（同一台设备换后缀不能绕过限制）
-function ipLimitKey(ip) {
-  ip = String(ip || '').trim().toLowerCase();
-  if (!ip.includes(':')) return ip;
-  let s = ip.split('%')[0];
-  const v4 = s.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
-  if (v4 && /^::(ffff:)?[\d.]+$/.test(s)) return v4[1];
-  if (v4) s = s.slice(0, -v4[1].length) + '0:0';
-  const halves = s.split('::');
-  const head = halves[0] ? halves[0].split(':') : [];
-  let parts = head;
-  if (halves.length > 1) {
-    const tail = halves[1] ? halves[1].split(':') : [];
-    parts = head.concat(Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), tail);
-  }
-  parts = parts.slice(0, 4).map((x) => (parseInt(x || '0', 16) || 0).toString(16));
-  while (parts.length < 4) parts.push('0');
-  return parts.join(':') + '::/64';
-}
 // 管理员登录：POST /api/admin/login 校验 FEEDBACK_ADMIN_KEY 后下发 HttpOnly Cookie（HMAC 签名，12 小时有效）。
 // DeepSeek 后台接口不再接受地址栏 ?key=，只认 Cookie；小游戏后台（tp0k/zhijia/brake）在别的域名上跨站调用，仍保留 ?key=（见 adminAuth）。
 const ADMIN_COOKIE = 'dsk_admin';
 const ADMIN_SESSION_SECS = 12 * 3600;
 const ADMIN_FAIL_MAX = 10; // 同一 IP（IPv6 /64）15 分钟内最多输错 10 次
-function safeEqual(a, b) {
-  a = String(a); b = String(b);
-  if (a.length !== b.length) return false;
-  let x = 0;
-  for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return x === 0;
-}
 async function adminSig(secret, exp) {
   const enc = new TextEncoder();
   const k = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -238,11 +213,16 @@ async function verifyTurnstile(token, secret, ip) {
   } catch { return false; }
 }
 
-// ---------- 简易登录（用户名1-8字母 + 密码1-10数字，防聊天记录丢失） ----------
-async function sha256(str) {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
-  return Array.from(new Uint8Array(buf)).map(function(b){ return b.toString(16).padStart(2,'0'); }).join('');
+// 登录与每次发送都要独立验证，不复用反馈会话的人机验证状态。
+async function checkTurnstile(request, env, token) {
+  if (!env.TURNSTILE_SECRET_KEY) return null;
+  const response = String(token || '').trim();
+  if (!response) return json({ ok:false, error:'请先完成人机验证' }, 400);
+  const ok = await verifyTurnstile(response, env.TURNSTILE_SECRET_KEY, request.headers.get('cf-connecting-ip'));
+  return ok ? null : json({ ok:false, error:'人机验证失败，请重试' }, 400);
 }
+
+// ---------- 简易登录（用户名1-8字母 + 密码1-10数字，防聊天记录丢失） ----------
 function validUsername(u){ return /^[a-zA-Z]{1,8}$/.test(u); }
 function validPassword(p){ return /^[0-9]{1,10}$/.test(p); }
 function searchBeijingTime(ms) {
@@ -493,20 +473,15 @@ async function handleAuth(request, env) {
   if (!validUsername(username)) return json({ ok: false, error: '用户名为1-8个字母' }, 400);
   if (action === 'register') {
     try {
-      if (await brakeHasSensitive(username, request, env)) return json({ ok: false, error: '用户名包含敏感词，请换一个' }, 400);
+      if (await hasSensitiveWords(username, request, env)) return json({ ok: false, error: '用户名包含敏感词，请换一个' }, 400);
     } catch (error) {
       if (error instanceof WordListUnavailable) return error.response();
       throw error;
     }
   }
   if (!validPassword(password)) return json({ ok: false, error: '密码为1-10位数字' }, 400);
-  if (env.TURNSTILE_SECRET_KEY) {
-    const tsToken = String(body.turnstile || '').trim();
-    if (!tsToken) return json({ ok: false, error: '请先完成人机验证' }, 400);
-    const ip = request.headers.get('cf-connecting-ip') || '';
-    const tsOk = await verifyTurnstile(tsToken, env.TURNSTILE_SECRET_KEY, ip);
-    if (!tsOk) return json({ ok: false, error: '人机验证失败，请重试' }, 400);
-  }
+  const challenge = await checkTurnstile(request, env, body.turnstile);
+  if (challenge) return challenge;
   const ukey = 'user_' + username.toLowerCase();
   const passHash = await sha256('ds:' + username.toLowerCase() + ':' + password);
   let sessionGeneration, sessionEpoch;
@@ -963,7 +938,6 @@ async function importLegacyConversation(db, username, generation, entry, bodyKey
     username, generation, generation
   ])).run();
 }
-
 
 async function migrationStillActive(db, username, generation) {
   const aliases = generationAliases(generation);
@@ -1609,130 +1583,6 @@ async function adminAuth(request, env){
   if (!(await isAdminCookie(request, env))) return false;
   if (request.method !== 'GET' && request.method !== 'HEAD' && !adminSameOrigin(request)) return false;
   return true;
-}
-// DeepSeek 官网价（空闲时段，元/百万 tokens；search 为元/千次成功请求）。高峰时段（北京时间工作日 9-12、14-18 点）按 peak_mult 倍
-const DEFAULT_PRICING = { flash_hit: 0.02, flash_miss: 1, flash_out: 4, pro_hit: 0.15, pro_miss: 4.5, pro_out: 13.5, peak_mult: 2, search: 5 };
-const PRICING_KEYS = Object.keys(DEFAULT_PRICING);
-async function getPricing(env,strict=false){
-  const pr = Object.assign({}, DEFAULT_PRICING);
-  try {
-    const v = await env.FEEDBACK_KV.get('pricing2');
-    if (v) {
-      const o = JSON.parse(v);
-      for (const k of PRICING_KEYS) { const n = Number(o[k]); if (isFinite(n) && n >= 0) pr[k] = n; }
-      if (Array.isArray(o.holidays)) pr.holidays = parseHolidays(o.holidays.join(','));
-    }
-  } catch(e){ if (strict) throw e; }
-  if (!pr.holidays) pr.holidays = [];
-  return pr;
-}
-function parseHolidaysEx(str){
-  const ok = [], bad = [];
-  for (const t0 of String(str || '').split(/[\s,，、;；]+/)) {
-    const t = t0.trim();
-    if (!t) continue;
-    const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t);
-    let d = '';
-    if (m) {
-      d = m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
-      const real = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).toISOString().slice(0, 10);
-      if (real !== d) d = '';
-    }
-    if (!d) { if (bad.indexOf(t) < 0) bad.push(t.slice(0, 20)); continue; }
-    if (ok.indexOf(d) < 0) ok.push(d);
-  }
-  return { ok: ok.sort().slice(-200), bad: bad.slice(0, 20) };
-}
-function parseHolidays(str){ return parseHolidaysEx(str).ok; }
-// 北京时间工作日 9:00-12:00、14:00-18:00 为高峰；holidays 里的日期（YYYY-MM-DD）按空闲
-function isPeakTime(ms, holidays){
-  const d = new Date(ms + 8 * 3600 * 1000);
-  const wd = d.getUTCDay(), h = d.getUTCHours();
-  if (wd === 0 || wd === 6) return false;
-  if (holidays && holidays.length && holidays.indexOf(d.toISOString().slice(0, 10)) >= 0) return false;
-  return (h >= 9 && h < 12) || (h >= 14 && h < 18);
-}
-// 桌宠与用量记账共用 isPeakTime，包括后台配置的节假日。
-async function handlePricingPeriod(env, includeRates = false) {
-  const pricing = await getPricing(env);
-  const { holidays } = pricing;
-  const serverTime = Date.now();
-  const peak = isPeakTime(serverTime, holidays);
-  const hour = 3600000;
-  let nextChangeAt = serverTime - serverTime % hour + hour;
-  while (isPeakTime(nextChangeAt, holidays) === peak) nextChangeAt += hour;
-  const data = { period: peak ? 'peak' : 'valley', serverTime, nextChangeAt };
-  if (includeRates) {
-    // Publish only the rates shown in the tour. Search is priced per successful request here.
-    const { flash_hit, flash_miss, flash_out, pro_hit, pro_miss, pro_out, peak_mult, search } = pricing;
-    data.rates = { flash_hit, flash_miss, flash_out, pro_hit, pro_miss, pro_out,
-      peak_mult: peak_mult || 1, search: search / 1000 };
-  }
-  const response = json(data);
-  response.headers.set('Cache-Control', 'no-store');
-  return response;
-}
-// 模型名 → 计价档位。新模型名请加到这里；表里没有的按名字里是否含 pro 兜底
-const MODEL_TIER = { 'deepseek-v4-pro': 'pro', 'deepseek-pro': 'pro', 'deepseek-v4-flash': 'flash', 'deepseek-flash': 'flash' };
-function modelTier(model){
-  const m = String(model || '').toLowerCase();
-  if (Object.prototype.hasOwnProperty.call(MODEL_TIER, m)) return MODEL_TIER[m];
-  return /pro/.test(m) ? 'pro' : 'flash';
-}
-function num0(v){ v = Number(v); return isFinite(v) && v > 0 ? v : 0; }
-// 返回 { cost, est, search }：v2 记录精确按缓存/时段计；改版前的旧记录按空闲未命中价估算（est=true）
-function calcCost(tok, pricing){
-  let cost = 0, est = false, search = 0;
-  if (!tok || typeof tok !== 'object') return { cost: 0, est: false, search: 0 };
-  const v2 = tok.v2;
-  const oldTok = function(tier, p, c){
-    p = num0(p); c = num0(c);
-    if (p || c) est = true;
-    return (p / 1e6) * pricing[tier + '_miss'] + (c / 1e6) * pricing[tier + '_out'];
-  };
-  if (v2 && typeof v2 === 'object') {
-    // 新记录的金额在记账时已按当时价格算好（c6 = 百万分之一元，整数），改价不影响历史
-    cost += num0(v2.c6) / 1e6;
-    if (num0(v2.e6) > 0) est = true;
-    search = num0(v2.search);
-    const base = v2.base || {};
-    for (const tier of ['flash', 'pro']) { const b = base[tier] || {}; cost += oldTok(tier, b.p, b.c); }
-    return { cost, est, search };
-  }
-  // 纯旧格式
-  const ms = tok.models || {};
-  for (const name in ms) { const m = ms[name] || {}; cost += oldTok(modelTier(name), m.p, m.c); }
-  const leg = tok.models ? (tok.legacy || {}) : tok;
-  cost += oldTok('flash', leg.p, leg.c);
-  return { cost, est, search: 0 };
-}
-// 记一笔用量（usage 为 DeepSeek 返回的 usage；searched 为本次是否成功调用了联网搜索）
-function usageCost6(tier, hit, miss, out, peak, pricing){
-  const m = peak ? (num0(pricing.peak_mult) || 1) : 1;
-  // 元/百万 tokens 等于微元/token。官方单价转为百分之一微元，合计后只取整一次。
-  const rates = [pricing[tier + '_hit'], pricing[tier + '_miss'], pricing[tier + '_out']];
-  const units = rates.map(rate => Math.round(rate * 100));
-  if (rates.every((rate, i) => units[i] / 100 === rate) && Number.isSafeInteger(m)) {
-    const total = (hit * units[0] + miss * units[1] + out * units[2]) * m;
-    if (Number.isSafeInteger(total)) return Math.round(total / 100);
-  }
-  // 保留后台自定义的更细单价及非整数倍率。
-  return Math.round((hit * rates[0] + miss * rates[1] + out * rates[2]) * m);
-}
-function chatUsageCharge(model, usage, searched, pricing, now){
-  const tier = modelTier(model);
-  const peak = isPeakTime(now, pricing.holidays);
-  let costMicros = searched ? Math.round(num0(pricing.search) / 1000 * 1e6) : 0;
-  let inputTokens = 0, outputTokens = 0, hit = 0, miss = 0;
-  if (usage) {
-    inputTokens = num0(usage.prompt_tokens);
-    outputTokens = num0(usage.completion_tokens);
-    hit = usage.prompt_cache_hit_tokens != null ? num0(usage.prompt_cache_hit_tokens)
-        : num0(usage.prompt_tokens_details && usage.prompt_tokens_details.cached_tokens);
-    miss = usage.prompt_cache_miss_tokens != null ? num0(usage.prompt_cache_miss_tokens) : Math.max(0, inputTokens - hit);
-    costMicros += usageCost6(tier, hit, miss, outputTokens, peak, pricing);
-  }
-  return { costMicros, inputTokens, outputTokens, tier, peak, hit, miss };
 }
 // 转正过的预记账编号表（编号 → 当时入账的估算金额），只留最近 300 条
 // pp：按真实 usage 记过账的预记账编号（编号 → 当时的估算），删号时这笔估算已并入合计的，并账时扣掉
@@ -3400,13 +3250,8 @@ async function handleChat(request, env, ctx) {
 
   // 每次发送都要 Turnstile 验证（无发送冷却）
   const kv = env.FEEDBACK_KV;
-  const tsToken = String(body.turnstile || '').trim();
-  if (env.TURNSTILE_SECRET_KEY) {
-    if (!tsToken) return json({ ok: false, error: '请先完成人机验证' }, 400);
-    const ip = request.headers.get('cf-connecting-ip') || '';
-    const tsOk = await verifyTurnstile(tsToken, env.TURNSTILE_SECRET_KEY, ip);
-    if (!tsOk) return json({ ok: false, error: '人机验证失败，请重试' }, 400);
-  }
+  const challenge = await checkTurnstile(request, env, body.turnstile);
+  if (challenge) return challenge;
   const apiKey = (env.DEEPSEEK_API_KEY || '').trim();
   if (!apiKey) return json({ ok: false, error: '未配置 DeepSeek API Key：请在 Cloudflare Pages → Settings → Environment variables 添加 DEEPSEEK_API_KEY（重新部署后生效）' }, 500);
   let { model, thinking, reasoningEffort } = resolveModelEffort(body);
@@ -3416,17 +3261,21 @@ async function handleChat(request, env, ctx) {
   const gen0 = chatWho.generation === 'legacy' ? 'g0' : chatWho.generation;
   const pendKey = 'pend_' + username + '_w-' + crypto.randomUUID();
   let searched = false, billed = false, pendP = null, pendC6 = 0;
-  const bill = function(usage){
-    if (billed || (usage !== 'fail' && (!usage || typeof usage !== 'object'))) return Promise.resolve();
+  // 同一份计价结果用于用户回执与后台结算。明确失败时只保留已成功的独立搜索费。
+  // 流结束仍无 usage 时沿用预扣，等待后续对账。
+  function settle(charge, hasUsage) {
+    if (billed) return Promise.resolve();
     billed = true;
-    const charge = chatUsageCharge(model,usage==='fail'?null:usage,searched,pricing0,t0);
     const pr = (async()=>{
       await pendP;
-      await finishWeekly(env,pendKey,{model,charge,hasUsage:usage!=='fail',searched,estimate:pendC6},pricing0);
+      await finishWeekly(env, pendKey, {model, charge, hasUsage, searched, estimate:pendC6}, pricing0);
     })().catch(()=>console.error('Weekly settlement needs reconciliation'));
     ctx?.waitUntil?.(pr);
     return pr;
-  };
+  }
+  function billFailure() {
+    return settle(chatUsageCharge(model, null, searched, pricing0, t0), false);
+  }
   const messages = Array.isArray(body.messages) ? body.messages.slice(-30) : [];
   if (!messages.length || !messages.some(function(m){ return m.role === 'user'; }))
     return json({ ok: false, error: '消息为空' }, 400);
@@ -3441,7 +3290,7 @@ async function handleChat(request, env, ctx) {
         break;
       }
     }
-    if (await brakeHasSensitive(lastText, request, env)) return json({ ok: false, error: '消息包含敏感词，请修改后重试' }, 400);
+    if (await hasSensitiveWords(lastText, request, env)) return json({ ok: false, error: '消息包含敏感词，请修改后重试' }, 400);
   }
   const searchMicros = body.websearch === true ? chatUsageCharge(model,null,true,pricing0,t0).costMicros : 0;
   // 联网搜索：用 DeepSeek 官方搜索搜最新信息，注入到最后一条用户消息（与对话共用 DEEPSEEK_API_KEY）
@@ -3463,7 +3312,7 @@ async function handleChat(request, env, ctx) {
     pendC6 = searchMicros;
     const sr = await deepseekSearch(q, apiKey, env, ctx);
     if (!sr) {
-      await bill('fail');
+      await billFailure();
       return json({ ok: false, error: '联网搜索失败，请稍后重试' }, 502);
     }
     searched = true;
@@ -3525,7 +3374,7 @@ async function handleChat(request, env, ctx) {
         .bind(c6, username, chatWho.generation, t0, pendKey).run();
     }
   } catch {
-    await bill('fail');
+    await billFailure();
     return json({ ok:false, code:'weekly_balance_unavailable', error:'暂时无法更新账单，请稍后重试' }, 503);
   }
   try { if (kv) await kv.put('umodel_' + username + '_' + billingGeneration(gen0), model, { expirationTtl: 90*24*3600 }); } catch(e){}
@@ -3560,21 +3409,15 @@ async function handleChat(request, env, ctx) {
     }
     const dsBody = { model, messages: sendMessages, stream: true, stream_options: { include_usage: true }, thinking, max_tokens: maxTokens };
     if (reasoningEffort) dsBody.reasoning_effort = reasoningEffort;
-    let r = await fetch('https://api.deepseek.com/chat/completions', {
+    const complete = () => fetch('https://api.deepseek.com/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
       body: JSON.stringify(dsBody),
     });
-    if (!r.ok && r.status === 400) {
-      const t400 = await r.clone().text().catch(function(){ return ''; });
-      if (/max_tokens/i.test(t400)) {
-        delete dsBody.max_tokens;
-        r = await fetch('https://api.deepseek.com/chat/completions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
-          body: JSON.stringify(dsBody),
-        });
-      }
+    let r = await complete();
+    if (r.status === 400 && /max_tokens/i.test(await r.clone().text().catch(() => ''))) {
+      delete dsBody.max_tokens;
+      r = await complete();
     }
     if (!r.ok || !r.body) {
       const t = await r.text().catch(function(){ return ''; });
@@ -3584,11 +3427,11 @@ async function handleChat(request, env, ctx) {
       if (r.status === 401) msg = 'API Key 无效，请检查 DEEPSEEK_API_KEY';
       if (r.status === 402) msg = 'DeepSeek 账户余额不足，请去 platform.deepseek.com 充值';
       if (r.status === 429) msg = '请求太频繁，请稍后再试';
-      bill('fail');
+      billFailure();
       return json({ ok: false, error: msg }, r.status);
     }
     // 截获 usage 统计 token。上游由服务端自己读到底：用户点停止或断线后也继续读，拿到 usage 再记账（交给 waitUntil）
-    let buf = '', usageDone = false, clientGone = false, receipt = null;
+    let buf = '', clientGone = false, receipt = null;
     const dec = new TextDecoder();
     const scan = function(text){
       buf += text;
@@ -3599,11 +3442,11 @@ async function handleChat(request, env, ctx) {
         const j = observation.line(t);
         if (j) {
           try {
-            if (!usageDone && Number.isSafeInteger(j.usage?.prompt_tokens) && j.usage.prompt_tokens>=0 &&
+            if (!billed && Number.isSafeInteger(j.usage?.prompt_tokens) && j.usage.prompt_tokens>=0 &&
                 Number.isSafeInteger(j.usage.completion_tokens) && j.usage.completion_tokens>=0) {
-              usageDone = true;
-              bill(j.usage);
-              const { inputTokens, costMicros } = chatUsageCharge(model, j.usage, searched, pricing0, t0);
+              const charge = chatUsageCharge(model, j.usage, searched, pricing0, t0);
+              settle(charge, true);
+              const {inputTokens, costMicros} = charge;
               receipt = { inputTokens, costMicros };
               const totalTokens = j.usage.total_tokens;
               if (Number.isSafeInteger(totalTokens) && totalTokens >= inputTokens) receipt.totalTokens = totalTokens;
@@ -3650,7 +3493,6 @@ async function handleChat(request, env, ctx) {
         if (receipt) await forwardChunk(enc.encode('\n\nevent: cola-receipt\ndata: ' + JSON.stringify({ cola_receipt: receipt }) + '\n\n'));
         if (!clientGone) await writer.close().catch(function(){});
         if (finishTask) await finishTask();
-        if (!usageDone) await bill('nousage');
       }
     })();
     streamOwnsTask = true;
@@ -3666,7 +3508,7 @@ async function handleChat(request, env, ctx) {
     });
   } catch (e) {
     observeHealth(env,ctx,service,healthException(e),0);
-    bill('fail');
+    billFailure();
     return json({ ok: false, error: '连接 DeepSeek 失败，请稍后重试' }, 502);
   }
  } catch (e) {
@@ -3684,7 +3526,7 @@ async function handleChat(request, env, ctx) {
 // ---------- 反馈系统（与其他站共用 KV/R2） ----------
 function siteTag(){ return '[DeepSeek站]'; }
 
-// ---------- 刹车站昵称敏感词检测 ----------
+// ---------- 注册、对话和游戏昵称共用的词库 ----------
 // 词库来源：https://github.com/geektiger/sensitive-stop-words（Apache-2.0）
 // 词库经人工筛选去误伤：色情/政治/涉枪涉爆/广告 + 辱骂脏话（konsheng/Sensitive-lexicon, MIT）
 let sensitiveWords;
@@ -3692,10 +3534,10 @@ class WordListUnavailable extends Error {
   response() { return json({ ok: false, error: '词库暂时无法加载，请稍后重试' }, 503); }
 }
 // 分隔符归一化：n.m.s.l / n m s l / n-m-s-l 这类加分隔符的变形同样命中
-const BRAKE_SEP_RE = /[\s.,\-_*\/\\|·•、。．，：:；;！!？?～~'"''""()（）\[\]【】{}<>《》^$#@&+=]+/g;
-function brakeStripSep(s) { return s.replace(BRAKE_SEP_RE, ''); }
+const WORD_SEP_RE = /[\s.,\-_*\/\\|·•、。．，：:；;！!？?～~'"''""()（）\[\]【】{}<>《》^$#@&+=]+/g;
+function stripSeparators(s) { return s.replace(WORD_SEP_RE, ''); }
 // 全角转半角：ｎｍｓｌ → nmsl
-function brakeFoldWidth(s) { return s.replace(/[！-～]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 65248); }).replace(/　/g, ' '); }
+function foldWidth(s) { return s.replace(/[！-～]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 65248); }).replace(/　/g, ' '); }
 // Index the first 1–3 UTF-16 units. Exact prefix packing fits in 48 bits (no
 // collisions). Unlike a full automaton this stays inexpensive on a cold isolate.
 function compileWordMatcher(words) {
@@ -3733,9 +3575,9 @@ async function loadSensitiveWords(request, env) {
     const words = new Set();
     const normalized = new Set();
     for (const line of (await response.text()).split(/\r?\n/)) {
-      const word = brakeFoldWidth(line).toLowerCase();
+      const word = foldWidth(line).toLowerCase();
       if (word) words.add(word);
-      const stripped = brakeStripSep(word);
+      const stripped = stripSeparators(word);
       if (stripped) normalized.add(stripped);
     }
     if (!words.size) throw new WordListUnavailable();
@@ -3744,182 +3586,14 @@ async function loadSensitiveWords(request, env) {
     throw new WordListUnavailable();
   }
 }
-async function brakeHasSensitive(name, request, env) {
+async function hasSensitiveWords(name, request, env) {
   if (!sensitiveWords) sensitiveWords = await loadSensitiveWords(request, env);
-  const text = brakeFoldWidth(String(name || '')).toLowerCase();
+  const text = foldWidth(String(name || '')).toLowerCase();
   if (sensitiveWords.raw(text)) return true;
-  const stripped = brakeStripSep(text);
+  const stripped = stripSeparators(text);
   return stripped !== text && sensitiveWords.folded(stripped);
 }
 
-// ---------- 刹车站：全网统计 + 实时排行榜 ----------
-// 存储设计：每局写入独立 key（brake_run_<时间戳>_<随机>_<s|f>_<设备>），append-only。
-// 原因：KV 为最终一致性，旧的"读计数→+1→写回"在快速连玩时会被旧数据覆盖导致丢记录。
-function brakeRunKey(ts, device, success) {
-  const d = String(device || 'anon').replace(/[^a-zA-Z0-9]/g, '').slice(0, 20) || 'anon';
-  const r = Math.random().toString(36).slice(2, 6);
-  return 'brake_run_' + String(ts).padStart(13, '0') + '_' + r + '_' + (success ? 's' : 'f') + '_' + d;
-}
-async function listBrakeRunKeys(kv) {
-  const keys = [];
-  let cursor = undefined;
-  do {
-    const res = await kv.list({ prefix: 'brake_run_', cursor: cursor, limit: 1000 });
-    for (const k of res.keys) keys.push(k.name);
-    cursor = res.list_complete ? undefined : res.cursor;
-  } while (cursor);
-  return keys;
-}
-// 一次性迁移旧格式（brake_runs_v1 数组 / brake_stats_v1 计数器）
-// 用确定性 key（_mig<序号>），重复执行只会覆盖，不会产生重复
-async function migrateBrakeOld(kv) {
-  if (!kv) return;
-  try {
-    const old = await kv.get('brake_runs_v1');
-    if (old) {
-      const arr = JSON.parse(old);
-      if (Array.isArray(arr)) {
-        let i = 0;
-        for (const e of arr) {
-          const t = e.t || Date.now();
-          const d = String(e.d || 'anon').replace(/[^a-zA-Z0-9]/g, '').slice(0, 20) || 'anon';
-          const key = 'brake_run_' + String(t).padStart(13, '0') + '_mig' + (i++) + '_' + (e.ok ? 's' : 'f') + '_' + d;
-          await kv.put(key, JSON.stringify({ ip: e.ip || '', d: e.d || '', n: e.n || '无名车手', ok: !!e.ok, ms: e.ms | 0, r: e.r | 0, t: t }));
-        }
-      }
-      await kv.delete('brake_runs_v1');
-      await kv.delete('brake_stats_v1');
-    }
-  } catch (e) {}
-}
-// 去重：同一毫秒同一设备的重复 key 只保留一个（真实游玩不可能同毫秒提交两次）
-async function dedupeBrakeRuns(kv, keys) {
-  const seen = new Set();
-  const dups = [];
-  for (const k of keys) {
-    const m = /^brake_run_(\d+)_[a-z0-9]+_([sf])_([A-Za-z0-9]+)$/.exec(k);
-    if (!m) continue;
-    const sig = m[1] + '_' + m[3] + '_' + m[4]; // 时间戳_结果_设备（忽略随机段）
-    if (seen.has(sig)) dups.push(k);
-    else seen.add(sig);
-  }
-  if (dups.length) {
-    await Promise.all(dups.map(function (k) { return kv.delete(k); }));
-  }
-  return keys.filter(function (k) { return dups.indexOf(k) === -1; });
-}
-// 刹车上报限流：单个 IP 每分钟最多 20 局（正常游玩一局至少十几秒，20/分钟只拦刷子）
-// 限流器自身故障时放行，不影响正常游玩
-function brakeRlKey(ip) {
-  return 'brake_rl_' + Math.floor(Date.now() / 60000) + '_' + String(ip || '').replace(/[^a-zA-Z0-9.:]/g, '').slice(0, 45);
-}
-async function brakeRateLimit(kv, ip) {
-  if (!kv || !ip) return true;
-  try {
-    const key = brakeRlKey(ip);
-    const raw = await kv.get(key);
-    const n = (parseInt(raw || '0', 10) || 0) + 1;
-    if (n > 20) return false;
-    await kv.put(key, String(n), { expirationTtl: 75 });
-    return true;
-  } catch (e) { return true; }
-}
-// 排行榜：每设备独立 key（brake_best_<device>），只保留最快成绩
-// 好处：不同设备写不同 key，彻底消除旧 brake_board_v1 的读-改-写竞争
-function brakeBestKey(device) {
-  return 'brake_best_' + String(device || 'anon').replace(/[^a-zA-Z0-9]/g, '').slice(0, 20);
-}
-async function brakeBoardSet(kv, device, name, ms, ts) {
-  if (!kv || !device) return;
-  try {
-    const key = brakeBestKey(device);
-    const raw = await kv.get(key);
-    if (raw) {
-      try { const ex = JSON.parse(raw); if (ex && ex.ms && ex.ms <= ms) return; } catch (e2) {}
-    }
-    await kv.put(key, JSON.stringify({ n: name, d: device, ms: ms, t: ts }));
-  } catch (e) {}
-}
-async function brakeBoardGet(kv) {
-  const board = [];
-  if (!kv) return board;
-  // 一次性迁移旧 board
-  try {
-    const legacy = await kv.get('brake_board_v1');
-    if (legacy) {
-      const arr = JSON.parse(legacy);
-      if (Array.isArray(arr)) {
-        for (const e of arr) {
-          if (e && e.d && e.ms) {
-            const key = brakeBestKey(e.d);
-            const exRaw = await kv.get(key);
-            let keep = true;
-            if (exRaw) { try { const ex = JSON.parse(exRaw); if (ex && ex.ms && ex.ms <= e.ms) keep = false; } catch (e2) {} }
-            if (keep) await kv.put(key, JSON.stringify({ n: e.n, d: e.d, ms: e.ms, t: e.t }));
-          }
-        }
-      }
-      await kv.delete('brake_board_v1');
-    }
-  } catch (e) {}
-  // 列出所有 per-device 最佳
-  try {
-    let cursor = undefined;
-    do {
-      const res = await kv.list({ prefix: 'brake_best_', cursor: cursor, limit: 1000 });
-      if (res && res.keys) {
-        const vals = await Promise.all(res.keys.map(function (k) { return kv.get(k.name); }));
-        for (const v of vals) {
-          try { const e = JSON.parse(v); if (e && e.ms) board.push(e); } catch (e2) {}
-        }
-      }
-      cursor = res && !res.list_complete ? res.cursor : undefined;
-    } while (cursor);
-  } catch (e) {}
-  board.sort(function (a, b) { return a.ms - b.ms; });
-  return board.slice(0, 50);
-}
-async function handleBrakeResult(request, env) {
-  const kv = env.FEEDBACK_KV;
-  if (!kv) return json({ ok: false, error: '未启用' }, 503);
-  let b = {};
-  try { b = await request.json(); } catch (e) {}
-  const success = b.success === true;
-  const ms = Math.round(Number(b.ms) || 0);
-  const reaction = Math.min(Math.max(Math.round(Number(b.reaction) || 0), 0), 30000);
-  let name = String(b.name || '').slice(0, 12) || '无名车手';
-  if (await brakeHasSensitive(name, request, env)) name = '无名车手';
-  const device = String(b.device || '').slice(0, 64) || 'anon';
-  if (success && !(ms >= 500 && ms <= 30000)) return json({ ok: false, error: '数据异常' }, 400);
-  const now = Date.now();
-  const ip = request.headers.get('cf-connecting-ip') || '';
-  if (ip && !(await brakeRateLimit(kv, ip))) {
-    return json({ ok: false, error: '手速太快了，歇一会儿再战' }, 429);
-  }
-  try {
-    await kv.put(brakeRunKey(now, device, success), JSON.stringify({ ip: ip, d: device, n: name, ok: success, ms: success ? ms : 0, r: reaction, t: now }));
-  } catch (e) {}
-  if (success) await brakeBoardSet(kv, device, name, ms, now);
-  return json({ ok: true });
-}
-async function brakeStatsCount(kv) {
-  let s = 0, f = 0;
-  if (!kv) return { s: s, f: f };
-  await migrateBrakeOld(kv);
-  let keys = await listBrakeRunKeys(kv);
-  try { keys = await dedupeBrakeRuns(kv, keys); } catch (e) {}
-  for (const k of keys) {
-    const seg = k.split('_');
-    if (seg[4] === 's') s++; else if (seg[4] === 'f') f++;
-  }
-  return { s: s, f: f };
-}
-async function handleBrakeStats(request, env) {
-  const kv = env.FEEDBACK_KV;
-  let c = { s: 0, f: 0 };
-  try { c = await brakeStatsCount(kv); } catch (e) {}
-  return json({ ok: true, success: c.s, fail: c.f });
-}
 // KV 写健康检查：cron 用来判断配额是否烧完（读不受影响，只测写）
 async function handleKvHealth(request, env) {
   const kv = env.FEEDBACK_KV;
@@ -3940,626 +3614,6 @@ async function handleKvHealth(request, env) {
     }
   } catch (e) { list = false; }
   return json({ ok: true, write: write, list: list });
-}
-async function handleBrakeBoard(request, env) {
-  const kv = env.FEEDBACK_KV;
-  let board = [];
-  try { board = await brakeBoardGet(kv); } catch (e) {}
-  const out = board.map(function (e) {
-    return { n: String(e.n || '无名车手').slice(0, 12), ms: e.ms | 0, t: e.t | 0, d: String(e.d || '') };
-  });
-  return json({ ok: true, board: out });
-}
-
-// ---------- 刹车站昵称校验（改名时调用） ----------
-async function handleBrakeCheckName(request, env) {
-  let b = {};
-  try { b = await request.json(); } catch (e) {}
-  const name = String(b.name || '').trim().slice(0, 12);
-  if (!name) return json({ ok: false, error: '名字不能为空' }, 400);
-  if (await brakeHasSensitive(name, request, env)) return json({ ok: false, error: '名字包含敏感词，换一个吧' }, 400);
-  return json({ ok: true, name: name });
-}
-
-// ---------- tp0k 新版刹车游戏排行榜 ----------
-// 每设备独立 key（tp0k_best_<device>），只保留最高分；得分 = v0^2 / 用时
-function tp0kBestKey(device) {
-  return 'tp0k_best_' + String(device || 'anon').replace(/[^a-zA-Z0-9]/g, '').slice(0, 20);
-}
-async function tp0kBoardSet(kv, device, name, v0, stopTime, score, ts, ip) {
-  if (!kv || !device) return false;
-  try {
-    // 上榜写限流：单个 IP 每分钟最多 20 次上榜写（与上报限流同口径），防刷榜脚本烧写配额；
-    // 正常游玩一局至少十几秒且需刷新个人纪录，远达不到；只在真正要写榜时计数
-    try {
-      const wkey = 'tp0k_bw_' + Math.floor(Date.now() / 60000) + '_' + String(ip || '').replace(/[^a-zA-Z0-9.:]/g, '').slice(0, 45);
-      const wn = (parseInt(await kv.get(wkey) || '0', 10) || 0) + 1;
-      if (wn > 20) return false;
-      await kv.put(wkey, String(wn), { expirationTtl: 75 });
-    } catch (e) { /* 计数器故障时放行，不影响正常上榜 */ }
-    const key = tp0kBestKey(device);
-    const raw = await kv.get(key);
-    if (raw) {
-      try { const ex = JSON.parse(raw); if (ex && typeof ex.s === 'number' && ex.s >= score) return false; } catch (e2) {}
-    }
-    await kv.put(key, JSON.stringify({ n: name, d: device, v0: v0, t: stopTime, s: score, ts: ts, ip: ip || '' }));
-    return true;
-  } catch (e) { return false; }
-}
-async function tp0kBoardGet(kv, limit) {
-  const board = [];
-  if (!kv) return board;
-  try {
-    let cursor = undefined;
-    do {
-      const res = await kv.list({ prefix: 'tp0k_best_', cursor: cursor, limit: 1000 });
-      if (res && res.keys) {
-        const vals = await Promise.all(res.keys.map(function (k) { return kv.get(k.name); }));
-        for (const v of vals) {
-          try { const e = JSON.parse(v); if (e && typeof e.s === 'number') board.push(e); } catch (e2) {}
-        }
-      }
-      cursor = res && !res.list_complete ? res.cursor : undefined;
-    } while (cursor);
-  } catch (e) {}
-  board.sort(function (a, b) { return b.s - a.s; });
-  return board.slice(0, limit || 50);
-}
-async function handleTp0kLeaderboard(request, env) {
-  const kv = env.FEEDBACK_KV;
-  const url = new URL(request.url);
-  const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '50', 10) || 50, 1), 100);
-  let board = [];
-  try { board = await tp0kBoardGet(kv, limit); } catch (e) {}
-  const entries = board.map(function (e) {
-    return { nickname: String(e.n || '无名车手').slice(0, 12), v0: +e.v0 || 0, stopTime: +e.t || 0, score: e.s | 0 };
-  });
-  return json({ entries: entries });
-}
-async function handleTp0kScore(request, env) {
-  const kv = env.FEEDBACK_KV;
-  if (!kv) return json({ error: '未启用' }, 503);
-  let b = {};
-  try { b = await request.json(); } catch (e) {}
-  const nickname = String(b.nickname || '').trim().slice(0, 12);
-  const v0 = Number(b.v0);
-  const stopTime = Number(b.stopTime);
-  const device = String(b.device || '').slice(0, 64) || 'anon';
-  if (!nickname) return json({ error: '请先输入昵称' }, 400);
-  if (await brakeHasSensitive(nickname, request, env)) return json({ error: '昵称包含敏感词，换一个吧' }, 400);
-  if (!(v0 > 0 && v0 <= 500)) return json({ error: '数据异常' }, 400);
-  if (!(stopTime > 0 && stopTime <= 300)) return json({ error: '数据异常' }, 400);
-  const score = Math.round(v0 * v0 / stopTime);
-  if (!(score > 0 && score <= 2500000)) return json({ error: '数据异常' }, 400);
-  // 配额预检：写入配额烧完时直接提示明早八点，不再尝试注定失败的写操作；
-  // 心跳 key 由 /api/kv-health 每 30 分钟刷新（健康时）。读失败时放行，走正常流程兜底
-  try {
-    if ((await kv.get('tp0k_write_ok')) !== '1') {
-      return json({ error: '暂时无法同步至服务器，请等待明早八点后再试' }, 503);
-    }
-  } catch (e) {}
-  const ip = request.headers.get('cf-connecting-ip') || '';
-  // 与游戏记录共用限流计数：记录上报先发且每局必调，同一分钟窗口内计数 key 已存在即视为本局已计数，
-  // 这里只读不写，成功局省 1 次 KV 写；直接调 /api/score 或跨分钟窗口的请求仍走完整限流
-  if (ip) {
-    let counted = false;
-    try { counted = !!(await kv.get(brakeRlKey(ip))); } catch (e) {}
-    if (!counted && !(await brakeRateLimit(kv, ip))) {
-      return json({ error: '手速太快了，歇一会儿再战' }, 429);
-    }
-  }
-  const now = Date.now();
-  let best = 0;
-  try {
-    const raw = await kv.get(tp0kBestKey(device));
-    if (raw) { try { const ex = JSON.parse(raw); if (ex && typeof ex.s === 'number') best = ex.s; } catch (e2) {} }
-  } catch (e) {}
-  const newBest = Math.max(best, score);
-  if (score > best) {
-    let ok = false;
-    try { ok = await tp0kBoardSet(kv, device, nickname, v0, stopTime, score, now, ip); } catch (e) {}
-    if (!ok) return json({ error: '暂时无法同步服务器，成绩未能保存，请稍后再试' }, 503);
-  }
-  // 注：提交时不再实时计算排名（原来要全榜 list + N 次 get，每次成功烧 1 次 list 配额）；
-  // 前端改为只显示得分/历史最佳，排名点开排行榜查看
-  return json({ score: score, best: newBest });
-}
-
-// ---------- tp0k 排行榜后台管理 ----------
-async function handleAdminTp0kBoard(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  let board = [];
-  try { board = await tp0kBoardGet(kv, 1000); } catch (e) {}
-  const out = board.map(function (e) {
-    return { n: String(e.n || '无名车手').slice(0, 12), d: String(e.d || ''), v0: +e.v0 || 0, t: +e.t || 0, s: e.s | 0, ts: +e.ts || 0, ip: String(e.ip || '') };
-  });
-  return json({ ok: true, count: out.length, board: out });
-}
-async function handleAdminTp0kDeleteEntry(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  let b = {};
-  try { b = await request.json(); } catch (e) {}
-  const device = String(b.device || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 20);
-  if (!device) return json({ ok: false, error: '缺少设备' }, 400);
-  try { if (kv) await kv.delete(tp0kBestKey(device)); } catch (e) {}
-  return json({ ok: true });
-}
-async function handleAdminTp0kReset(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  try {
-    if (kv) {
-      let cursor = undefined;
-      do {
-        const res = await kv.list({ prefix: 'tp0k_best_', cursor: cursor, limit: 1000 });
-        if (res && res.keys) {
-          await Promise.all(res.keys.map(function (k) { return kv.delete(k.name); }));
-        }
-        cursor = res && !res.list_complete ? res.cursor : undefined;
-      } while (cursor);
-    }
-  } catch (e) {}
-  return json({ ok: true });
-}
-
-// ---------- tp0k 游戏记录（每局都记，成功/失败） ----------
-// 每局一个 key：tp0k_rec_<ts36>_<rand>；后台按时间倒序取最近 200 条
-async function handleTp0kGameRecord(request, env) {
-  const kv = env.FEEDBACK_KV;
-  if (!kv) return json({ error: '未启用' }, 503);
-  let b = {};
-  try { b = await request.json(); } catch (e) {}
-  let nickname = String(b.nickname || '').trim().slice(0, 12);
-  if (!nickname || await brakeHasSensitive(nickname, request, env)) nickname = '无名车手';
-  const device = String(b.device || '').slice(0, 64) || 'anon';
-  const ok = b.result === 'success';
-  const reason = ok ? '' : String(b.reason || '失败').slice(0, 12);
-  const num = function (x, max) { const n = Number(x); return (isFinite(n) && n >= 0 && n <= max) ? n : 0; };
-  const v0 = num(b.v0, 500);
-  const stopTime = num(b.stopTime, 300);
-  const dist = num(b.dist, 5000);
-  const force = num(b.force, 3000);
-  const score = ok ? Math.round(num(b.score, 2500000)) : 0;
-  if (!(v0 > 0)) return json({ error: '数据异常' }, 400);
-  const ip = request.headers.get('cf-connecting-ip') || '';
-  if (ip && !(await brakeRateLimit(kv, ip))) {
-    return json({ error: '手速太快了，歇一会儿再战' }, 429);
-  }
-  const now = Date.now();
-  const key = 'tp0k_rec_' + now.toString(36) + '_' + Math.random().toString(36).slice(2, 8);
-  const rec = { n: nickname, d: device, ok: ok ? 1 : 0, why: reason, v0: v0, t: stopTime, dist: dist, f: force, s: score, ts: now, ip: ip };
-  try {
-    await kv.put(key, JSON.stringify(rec));
-  } catch (e) {
-    return json({ error: '暂时无法同步服务器，记录未能保存' }, 503);
-  }
-  return json({ ok: true });
-}
-async function tp0kRecordsGet(kv, limit) {
-  const recs = [];
-  if (!kv) return recs;
-  const want = limit || 200;
-  try {
-    // 先只列 key 名（不读 value），按 key 倒序取最近一批再读值，避免一次并发取全量 value 触发 Worker 上限；
-    // key 形如 tp0k_rec_<ts36>_<rand>，ts36 在 2036 年前定长，字典序即时间序
-    const names = [];
-    let cursor = undefined;
-    do {
-      const res = await kv.list({ prefix: 'tp0k_rec_', cursor: cursor, limit: 1000 });
-      if (res && res.keys) {
-        for (const k of res.keys) names.push(k.name);
-      }
-      cursor = res && !res.list_complete ? res.cursor : undefined;
-    } while (cursor);
-    names.sort().reverse();
-    const batch = names.slice(0, want + 50);
-    // 分批读取，单条失败不影响整体
-    for (let i = 0; i < batch.length; i += 50) {
-      const chunk = batch.slice(i, i + 50);
-      const vals = await Promise.all(chunk.map(function (k) {
-        return kv.get(k).then(function (v) { return { key: k, v: v }; }, function () { return { key: k, v: null }; });
-      }));
-      for (const item of vals) {
-        try { const e = JSON.parse(item.v); if (e && typeof e.ts === 'number') { e.key = item.key; recs.push(e); } } catch (e2) {}
-      }
-    }
-  } catch (e) {}
-  recs.sort(function (a, b) { return b.ts - a.ts; });
-  return recs.slice(0, want);
-}
-async function handleAdminTp0kRecords(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  let recs = [];
-  try { recs = await tp0kRecordsGet(kv, 200); } catch (e) {}
-  let okCount = 0;
-  for (const e of recs) { if (e.ok) okCount++; }
-  const out = recs.map(function (e) {
-    return { key: String(e.key || ''), n: String(e.n || '无名车手').slice(0, 12), ok: e.ok ? 1 : 0, why: String(e.why || ''), v0: +e.v0 || 0, t: +e.t || 0, dist: +e.dist || 0, f: +e.f || 0, s: e.s | 0, ts: +e.ts || 0, ip: String(e.ip || '') };
-  });
-  return json({ ok: true, count: out.length, okCount: okCount, failCount: out.length - okCount, records: out });
-}
-async function handleAdminTp0kDeleteRecord(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  let b = {};
-  try { b = await request.json(); } catch (e) {}
-  const key = String(b.key || '');
-  if (key.indexOf('tp0k_rec_') !== 0) return json({ ok: false, error: '记录不存在' }, 400);
-  try { if (kv) await kv.delete(key); } catch (e) {}
-  return json({ ok: true });
-}
-async function handleAdminTp0kClearRecords(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  try {
-    if (kv) {
-      let cursor = undefined;
-      do {
-        const res = await kv.list({ prefix: 'tp0k_rec_', cursor: cursor, limit: 1000 });
-        if (res && res.keys) {
-          await Promise.all(res.keys.map(function (k) { return kv.delete(k.name); }));
-        }
-        cursor = res && !res.list_complete ? res.cursor : undefined;
-      } while (cursor);
-    }
-  } catch (e) {}
-  return json({ ok: true });
-}
-
-
-// ---------- 智驾 D1 存储（2026-10-23 从 KV 迁移；绑定名 DB） ----------
-const ZJ_SCORES_SQL = 'CREATE TABLE IF NOT EXISTS zhijia_scores (device TEXT PRIMARY KEY, n TEXT, t REAL, m REAL, r REAL, s INTEGER, ts INTEGER, ip TEXT, stage INTEGER NOT NULL DEFAULT 1, et REAL DEFAULT 0)';
-const ZJ_RECORDS_SQL = 'CREATE TABLE IF NOT EXISTS zhijia_records (rkey TEXT PRIMARY KEY, n TEXT, d TEXT, mode TEXT, result TEXT, t REAL, r REAL, f REAL, v REAL, m REAL, ts INTEGER, ip TEXT, et REAL DEFAULT 0)';
-let zjDbReady = false;
-async function zjDb(env) {
-  const db = env.DB;
-  if (!db) return null;
-  if (!zjDbReady) {
-    await db.prepare(ZJ_SCORES_SQL).run();
-    await db.prepare(ZJ_RECORDS_SQL).run();
-    try {
-      const cols = await db.prepare('PRAGMA table_info(zhijia_scores)').all();
-      const names = (cols.results || []).map(function (c) { return c.name; });
-      if (names.indexOf('stage') < 0) await db.prepare('ALTER TABLE zhijia_scores ADD COLUMN stage INTEGER NOT NULL DEFAULT 1').run();
-      if (names.indexOf('et') < 0) await db.prepare('ALTER TABLE zhijia_scores ADD COLUMN et REAL DEFAULT 0').run();
-      const rcols = await db.prepare('PRAGMA table_info(zhijia_records)').all();
-      const rnames = (rcols.results || []).map(function (c) { return c.name; });
-      if (rnames.indexOf('et') < 0) await db.prepare('ALTER TABLE zhijia_records ADD COLUMN et REAL DEFAULT 0').run();
-    } catch (e) {}
-    zjDbReady = true;
-  }
-  return db;
-}
-function zjDev(device) {
-  return String(device || 'anon').replace(/[^a-zA-Z0-9]/g, '').slice(0, 20);
-}
-
-// ---------- 智驾接管模拟器：成绩合理性校验（2026-11-18） ----------
-// 依据游戏前端常量（zhijiamoniqi index.html，v1 起未改）：巡航 18.3 m/s，剩余 200 m 时失控，
-// 刹车力度每秒 +1500 N、1612 N 断裂，满力度减速 11 m/s²，帧步长上限 0.05 s。
-// 理论最快刹停：力度 0→1612 N 需 1.075 s（期间降速约 5.9 m/s），再以 11 m/s² 刹完剩余约 12.4 m/s，
-// 合计约 2.20 s、刹车距离约 24.5 m（逐帧模拟 20~500 fps 均为 2.20~2.30 s，余量 ≤175.8 m）。
-// 早期版本失控时车速可能还没到 18.3 m/s，极限可再快到约 2.03 s，所以下限取 2.0 s 留余量。
-const ZJ_BRAKE_TIME_MIN = 2.0;   // 秒；低于此值物理上不可能刹停
-const ZJ_BRAKE_TIME_MAX = 30;    // 秒；沿用原上限
-const ZJ_MARGIN_MAX = 185;       // 米；失控点距柱子 200 m，减去最短刹车距离（约 20~24.5 m）再留余量
-// 接管反应：游戏允许失控前就按住刹车，此时反应 = 失控后第一帧（≤ 0.05 s，帧步长上限）；
-// 失控后才按的人类反应不可能快于 0.1 s。所以合法值为 (0, 0.05] 或 [0.1, 刹车用时]，0.05~0.1 之间不可能出现。
-const ZJ_PREHOLD_MAX = 0.05;
-const ZJ_REACTION_MIN = 0.1;
-// 第二阶段：3 秒内按顺序点 3 个随机排列的按钮，用时低于 0.3 s 视为不可能
-const ZJ_ESCAPE_MIN = 0.3;
-const ZJ_ESCAPE_MAX = 3;
-function zjIsNum(x) { return typeof x === 'number' && Number.isFinite(x); }
-// 反应时间校验：null/undefined = 没踩过刹车（记 -1）；其余必须是合法数字。返回 null 表示非法
-function zjReaction(raw, upper, required) {
-  if (raw === null || raw === undefined) return required ? null : -1;
-  if (!zjIsNum(raw)) return null;
-  if (!(raw > 0 && raw <= upper)) return null;
-  if (raw > ZJ_PREHOLD_MAX && raw < ZJ_REACTION_MIN) return null;
-  return raw;
-}
-// 昵称：去掉控制字符和 HTML 敏感字符，最多 12 字；空或命中敏感词记「无名车手」
-async function zjName(raw, request, env) {
-  let n = String(raw == null ? '' : raw).replace(/[\u0000-\u001f\u007f<>"'`&\\]/g, '').trim().slice(0, 12);
-  if (!n || await brakeHasSensitive(n, request, env)) n = '无名车手';
-  return n;
-}
-function zjDevice(raw) {
-  return String(raw == null ? '' : raw).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'anon';
-}
-
-// ---------- 智驾接管模拟器：记录 / 排行榜 / 后台 ----------
-// 排行榜只收困难模式（遥遥领先）胜利局；得分 = round(100000 / 刹车用时秒)，用时越短分越高
-async function zjBoardSetDb(env, ent) {
-  const db = await zjDb(env);
-  if (!db || !ent.device) return false;
-  try {
-    try {
-      const kv = env.FEEDBACK_KV;
-      if (kv) {
-        const wkey = 'zhijia_bw_' + Math.floor(Date.now() / 60000) + '_' + String(ent.ip || '').replace(/[^a-zA-Z0-9.:]/g, '').slice(0, 45);
-        const wn = (parseInt(await kv.get(wkey) || '0', 10) || 0) + 1;
-        if (wn > 20) return false;
-        await kv.put(wkey, String(wn), { expirationTtl: 75 });
-      }
-    } catch (e) {}
-    const res = await db.prepare('INSERT INTO zhijia_scores (device, n, t, m, r, s, ts, ip, stage, et) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(device) DO UPDATE SET n = excluded.n, t = excluded.t, m = excluded.m, r = excluded.r, s = excluded.s, ts = excluded.ts, ip = excluded.ip, stage = excluded.stage, et = excluded.et WHERE excluded.s > zhijia_scores.s').bind(zjDev(ent.device), ent.name, ent.t || 0, ent.m || 0, (typeof ent.r === 'number' ? ent.r : -1), ent.s, ent.ts, ent.ip || '', ent.stage || 1, ent.et || 0).run();
-    return !!(res && res.meta && res.meta.changes > 0);
-  } catch (e) { return false; }
-}
-async function handleZhijiaLeaderboard(request, env) {
-  const url = new URL(request.url);
-  const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '50', 10) || 50, 1), 100);
-  let entries = [];
-  try {
-    const db = await zjDb(env);
-    if (db) {
-      const res = await db.prepare('SELECT n, t, m, r, s, stage, et, ts FROM zhijia_scores ORDER BY s DESC LIMIT ?').bind(limit).all();
-      entries = (res.results || []).map(function (e) {
-        return { nickname: String(e.n || '无名车手').slice(0, 12), brakeTime: +e.t || 0, margin: +e.m || 0, reaction: (typeof e.r === 'number' ? e.r : -1), score: e.s | 0, stage: e.stage === 2 ? 2 : 1, escapeTime: +e.et || 0, ts: +e.ts || 0 };
-      });
-    }
-  } catch (e) {}
-  return json({ entries: entries });
-}
-async function handleZhijiaScore(request, env) {
-  const kv = env.FEEDBACK_KV;
-  if (!kv) return json({ error: '未启用' }, 503);
-  let b = {};
-  try { b = await request.json(); } catch (e) {}
-  // 与 record 接口同口径：昵称为空或命中敏感词时不丢成绩，改记「无名车手」（菜单验名仍严格拦截，此处只兜底漏网情况）
-  const nickname = await zjName(b.nickname, request, env);
-  const device = zjDevice(b.device);
-  const brakeTime = b.brakeTime;
-  const margin = b.margin;
-  // 必须是 JSON 数字（不接受字符串 / NaN / Infinity），且在物理可能范围内（见 ZJ_* 常量说明）
-  if (!zjIsNum(brakeTime) || !(brakeTime >= ZJ_BRAKE_TIME_MIN && brakeTime <= ZJ_BRAKE_TIME_MAX)) return json({ error: '数据异常' }, 400);
-  if (!zjIsNum(margin) || !(margin >= 0 && margin <= ZJ_MARGIN_MAX)) return json({ error: '数据异常' }, 400);
-  // 第一阶段刹停必须踩过刹车，反应时间必填，且不会晚于刹停时刻
-  const reaction = zjReaction(b.reaction, brakeTime, true);
-  if (reaction === null) return json({ error: '数据异常' }, 400);
-  const baseScore = Math.round(100000 / brakeTime);
-  if (!(baseScore > 0 && baseScore <= Math.ceil(100000 / ZJ_BRAKE_TIME_MIN))) return json({ error: '数据异常' }, 400);
-  const score = baseScore + 1612; // 第一阶段刹停成功奖励 1612 分（2026-10-23 定版）
-  const ip = request.headers.get('cf-connecting-ip') || '';
-  if (ip) {
-    let counted = false;
-    try { counted = !!(await kv.get(brakeRlKey(ip))); } catch (e) {}
-    if (!counted && !(await brakeRateLimit(kv, ip))) {
-      return json({ error: '手速太快了，歇一会儿再战' }, 429);
-    }
-  }
-  const now = Date.now();
-  let best = 0;
-  try {
-    const db = await zjDb(env);
-    if (db) {
-      const row = await db.prepare('SELECT s FROM zhijia_scores WHERE device = ?').bind(zjDev(device)).first();
-      if (row && typeof row.s === 'number') best = row.s;
-    }
-  } catch (e) {}
-  const newBest = Math.max(best, score);
-  if (score > best) {
-    let ok = false;
-    try { ok = await zjBoardSetDb(env, { device: device, name: nickname, t: brakeTime, m: margin, r: reaction, s: score, ts: now, ip: ip, stage: 1, et: 0 }); } catch (e) {}
-    if (!ok) return json({ error: '暂时无法同步服务器，成绩未能保存，请稍后再试' }, 503);
-  }
-  return json({ score: score, best: newBest });
-}
-async function handleZhijiaScore2(request, env) {
-  let b = {};
-  try { b = await request.json(); } catch (e) {}
-  const nickname = await zjName(b.nickname, request, env);
-  const device = zjDevice(b.device);
-  const escapeTime = b.escapeTime;
-  if (!zjIsNum(escapeTime) || !(escapeTime >= ZJ_ESCAPE_MIN && escapeTime <= ZJ_ESCAPE_MAX)) return json({ error: '数据异常' }, 400);
-  // 撞车局可能全程没踩刹车（null → -1）；踩过的话按同样规则校验
-  const reaction = zjReaction(b.reaction, ZJ_BRAKE_TIME_MAX, false);
-  if (reaction === null) return json({ error: '数据异常' }, 400);
-  // 急救得分 = 剩余时间每 0.01 秒 1000 分（2026-10-23 定版）；压线完成保底 1000 分
-  const score = Math.max(1, Math.round((3 - escapeTime) * 100)) * 1000;
-  if (!(score > 0 && score <= Math.round((3 - ZJ_ESCAPE_MIN) * 100) * 1000)) return json({ error: '数据异常' }, 400);
-  const kv = env.FEEDBACK_KV;
-  const ip = request.headers.get('cf-connecting-ip') || '';
-  if (ip && kv) {
-    let counted = false;
-    try { counted = !!(await kv.get(brakeRlKey(ip))); } catch (e) {}
-    if (!counted && !(await brakeRateLimit(kv, ip))) {
-      return json({ error: '手速太快了，歇一会儿再战' }, 429);
-    }
-  }
-  const now = Date.now();
-  let best = 0;
-  try {
-    const db = await zjDb(env);
-    if (db) {
-      const row = await db.prepare('SELECT s FROM zhijia_scores WHERE device = ?').bind(zjDev(device)).first();
-      if (row && typeof row.s === 'number') best = row.s;
-    }
-  } catch (e) {}
-  const newBest = Math.max(best, score);
-  if (score > best) {
-    let ok = false;
-    try { ok = await zjBoardSetDb(env, { device: device, name: nickname, t: 0, m: 0, r: reaction, s: score, ts: now, ip: ip, stage: 2, et: escapeTime }); } catch (e) {}
-    if (!ok) return json({ error: '暂时无法同步服务器，成绩未能保存，请稍后再试' }, 503);
-  }
-  return json({ score: score, best: newBest });
-}
-async function handleZhijiaRecord(request, env) {
-  const kv = env.FEEDBACK_KV;
-  if (!kv) return json({ error: '未启用' }, 503);
-  let b = {};
-  try { b = await request.json(); } catch (e) {}
-  const nickname = await zjName(b.nickname, request, env);
-  const device = zjDevice(b.device);
-  // mode / result 只收前端实际会发的值（index.html reportRun 的全部调用：win / snap / burned / news / survive），其余直接拒绝
-  const MODES = ['easy', 'hard'];
-  const RESULTS = ['win', 'snap', 'burned', 'news', 'survive'];
-  if (MODES.indexOf(b.mode) < 0 || RESULTS.indexOf(b.result) < 0) return json({ error: '数据异常' }, 400);
-  const mode = b.mode;
-  const result = b.result;
-  // 数值字段：必须是有限 JSON 数字，超出范围按 0 记（记录只给后台看，不影响排行榜）
-  const num = function (x, max) { return (zjIsNum(x) && x >= 0 && x <= max) ? x : 0; };
-  const brakeTime = num(b.brakeTime, 60);
-  const reaction = (b.reaction === null || b.reaction === undefined) ? -1 : (zjIsNum(b.reaction) && b.reaction > 0 && b.reaction <= 60 ? b.reaction : -1);
-  const maxForce = num(b.maxForce, 1800);   // 1612 N 断裂，前端上限 1612+120
-  const maxSpeed = num(b.maxSpeed, 160);    // km/h，困难模式极速 139
-  const margin = num(b.margin, 400);        // 米，不超过整条路线长度
-  const escT = num(b.escapeTime, ZJ_ESCAPE_MAX);
-  const ip = request.headers.get('cf-connecting-ip') || '';
-  if (ip && !(await brakeRateLimit(kv, ip))) {
-    return json({ error: '手速太快了，歇一会儿再战' }, 429);
-  }
-  const now = Date.now();
-  const key = 'zhijia_rec_' + now.toString(36) + '_' + Math.random().toString(36).slice(2, 8);
-  const rec = { n: nickname, d: device, mode: mode, result: result, t: brakeTime, r: reaction, f: maxForce, v: maxSpeed, m: margin, ts: now, ip: ip, et: escT };
-  try {
-    const db = await zjDb(env);
-    if (!db) throw new Error('no db');
-    await db.prepare('INSERT INTO zhijia_records (rkey, n, d, mode, result, t, r, f, v, m, ts, ip, et) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(key, rec.n, rec.d, rec.mode, rec.result, rec.t, rec.r, rec.f, rec.v, rec.m, rec.ts, rec.ip, rec.et).run();
-  } catch (e) {
-    return json({ error: '暂时无法同步服务器，记录未能保存' }, 503);
-  }
-  return json({ ok: true });
-}
-async function handleAdminZhijiaBoard(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  let board = [];
-  try {
-    const db = await zjDb(env);
-    if (db) {
-      const res = await db.prepare('SELECT device, n, t, m, r, s, ts, ip, stage, et FROM zhijia_scores ORDER BY s DESC LIMIT 1000').all();
-      board = (res.results || []).map(function (e) { return { n: e.n, d: e.device, t: e.t, m: e.m, r: e.r, s: e.s, ts: e.ts, ip: e.ip, stage: e.stage === 2 ? 2 : 1, et: +e.et || 0 }; });
-    }
-  } catch (e) {}
-  const out = board.map(function (e) {
-    return { n: String(e.n || '无名车手').slice(0, 12), d: String(e.d || ''), t: +e.t || 0, m: +e.m || 0, r: (typeof e.r === 'number' ? e.r : -1), s: e.s | 0, ts: +e.ts || 0, ip: String(e.ip || ''), stage: e.stage === 2 ? 2 : 1, et: +e.et || 0 };
-  });
-  return json({ ok: true, count: out.length, board: out });
-}
-// 不要把数据库不可用与“没有匹配行”混为一谈。重复删除返回 deleted=0。
-async function deleteZhijiaRows(env, sql, value) {
-  try {
-    const db = await zjDb(env);
-    if (!db) return json({ ok: false, error: '数据库不可用，请稍后重试' }, 503);
-    const stmt = db.prepare(sql);
-    const result = await (value === undefined ? stmt : stmt.bind(value)).run();
-    const deleted = result?.meta?.changes;
-    if (result?.success === true && Number.isSafeInteger(deleted) && deleted >= 0) {
-      return json({ ok: true, deleted });
-    }
-  } catch {}
-  return json({ ok: false, error: '未能确认删除结果，请刷新后重试' }, 503);
-}
-async function handleAdminZhijiaDeleteEntry(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const body = await request.json().catch(() => null);
-  const device = String(body?.device || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 20);
-  if (!device) return json({ ok: false, error: '缺少设备' }, 400);
-  return deleteZhijiaRows(env, 'DELETE FROM zhijia_scores WHERE device = ?', device);
-}
-async function handleAdminZhijiaReset(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  return deleteZhijiaRows(env, 'DELETE FROM zhijia_scores');
-}
-async function handleAdminZhijiaRecords(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  let recs = [];
-  try {
-    const db = await zjDb(env);
-    if (db) {
-      const res = await db.prepare('SELECT rkey, n, mode, result, t, r, f, v, m, ts, ip FROM zhijia_records ORDER BY ts DESC LIMIT 200').all();
-      recs = (res.results || []).map(function (e) { return { key: e.rkey, n: e.n, mode: e.mode, result: e.result, t: e.t, r: e.r, f: e.f, v: e.v, m: e.m, ts: e.ts, ip: e.ip }; });
-    }
-  } catch (e) {}
-  const out = recs.map(function (e) {
-    return { key: String(e.key || ''), n: String(e.n || '无名车手').slice(0, 12), mode: String(e.mode || ''), result: String(e.result || ''), t: +e.t || 0, r: (typeof e.r === 'number' ? e.r : -1), f: +e.f || 0, v: +e.v || 0, m: +e.m || 0, ts: +e.ts || 0, ip: String(e.ip || '') };
-  });
-  const wins = out.filter(function (e) { return e.result === 'win'; }).length;
-  return json({ ok: true, count: out.length, winCount: wins, records: out });
-}
-async function handleAdminZhijiaDeleteRecord(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const body = await request.json().catch(() => null);
-  const key = String(body?.key || '');
-  if (!key.startsWith('zhijia_rec_')) return json({ ok: false, error: '记录不存在' }, 400);
-  return deleteZhijiaRows(env, 'DELETE FROM zhijia_records WHERE rkey = ?', key);
-}
-async function handleAdminZhijiaClearRecords(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  return deleteZhijiaRows(env, 'DELETE FROM zhijia_records');
-}
-
-// ---------- 刹车站后台管理 ----------
-async function handleAdminBrakeRuns(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  await migrateBrakeOld(kv);
-  let runs = [];
-  let keys = [];
-  try {
-    if (kv) {
-      keys = await listBrakeRunKeys(kv);
-      keys.sort().reverse();
-      const latest = keys.slice(0, 200);
-      const vals = await Promise.all(latest.map(function (k) { return kv.get(k); }));
-      for (const v of vals) {
-        if (!v) continue;
-        try { runs.push(JSON.parse(v)); } catch (e) {}
-      }
-    }
-  } catch (e) {}
-  let c = { s: 0, f: 0 };
-  try {
-    for (const k of keys) {
-      const seg = k.split('_');
-      if (seg[4] === 's') c.s++; else if (seg[4] === 'f') c.f++;
-    }
-  } catch (e) {}
-  return json({ ok: true, success: c.s, fail: c.f, runs: runs });
-}
-async function handleAdminBrakeDeleteEntry(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  let b = {};
-  try { b = await request.json(); } catch (e) {}
-  const device = String(b.device || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 20);
-  if (!device) return json({ ok: false, error: '缺少设备' }, 400);
-  try {
-    if (kv) {
-      const keys = await listBrakeRunKeys(kv);
-      const mine = keys.filter(function (k) { return k.endsWith('_' + device); });
-      await Promise.all(mine.map(function (k) { return kv.delete(k); }));
-      try { await kv.delete(brakeBestKey(device)); } catch (e2) {}
-    }
-  } catch (e) {}
-  return json({ ok: true });
-}
-async function handleAdminBrakeReset(request, env) {
-  if (!(await adminAuth(request, env))) return json({ ok: false, error: '无权' }, 403);
-  const kv = env.FEEDBACK_KV;
-  try {
-    if (kv) {
-      const keys = await listBrakeRunKeys(kv);
-      await Promise.all(keys.map(function (k) { return kv.delete(k); }));
-      try {
-        let c2 = undefined;
-        do {
-          const r2 = await kv.list({ prefix: 'brake_best_', cursor: c2, limit: 1000 });
-          if (r2 && r2.keys) await Promise.all(r2.keys.map(function (k) { return kv.delete(k.name); }));
-          c2 = r2 && !r2.list_complete ? r2.cursor : undefined;
-        } while (c2);
-      } catch (e2) {}
-      await kv.delete('brake_board_v1');
-      await kv.delete('brake_runs_v1');
-      await kv.delete('brake_stats_v1');
-    }
-  } catch (e) {}
-  return json({ ok: true });
 }
 async function handleFeedbackSubmit(request, env, originInfo) {
   const kv = env.FEEDBACK_KV;
@@ -5237,12 +4291,8 @@ async function handleFeedbackFile(request, env) {
   return feedbackFileResponse(obj, key);
 }
 
-
-
-
 // 小游戏后台入口检查：来源白名单（只有智驾后台允许跨站；刹车 / tp0k 已下线，只允许同源）+ 密钥（X-Admin-Key 头或 ?key=）输错锁定（先查锁定再比对）
-async function gameAdminGate(request, env) {
-  const url = new URL(request.url);
+async function gameAdminGate(request, env, url) {
   const m = url.pathname.match(GAME_ADMIN_RE);
   const oi = feedbackOrigin(request, env);
   const crossOk = oi.same || (m[1] === 'zhijia' && oi.allowed);
@@ -5269,765 +4319,154 @@ function gameAdminCors(resp, g) {
   return new Response(resp.body, { status: resp.status, headers: h });
 }
 
-async function checkNickname(request, env) {
-  let body = {};
-  try { body = await request.json(); } catch {}
-  const nickname = String(body.nickname || '').trim().slice(0, 12);
-  if (!nickname) return json({ ok: false, error: '请先输入昵称' }, 400);
-  if (await brakeHasSensitive(nickname, request, env)) return json({ ok: false, error: '昵称包含敏感词，换一个吧' }, 400);
-  return json({ ok: true });
-}
-const GAME_ROUTES = new Map([
-  ['POST /api/check-nickname', checkNickname],
-  ['POST /api/brake/result', handleBrakeResult],
-  ['GET /api/brake/stats', handleBrakeStats],
-  ['POST /api/brake/check-name', handleBrakeCheckName],
-  ['GET /api/brake/board', handleBrakeBoard],
-  ['GET /api/leaderboard', handleTp0kLeaderboard],
-  ['POST /api/score', handleTp0kScore],
-  ['POST /api/game-record', handleTp0kGameRecord],
-  ['GET /api/admin/tp0k/records', handleAdminTp0kRecords],
-  ['POST /api/admin/tp0k/delete-record', handleAdminTp0kDeleteRecord],
-  ['POST /api/admin/tp0k/clear-records', handleAdminTp0kClearRecords],
-  ['GET /api/admin/tp0k/board', handleAdminTp0kBoard],
-  ['POST /api/admin/tp0k/delete-entry', handleAdminTp0kDeleteEntry],
-  ['POST /api/admin/tp0k/reset', handleAdminTp0kReset],
-  ['GET /api/zhijia/leaderboard', handleZhijiaLeaderboard],
-  ['POST /api/zhijia/score', handleZhijiaScore],
-  ['POST /api/zhijia/score2', handleZhijiaScore2],
-  ['POST /api/zhijia/record', handleZhijiaRecord],
-  ['GET /api/admin/zhijia/board', handleAdminZhijiaBoard],
-  ['POST /api/admin/zhijia/delete-entry', handleAdminZhijiaDeleteEntry],
-  ['POST /api/admin/zhijia/reset', handleAdminZhijiaReset],
-  ['GET /api/admin/zhijia/records', handleAdminZhijiaRecords],
-  ['POST /api/admin/zhijia/delete-record', handleAdminZhijiaDeleteRecord],
-  ['POST /api/admin/zhijia/clear-records', handleAdminZhijiaClearRecords],
-  ['GET /api/admin/brake/runs', handleAdminBrakeRuns],
-  ['POST /api/admin/brake/delete-entry', handleAdminBrakeDeleteEntry],
-  ['POST /api/admin/brake/reset', handleAdminBrakeReset],
-]);
-
-// 与 allfeedback/shared/live-chat.js 使用同一会话协议和站长收件箱。
-function createLiveChat(site, opts = {}) {
-  const SAFE_SITE = /^[a-z0-9_-]{1,32}$/.test(String(site || '')) ? String(site) : 'other';
-  const TYPE_TO_EXT = {
-    'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/pjpeg': 'jpg',
-    'image/gif': 'gif', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif',
-    'image/avif': 'avif', 'image/bmp': 'bmp',
-    'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/ogg': 'ogv',
-    'video/x-matroska': 'mkv', 'video/x-m4v': 'm4v', 'video/3gpp': '3gp', 'video/3gpp2': '3g2',
-  };
-  const SID_RE = /^ch_[a-z0-9_]{6,64}$/;
-  const TOKEN_RE = /^[a-f0-9]{32,96}$/;
-  // The shared inbox recognizes this server-issued prefix. The label never grants access.
-  const GUEST_PREFIX = 'ch_guest_';
-  const chatCookie = sid => sid.startsWith(GUEST_PREFIX) ? 'cl_chat_guest_auth' : 'cl_chat_auth';
-  const FILE_MAX = 20 * 1024 * 1024;
-  const JSON_BODY_MAX = 16 * 1024;
-  const FORM_BODY_MAX = FILE_MAX + 512 * 1024;
-  const BODY_MAX = 2000;
-  const ONLINE_WINDOW_MS = 35000;
-  const DAILY_MSG_LIMIT = 120;
-  const DAILY_SESSION_LIMIT = 10;
-  const DAILY_UPLOAD_LIMIT = 20;
-  const MSG_COOLDOWN_MS = 1200;
-  const HUMAN_PASS_TTL_MS = 15 * 60 * 1000;
-  const now = opts.now || (() => Date.now());
-
-  const lcJson = (data, status = 200, extraHeaders) => {
-    const h = new Headers({
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'no-referrer',
-    });
-    if (extraHeaders) {
-      for (const [k, v] of Object.entries(extraHeaders)) h.append(k, v);
-    }
-    return new Response(JSON.stringify(data), { status, headers: h });
-  };
-
-  const lcStr = (v, n) => String(v == null ? '' : v).slice(0, n);
-  const lcCleanPreview = (v) =>
-    Array.from(String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, ' ').replace(/\s+/g, ' ').trim())
-      .slice(0, 120)
-      .join('');
-
-  const lcCleanName = (v, fallback) => {
-    let s = String(v == null ? '' : v).split(/[\/\\]/).pop() || '';
-    s = s.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff"<>|:*?]/g, '').replace(/\s+/g, ' ').trim();
-    return (s || fallback || 'file').slice(0, 120);
-  };
-
-  const lcFlag = (v) => /^(1|true|yes|on)$/i.test(String(v == null ? '' : v).trim());
-  const lcNormType = (t) => String(t || '').toLowerCase().split(';')[0].trim();
-  const lcSafeType = (t) => Object.prototype.hasOwnProperty.call(TYPE_TO_EXT, lcNormType(t));
-
-  function lcMatchMagic(type, bytes) {
-    if (!bytes || bytes.length < 4) return false;
-    const t = lcNormType(type);
-    const hasFtyp = () => bytes.length >= 8 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
-    if (t === 'image/png') return bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47 && bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A;
-    if (t === 'image/jpeg' || t === 'image/jpg' || t === 'image/pjpeg') return bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF;
-    if (t === 'image/gif') return bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38;
-    if (t === 'image/webp') return bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
-    if (t === 'image/bmp') return bytes[0] === 0x42 && bytes[1] === 0x4D;
-    if (t === 'image/heic' || t === 'image/heif' || t === 'image/avif') return hasFtyp();
-    if (t === 'video/mp4' || t === 'video/quicktime' || t === 'video/x-m4v' || t === 'video/3gpp' || t === 'video/3gpp2') return hasFtyp();
-    if (t === 'video/webm' || t === 'video/x-matroska') return bytes[0] === 0x1A && bytes[1] === 0x45 && bytes[2] === 0xDF && bytes[3] === 0xA3;
-    if (t === 'video/ogg') return bytes[0] === 0x4F && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53;
-    return false;
-  }
-
-  function lcSafePage(p, ownOrigin) {
-    p = lcStr(p, 300).trim();
-    try {
-      const u = new URL(p);
-      if ((u.protocol === 'https:' || u.protocol === 'http:') && u.origin === ownOrigin) {
-        return (u.origin + u.pathname).slice(0, 300);
-      }
-    } catch {}
-    return (ownOrigin + '/').slice(0, 300);
-  }
-
-  function lcIpKey(ip) {
-    ip = String(ip || '').trim().toLowerCase();
-    if (!ip.includes(':')) return ip;
-    let s = ip.split('%')[0];
-    const v4 = s.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
-    if (v4 && /^::(ffff:)?[\d.]+$/.test(s)) return v4[1];
-    if (v4) s = s.slice(0, -v4[1].length) + '0:0';
-    const halves = s.split('::');
-    const head = halves[0] ? halves[0].split(':') : [];
-    let parts = head;
-    if (halves.length > 1) {
-      const tail = halves[1] ? halves[1].split(':') : [];
-      parts = head.concat(Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), tail);
-    }
-    parts = parts.slice(0, 4).map((x) => (parseInt(x || '0', 16) || 0).toString(16));
-    while (parts.length < 4) parts.push('0');
-    return parts.join(':') + '::/64';
-  }
-
-  function lcSafeEqual(a, b) {
-    a = String(a || '');
-    b = String(b || '');
-    if (a.length !== b.length) return false;
-    let x = 0;
-    for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i);
-    return x === 0;
-  }
-
-  function lcRandHex(bytes) {
-    const buf = new Uint8Array(bytes);
-    crypto.getRandomValues(buf);
-    let out = '';
-    for (const b of buf) out += b.toString(16).padStart(2, '0');
-    return out;
-  }
-
-  async function lcSha256(str) {
-    const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(str)));
-    let out = '';
-    for (const b of new Uint8Array(d)) out += b.toString(16).padStart(2, '0');
-    return out;
-  }
-
-  function lcSameOrigin(request, requireProof) {
-    const sfs = request.headers.get('Sec-Fetch-Site');
-    if (sfs && sfs !== 'same-origin') return false;
-    const o = request.headers.get('Origin');
-    const own = new URL(request.url).origin;
-    if (o && o !== own) return false;
-    if (requireProof && !o && sfs !== 'same-origin') return false;
-    return true;
-  }
-
-  function lcReadAuthCookie(request, sid) {
-    const raw = request.headers.get('Cookie') || '';
-    for (const part of raw.split(';')) {
-      const idx = part.indexOf('=');
-      if (idx > 0 && part.slice(0, idx).trim() === chatCookie(sid)) {
-        const val = part.slice(idx + 1).trim();
-        const dot = val.indexOf('.');
-        if (dot > 0) return { sid: val.slice(0, dot), token: val.slice(dot + 1) };
-      }
-    }
-    return { sid: '', token: '' };
-  }
-
-  function lcMakeAuthCookie(sid, token) {
-    return chatCookie(sid) + '=' + sid + '.' + token + '; Path=/api/chat; Max-Age=2592000; HttpOnly; Secure; SameSite=Strict';
-  }
-
-  function lcTokenFor(request, sid) {
-    const hdr = request.headers.get('X-Chat-Token') || '';
-    if (hdr) return hdr;
-    const ck = lcReadAuthCookie(request, sid);
-    if (ck.sid && ck.token && (!sid || ck.sid === sid)) return ck.token;
-    return '';
-  }
-
-  async function getAdminPresence(db) {
-    try {
-      const r = await db.prepare("SELECT last_seen FROM chat_presence WHERE k = 'admin'").first();
-      // A negative timestamp preserves the last heartbeat after explicit logout.
-      const ts = Number(r && r.last_seen);
-      if (Number.isFinite(ts) && ts !== 0) {
-        const age = Math.max(0, now() - Math.abs(ts));
-        return {
-          adminOnline: ts > 0 && age < ONLINE_WINDOW_MS,
-          adminLastSeenMinutesAgo: Math.floor(age / 60000),
-        };
-      }
-    } catch {}
-    return { adminOnline: false, adminLastSeenMinutesAgo: null };
-  }
-
-  async function authSession(db, sid, token) {
-    if (!SID_RE.test(sid) || !TOKEN_RE.test(token)) return { ok: false, exists: false, row: null };
-    const row = await db.prepare('SELECT id, token_hash, status, unread_user FROM chat_sessions WHERE id = ?').bind(sid).first();
-    if (!row) return { ok: true, exists: false, row: null };
-    const hash = await lcSha256(token);
-    if (!lcSafeEqual(hash, row.token_hash)) return { ok: false, exists: true, row: null };
-    return { ok: true, exists: true, row };
-  }
-
-  async function isBlocked(db, rawIp, deviceId, fp) {
-    const conds = [], args = [];
-    const ip = String(rawIp || '').trim().toLowerCase();
-    const ip64 = lcIpKey(ip);
-    if (ip) { conds.push("(type = 'ip' AND value = ?)"); args.push(ip); }
-    if (ip64 && ip64 !== ip) { conds.push("(type = 'ip' AND value = ?)"); args.push(ip64); }
-    const dev = String(deviceId || '').trim().toLowerCase();
-    if (dev) { conds.push("(type = 'device' AND value = ?)"); args.push(dev); }
-    const f = String(fp || '').trim().toLowerCase();
-    if (/^[0-9a-f]{32}$/.test(f)) { conds.push("(type = 'fp' AND value = ?)"); args.push(f); }
-    if (!conds.length) return false;
-    try {
-      const r = await db.prepare('SELECT 1 AS hit FROM blocklist WHERE ' + conds.join(' OR ') + ' LIMIT 1').bind(...args).first();
-      return !!(r && r.hit);
-    } catch {
-      return false;
-    }
-  }
-
-  function lcTurnstileRequired(env) {
-    return !(env && lcFlag(env.TURNSTILE_DISABLED));
-  }
-
-  async function hasHumanPass(db, sid, rawIp) {
-    const ip = lcIpKey(rawIp);
-    if (!sid || !ip) return false;
-    try {
-      const r = await db.prepare('SELECT exp FROM rate_counter WHERE k = ?').bind('chat_hp:' + sid + ':' + ip).first();
-      return !!(r && Number(r.exp) > now());
-    } catch {
-      return false;
-    }
-  }
-
-  async function grantHumanPass(db, sid, rawIp) {
-    const ip = lcIpKey(rawIp);
-    if (!sid || !ip) return;
-    const t = now();
-    try {
-      await db.prepare(
-        'INSERT INTO rate_counter (k, n, last, exp) VALUES (?, 1, ?, ?) ' +
-        'ON CONFLICT(k) DO UPDATE SET n = n + 1, last = excluded.last, exp = excluded.exp'
-      ).bind('chat_hp:' + sid + ':' + ip, t, t + HUMAN_PASS_TTL_MS).run();
-    } catch {}
-  }
-
-  async function verifyTurnstile(token, env, request) {
-    const secret = String((env && env.TURNSTILE_SECRET_KEY) || '').trim();
-    if (!secret) return { ok: false, status: 503, code: 'HUMAN_UNAVAILABLE', error: '人机验证未就绪，请稍后再试' };
-    token = String(token || '').trim();
-    if (!token || token.length > 2048) return { ok: false, status: 400, code: 'HUMAN_REQUIRED', error: '请先完成人机验证后再发送' };
-    try {
-      const fd = new URLSearchParams();
-      fd.set('secret', secret);
-      fd.set('response', token);
-      const ip = request.headers.get('cf-connecting-ip') || '';
-      if (ip) fd.set('remoteip', ip);
-      const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-        method: 'POST',
-        body: fd,
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!r.ok) return { ok: false, status: 503, code: 'HUMAN_UNAVAILABLE', error: '人机验证服务繁忙，请稍后重试' };
-      const j = await r.json().catch(() => null);
-      if (!j || j.success !== true) return { ok: false, status: 403, code: 'HUMAN_FAILED', error: '人机验证未通过，请重新验证后再发送' };
-      const reqHost = new URL(request.url).hostname.toLowerCase();
-      if (j.hostname && String(j.hostname).toLowerCase() !== reqHost) {
-        return { ok: false, status: 403, code: 'HUMAN_FAILED', error: '人机验证域名不匹配，请刷新页面重试' };
-      }
-      return { ok: true };
-    } catch {
-      return { ok: false, status: 503, code: 'HUMAN_UNAVAILABLE', error: '人机验证服务繁忙，请稍后重试' };
-    }
-  }
-
-  async function takeDailyCounter(db, key, limit, cooldownMs, limitMsg, coolMsg) {
-    const t = now();
-    const cutoff = cooldownMs > 0 ? t - cooldownMs : t + 1;
-    try {
-      const got = await db.prepare(
-        'INSERT INTO rate_counter (k, n, last, exp) VALUES (?, 1, ?, ?) ' +
-        'ON CONFLICT(k) DO UPDATE SET n = n + 1, last = excluded.last ' +
-        'WHERE rate_counter.n < ? AND rate_counter.last <= ? RETURNING n'
-      ).bind(key, t, t + 2 * 86400000, limit, cutoff).first();
-      if (got) return { ok: true };
-      const cur = await db.prepare('SELECT n, last FROM rate_counter WHERE k = ?').bind(key).first();
-      if (cur && Number(cur.n) >= limit) return { ok: false, status: 429, error: limitMsg };
-      return { ok: false, status: 429, error: coolMsg };
-    } catch {
-      return { ok: false, status: 503, error: '服务繁忙，请稍后重试' };
-    }
-  }
-
-  async function takeMsgQuota(db, rawIp) {
-    const ip = lcIpKey(rawIp);
-    if (!ip) return { ok: false, status: 503, error: '无法识别客户端，请稍后重试' };
-    const day = new Date(now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-    return takeDailyCounter(db, 'chat:' + ip + ':' + day, DAILY_MSG_LIMIT, MSG_COOLDOWN_MS, '今日发送消息过多，请明天再试', '发送太快了，请稍等一下');
-  }
-
-  async function takeSessionQuota(db, rawIp) {
-    const ip = lcIpKey(rawIp);
-    if (!ip) return { ok: false, status: 503, error: '无法识别客户端，请稍后重试' };
-    const day = new Date(now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-    return takeDailyCounter(db, 'chat_sess:' + ip + ':' + day, DAILY_SESSION_LIMIT, 0, '今日新建对话过多，请明天再试', '操作太频繁，请稍后重试');
-  }
-
-  async function takeUploadQuota(db, rawIp) {
-    const ip = lcIpKey(rawIp);
-    if (!ip) return { ok: false, status: 503, error: '无法识别客户端，请稍后重试' };
-    const day = new Date(now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-    return takeDailyCounter(db, 'chat_up:' + ip + ':' + day, DAILY_UPLOAD_LIMIT, 0, '今日发送图片/视频次数已达上限，请明天再试', '上传太快了，请稍后重试');
-  }
-
-  async function handleStatus(request, env) {
-    const db = env && env.PARSE_DB;
-    if (!db || typeof db.prepare !== 'function') return lcJson({ ok: false, error: '对话服务暂不可用' }, 503);
-    const sp = new URL(request.url).searchParams;
-    const sid = sp.get('sessionId') || '';
-    const token = lcTokenFor(request, sid);
-    const adminPresence = await getAdminPresence(db);
-    const humanRequired = lcTurnstileRequired(env);
-    let unreadUser = 0, sessionStatus = '', exists = false, humanVerified = !humanRequired;
-    if (sid && token) {
-      const auth = await authSession(db, sid, token);
-      if (auth.ok && auth.exists && auth.row) {
-        exists = true;
-        unreadUser = Number(auth.row.unread_user) || 0;
-        sessionStatus = auth.row.status || 'open';
-        if (humanRequired) {
-          humanVerified = await hasHumanPass(db, sid, request.headers.get('cf-connecting-ip') || '');
-        }
-      }
-    }
-    return lcJson({ ok: true, ...adminPresence, unreadUser, sessionStatus, exists, humanRequired, humanVerified });
-  }
-
-  async function handleMessages(request, env) {
-    const db = env && env.PARSE_DB;
-    if (!db || typeof db.prepare !== 'function') return lcJson({ ok: false, error: '对话服务暂不可用' }, 503);
-    const clientIp = request.headers.get('cf-connecting-ip') || '';
-    const fp = request.headers.get('X-Device-Fp') || '';
-    if (await isBlocked(db, clientIp, '', fp)) return lcJson({ ok: false, error: '访问受限' }, 403);
-    const sp = new URL(request.url).searchParams;
-    const sid = sp.get('sessionId') || '';
-    const token = lcTokenFor(request, sid);
-    const afterId = Math.max(0, parseInt(sp.get('afterId') || '0', 10) || 0);
-    const adminPresence = await getAdminPresence(db);
-    const auth = await authSession(db, sid, token);
-    if (!auth.ok) return lcJson({ ok: false, error: '会话校验失败' }, 403);
-    if (!auth.exists) return lcJson({ ok: true, exists: false, ...adminPresence, status: '', messages: [] });
-    const rows = await db.prepare(
-      'SELECT id, sender, body, att_key, att_type, att_name, att_size, created_at FROM chat_messages WHERE session_id = ? AND id > ? ORDER BY id ASC LIMIT 100'
-    ).bind(sid, afterId).all();
-    const list = ((rows && rows.results) || []).map((m) => ({
-      id: Number(m.id),
-      sender: m.sender,
-      body: m.body || '',
-      attKey: m.att_key || '',
-      attType: m.att_type || '',
-      attName: m.att_name || '',
-      attSize: Number(m.att_size) || 0,
-      createdAt: Number(m.created_at) || 0,
-    }));
-    if (Number(auth.row.unread_user) > 0) {
-      try { await db.prepare('UPDATE chat_sessions SET unread_user = 0 WHERE id = ?').bind(sid).run(); } catch {}
-    }
-    return lcJson(
-      { ok: true, exists: true, status: auth.row.status || 'open', ...adminPresence, messages: list },
-      200,
-      { 'Set-Cookie': lcMakeAuthCookie(sid, token) }
-    );
-  }
-
-  async function handleSend(request, env) {
-    if (request.method !== 'POST') return lcJson({ ok: false, error: '方法不支持' }, 405);
-    if (!lcSameOrigin(request, true)) return lcJson({ ok: false, error: '禁止跨站请求' }, 403);
-    const db = env && env.PARSE_DB;
-    if (!db || typeof db.prepare !== 'function') return lcJson({ ok: false, error: '对话服务暂不可用' }, 503);
-
-    const ct = (request.headers.get('content-type') || '').toLowerCase();
-    const isMultipart = ct.includes('multipart/form-data');
-    const isJsonReq = ct.includes('application/json');
-    if (!isMultipart && !isJsonReq) return lcJson({ ok: false, error: '请求格式错误' }, 415);
-
-    const declaredLen = Number(request.headers.get('content-length') || 0);
-    if (Number.isFinite(declaredLen) && declaredLen > (isMultipart ? FORM_BODY_MAX : JSON_BODY_MAX)) {
-      return lcJson({ ok: false, error: '请求内容过大' }, 413);
-    }
-
-    const ownOrigin = new URL(request.url).origin;
-    let sid = '', token = request.headers.get('X-Chat-Token') || '', body = '', page = '', deviceId = '', file = null;
-    let tsToken = request.headers.get('X-Turnstile-Token') || '';
-    if (isMultipart) {
-      let form;
-      try { form = await request.formData(); } catch { return lcJson({ ok: false, error: '请求格式错误' }, 400); }
-      sid = lcStr(form.get('sessionId'), 80).trim();
-      if (!token) token = lcStr(form.get('token'), 120).trim();
-      body = lcStr(form.get('body'), BODY_MAX + 1).trim();
-      page = lcSafePage(form.get('page'), ownOrigin);
-      deviceId = lcStr(form.get('deviceId'), 64).trim();
-      if (!tsToken) tsToken = lcStr(form.get('cf-turnstile-response') || form.get('turnstile'), 2048).trim();
-      const f = form.get('image');
-      if (f && typeof f !== 'string' && f.size > 0) file = f;
-    } else {
-      let jsonBody;
-      try { jsonBody = await request.json(); } catch { return lcJson({ ok: false, error: '请求格式错误' }, 400); }
-      if (!jsonBody || typeof jsonBody !== 'object') return lcJson({ ok: false, error: '请求格式错误' }, 400);
-      sid = lcStr(jsonBody.sessionId, 80).trim();
-      if (!token) token = lcStr(jsonBody.token, 120).trim();
-      body = lcStr(jsonBody.body, BODY_MAX + 1).trim();
-      page = lcSafePage(jsonBody.page, ownOrigin);
-      deviceId = lcStr(jsonBody.deviceId, 64).trim();
-      if (!tsToken) tsToken = lcStr(jsonBody.turnstile || jsonBody['cf-turnstile-response'], 2048).trim();
-    }
-    const guest = request.headers.get('X-Chat-Entry') === 'welcome';
-    if (sid && guest !== sid.startsWith(GUEST_PREFIX)) {
-      return lcJson({ ok: false, error: '对话已切换，请重新打开' }, 403);
-    }
-    if (!token && sid) token = lcTokenFor(request, sid);
-
-    if (!body && !file) return lcJson({ ok: false, error: '请先输入消息或选择图片/视频' }, 400);
-    if (body.length > BODY_MAX) return lcJson({ ok: false, error: '消息太长，请精简到 2000 字以内' }, 400);
-
-    let attType = '';
-    if (file) {
-      attType = lcNormType(file.type);
-      if (!lcSafeType(attType)) return lcJson({ ok: false, error: '目前只支持发送常见格式的图片和视频' }, 400);
-      if (file.size > FILE_MAX) return lcJson({ ok: false, error: '单个文件不能超过 20MB' }, 400);
-      if (!env.FEEDBACK_BUCKET) return lcJson({ ok: false, error: '附件功能暂未启用' }, 500);
-      let headBytes;
-      try { headBytes = new Uint8Array(await file.slice(0, 16).arrayBuffer()); } catch { headBytes = null; }
-      if (!lcMatchMagic(attType, headBytes)) {
-        return lcJson({ ok: false, error: '文件内容与所选图片/视频格式不符，已拒绝上传' }, 400);
-      }
-    }
-
-    const clientIp = request.headers.get('cf-connecting-ip') || '';
-    const fp = request.headers.get('X-Device-Fp') || '';
-    if (await isBlocked(db, clientIp, deviceId, fp)) return lcJson({ ok: false, error: '访问受限' }, 403);
-
-    let activeSid = '';
-    if (sid && token) {
-      const auth = await authSession(db, sid, token);
-      if (!auth.ok) return lcJson({ ok: false, error: '会话校验失败，请刷新页面重试' }, 403);
-      if (auth.exists) activeSid = sid;
-    }
-
-    // 发信息前人机验证：新会话必验；已有会话若 15 分钟内同 IP 已通过则免重复点，否则必须重新验证
-    let verifiedNow = false;
-    if (lcTurnstileRequired(env)) {
-      const hasPass = activeSid ? await hasHumanPass(db, activeSid, clientIp) : false;
-      if (!hasPass) {
-        const vr = await verifyTurnstile(tsToken, env, request);
-        if (!vr.ok) return lcJson({ ok: false, code: vr.code, error: vr.error }, vr.status);
-        verifiedNow = true;
-      }
-    }
-
-    const quota = await takeMsgQuota(db, clientIp);
-    if (!quota.ok) return lcJson({ ok: false, error: quota.error }, quota.status || 429);
-
-    if (!activeSid) {
-      const sq = await takeSessionQuota(db, clientIp);
-      if (!sq.ok) return lcJson({ ok: false, error: sq.error }, sq.status || 429);
-    }
-    if (file) {
-      const uq = await takeUploadQuota(db, clientIp);
-      if (!uq.ok) return lcJson({ ok: false, error: uq.error }, uq.status || 429);
-    }
-
-    const t = now();
-    let newToken = '';
-    let created = false;
-    if (!activeSid) {
-      activeSid = (guest ? GUEST_PREFIX : 'ch_') + t.toString(36) + '_' + lcRandHex(8);
-      newToken = lcRandHex(24);
-      const tokenHash = await lcSha256(newToken);
-      const cf = request.cf || {};
-      const country = lcStr(cf.country, 8).toUpperCase().replace(/[^A-Z]/g, '');
-      const region = lcStr(cf.region, 60);
-      const city = lcStr(cf.city, 60);
-      const ua = lcStr(request.headers.get('user-agent'), 200);
-      await db.prepare(
-        'INSERT INTO chat_sessions (id, token_hash, site, page, ip, country, region, city, device_id, ua, status, unread_admin, unread_user, last_msg, last_sender, last_msg_at, created_at, updated_at) ' +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 0, 0, '', '', 0, ?, ?)"
-      ).bind(activeSid, tokenHash, SAFE_SITE, page, lcStr(clientIp, 64), country, region, city, deviceId, ua, t, t).run();
-      created = true;
-    }
-
-    if (verifiedNow) await grantHumanPass(db, activeSid, clientIp);
-
-    let attKey = '', attName = '', attSize = 0;
-    if (file) {
-      const ext = TYPE_TO_EXT[attType] || 'bin';
-      attKey = 'chat/' + activeSid + '/' + t + '_' + lcRandHex(4) + '.' + ext;
-      attName = lcCleanName(file.name, 'file.' + ext);
-      attSize = Number(file.size) || 0;
-      try {
-        await env.FEEDBACK_BUCKET.put(attKey, file.stream(), { httpMetadata: { contentType: attType } });
-      } catch {
-        if (created) { try { await db.prepare('DELETE FROM chat_sessions WHERE id = ?').bind(activeSid).run(); } catch {} }
-        return lcJson({ ok: false, error: '附件上传失败，请稍后重试' }, 500);
-      }
-    }
-
-    let msgId = 0;
-    try {
-      const ins = await db.prepare(
-        "INSERT INTO chat_messages (session_id, sender, body, att_key, att_type, att_name, att_size, created_at) VALUES (?, 'user', ?, ?, ?, ?, ?, ?) RETURNING id"
-      ).bind(activeSid, body, attKey, attType, attName, attSize, t).first();
-      msgId = Number(ins && ins.id) || 0;
-      const preview = lcCleanPreview(body || (attKey ? (attType.startsWith('video/') ? '[视频]' : '[图片]') : ''));
-      await db.prepare(
-        "UPDATE chat_sessions SET status = 'open', unread_admin = unread_admin + 1, last_msg = ?, last_sender = 'user', last_msg_at = ?, updated_at = ? WHERE id = ?"
-      ).bind(preview, t, t, activeSid).run();
-    } catch {
-      if (attKey) { try { await env.FEEDBACK_BUCKET.delete(attKey); } catch {} }
-      return lcJson({ ok: false, error: '消息保存失败，请稍后重试' }, 500);
-    }
-
-    const adminPresence = await getAdminPresence(db);
-    const cookieToken = newToken || token;
-    return lcJson(
-      {
-        ok: true,
-        sessionId: activeSid,
-        ...(newToken ? { token: newToken } : {}),
-        ...adminPresence,
-        humanVerified: true,
-        message: { id: msgId, sender: 'user', body, attKey, attType, attName, attSize, createdAt: t },
-      },
-      200,
-      cookieToken ? { 'Set-Cookie': lcMakeAuthCookie(activeSid, cookieToken) } : undefined
-    );
-  }
-
-  async function handleFile(request, env) {
-    if (request.method !== 'GET') return new Response('方法不支持', { status: 405 });
-    const db = env && env.PARSE_DB;
-    if (!db || !env.FEEDBACK_BUCKET) return new Response('未绑定存储', { status: 500 });
-    const clientIp = request.headers.get('cf-connecting-ip') || '';
-    if (await isBlocked(db, clientIp, '', request.headers.get('X-Device-Fp') || '')) {
-      return new Response('访问受限', { status: 403 });
-    }
-    const sp = new URL(request.url).searchParams;
-    const key = sp.get('key') || '';
-    const sid = sp.get('sid') || '';
-    const token = lcTokenFor(request, sid);
-    const m = key.match(/^chat\/(ch_[a-z0-9_]{6,64})\/[A-Za-z0-9._-]{1,120}$/);
-    if (!m || m[1] !== sid || key.includes('..')) return new Response('参数错误', { status: 400 });
-    const auth = await authSession(db, sid, token);
-    if (!auth.ok || !auth.exists) return new Response('无权访问', { status: 403 });
-    let range = null;
-    const rm = (request.headers.get('Range') || '').match(/^bytes=(\d*)-(\d*)$/);
-    if (rm && (rm[1] || rm[2])) {
-      if (rm[1]) { range = { offset: Number(rm[1]) }; if (rm[2]) range.length = Number(rm[2]) - Number(rm[1]) + 1; }
-      else range = { suffix: Number(rm[2]) };
-      if (range.length !== undefined && !(range.length > 0)) range = null;
-    }
-    let obj;
-    try { obj = await env.FEEDBACK_BUCKET.get(key, range ? { range } : undefined); }
-    catch { range = null; obj = await env.FEEDBACK_BUCKET.get(key); }
-    if (!obj) return new Response('文件不存在', { status: 404 });
-    const type = lcNormType(obj.httpMetadata && obj.httpMetadata.contentType);
-    const h = new Headers({
-      'Accept-Ranges': 'bytes',
-      'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'none'; sandbox",
-      'Cross-Origin-Resource-Policy': 'same-origin',
-      'Referrer-Policy': 'no-referrer',
-      'Cache-Control': 'private, max-age=300',
-    });
-    if (lcSafeType(type)) {
-      h.set('Content-Type', type);
-    } else {
-      h.set('Content-Type', 'application/octet-stream');
-      h.set('Content-Disposition', 'attachment; filename="file.bin"');
-    }
-    let status = 200;
-    if (range && obj.range && obj.size) {
-      const r = obj.range;
-      const start = r.suffix !== undefined ? Math.max(0, obj.size - r.suffix) : (r.offset || 0);
-      const len = r.suffix !== undefined ? obj.size - start : (r.length !== undefined ? r.length : obj.size - start);
-      const end = Math.min(obj.size - 1, start + len - 1);
-      if (start >= obj.size) return new Response('范围无效', { status: 416, headers: { 'Content-Range': 'bytes */' + obj.size } });
-      status = 206;
-      h.set('Content-Range', 'bytes ' + start + '-' + end + '/' + obj.size);
-      h.set('Content-Length', String(end - start + 1));
-    } else if (obj.size) h.set('Content-Length', String(obj.size));
-    return new Response(obj.body, { status, headers: h });
-  }
-
-  async function handle(request, env) {
-    const url = new URL(request.url);
-    const p = url.pathname;
-    if (p === '/api/chat/status' && request.method === 'GET') return handleStatus(request, env);
-    if (p === '/api/chat/messages' && request.method === 'GET') return handleMessages(request, env);
-    if (p === '/api/chat/send') return handleSend(request, env);
-    if (p === '/api/chat/file') return handleFile(request, env);
-    return null;
-  }
-
-  return { handle };
-}
-const feedbackChat = /* @__PURE__ */ createLiveChat('deepseek');
+const GAME_ROUTES = createGameRoutes({adminAuth, hasSensitiveWords});
 
 export default {
   async fetch(request, env, ctx) {
-    if (GAME_ADMIN_RE.test(new URL(request.url).pathname)) {
-      const g = await gameAdminGate(request, env);
+    const url = new URL(request.url);
+    if (GAME_ADMIN_RE.test(url.pathname)) {
+      const g = await gameAdminGate(request, env, url);
       if (g.resp) return gameAdminCors(g.resp, g);
-      return gameAdminCors(await routeRequest(request, env, ctx), g);
+      return gameAdminCors(await routeRequest(request, env, ctx, url), g);
     }
-    return routeRequest(request, env, ctx);
+    return routeRequest(request, env, ctx, url);
   },
 };
 
-async function routeRequest(request, env, ctx) {
-    const url = new URL(request.url);
-    if (url.pathname.startsWith('/api/chat/')) {
-      const feedback = await feedbackChat.handle(request, env);
-      if (feedback) return feedback;
+// 精确方法优先。多方法端点保留处理函数本身的鉴权、方法检查和错误响应。
+const API_ROUTES = new Map([
+  ['POST /api/auth', handleAuth],
+  ['POST /api/chat', handleChat],
+  ['POST /api/chat-load', handleChatLoad],
+  ['GET /api/chat-load/history', handlePressureHistory],
+  ['GET /api/user/balance', handleWeeklyBalance],
+  ['GET /api/convs', handleConvsList],
+  ['GET /api/conv', handleConvGet],
+  ['POST /api/conv', handleConvSave],
+  ['DELETE /api/conv', handleConvDelete],
+  ['GET /api/chat/status', liveChat.handleStatus],
+  ['GET /api/chat/messages', liveChat.handleMessages],
+  ['GET /api/feedback', handleFeedbackList],
+  ['DELETE /api/feedback', handleFeedbackDelete],
+  ['GET /api/kv-health', handleKvHealth],
+  ['POST /api/admin/delete-user', handleAdminDeleteUser],
+  ['DELETE /api/admin/feedbacks', handleAdminFeedbackDelete],
+]);
+
+function privateAction(handler, failure, method) {
+  return async (request, env) => {
+    if (method && request.method !== method) return json({ok:false,error:'请求方法错误'},405);
+    let response;
+    try { response = await handler(request, env); }
+    catch (error) {
+      if (!failure) throw error;
+      response = json({ok:false, error:failure},503);
     }
-    if (url.pathname === '/api/chat' && request.method === 'POST') return handleChat(request, env, ctx);
-    if (url.pathname === '/api/chat-load' && request.method === 'POST') return handleChatLoad(request, env, ctx);
-    if (url.pathname === '/api/chat-load/sample') return handlePressureSample(request, env);
-    if (url.pathname === '/api/chat-load/history' && request.method === 'GET') return handlePressureHistory(request, env);
-    if (url.pathname === '/api/user/balance' && request.method === 'GET') return handleWeeklyBalance(request, env);
-    if (url.pathname === '/api/user/reset-card' || url.pathname === '/api/admin/reset-cards') {
-      const handler = url.pathname === '/api/user/reset-card' ? handleResetCard : handleAdminResetCards;
-      let response;
-      try { response = await handler(request,env); }
-      catch { response = json({ok:false,error:'操作结果暂时无法确认，请刷新核对剩余张数'},503); }
-      response.headers.set('Cache-Control','private, no-store');
-      return response;
+    response.headers.set('Cache-Control','private, no-store');
+    return response;
+  };
+}
+
+const cardError = '操作结果暂时无法确认，请刷新核对剩余张数';
+const voteError = '消息评价暂时不可用，请稍后重试';
+const PATH_ROUTES = new Map([
+  ['/api/chat-load/sample', handlePressureSample],
+  ['/api/chat/send', liveChat.handleSend],
+  ['/api/chat/file', liveChat.handleFile],
+  ['/api/user/reset-card', privateAction(handleResetCard, cardError)],
+  ['/api/user/delete', privateAction(handleDeleteOwnAccount)],
+  ['/api/reply-vote', privateAction(handleReplyVote, voteError, 'POST')],
+  ['/api/admin/reply-votes', privateAction(handleAdminVotes, voteError, 'GET')],
+  ['/api/admin/reset-cards', privateAction(handleAdminResetCards, cardError)],
+  ['/api/admin/login', handleAdminLogin],
+  ['/api/admin/logout', handleAdminLogout],
+  ['/api/admin/users', handleAdminUsers],
+  ['/api/admin/reconcile', handleAdminReconcile],
+  ['/api/admin/user-convs', handleAdminUserConvs],
+  ['/api/admin/conv', handleAdminConvView],
+  ['/api/admin/feedbacks', handleAdminFeedbacks],
+  ['/api/admin/blacklist', handleAdminBlacklist],
+  ['/api/admin/bans', handleAdminBans],
+  ['/api/admin/ban', handleAdminBan],
+  ['/api/admin/sysprompt', handleAdminSysprompt],
+  ['/api/admin/model-health', handleModelHealth],
+  ['/api/admin/balance', handleAdminBalance],
+  ['/api/admin/pricing', handleAdminPricing],
+  ['/api/admin/feedback-file', handleAdminFeedbackFile],
+  ['/admin', serveAdminPage],
+  ['/admin.html', serveAdminPage],
+  ['/admin/', serveAdminPage],
+]);
+
+async function routeRequest(request, env, ctx, url) {
+  const key = request.method + ' ' + url.pathname;
+  const handler = API_ROUTES.get(key) || PATH_ROUTES.get(url.pathname);
+  if (handler) return handler(request, env, ctx);
+  if (url.pathname === '/api/pricing-period' && request.method === 'GET') return handlePricingPeriod(env, url.searchParams.get('rates') === '1');
+  if (url.pathname === '/api/turnstile-key') {
+    return json({ ok: true, siteKey: (env.TURNSTILE_SITE_KEY || '').trim() });
+  }
+  if (url.pathname === '/api/feedback' && request.method === 'OPTIONS') {
+    // 预检：只给允许的来源回显 Origin（不再用 *）
+    const oi = feedbackOrigin(request, env);
+    return feedbackCors(new Response(null, { status: oi.allowed ? 204 : 403, headers: {
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Max-Age': '86400',
+    }}), oi);
+  }
+  if (url.pathname === '/api/feedback' && request.method === 'POST') {
+    const oi = feedbackOrigin(request, env);
+    return feedbackCors(await handleFeedbackSubmit(request, env, oi), oi);
+  }
+  // 所有 /api/* 的 CORS 预检统一放行（含后台管理接口，否则跨域 POST 会被浏览器直接拦截）
+  if (url.pathname.startsWith('/api/') && request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Max-Age': '86400',
+    }});
+  }
+  const gameHandler = GAME_ROUTES.get(key);
+  if (gameHandler) {
+    let response;
+    try { response = await gameHandler(request, env); }
+    catch (error) {
+      if (!(error instanceof WordListUnavailable)) throw error;
+      response = error.response();
     }
-    if (url.pathname === '/api/user/delete') {
-      const response = await handleDeleteOwnAccount(request, env);
-      response.headers.set('Cache-Control','private, no-store');
-      return response;
-    }
-    if (url.pathname === '/api/auth' && request.method === 'POST') return handleAuth(request, env);
-    if (url.pathname === '/api/reply-vote' || url.pathname === '/api/admin/reply-votes') {
-      const admin = url.pathname === '/api/admin/reply-votes';
-      if (request.method !== (admin ? 'GET' : 'POST')) return json({ok:false,error:'请求方法错误'},405);
-      let response;
-      try { response = await (admin ? handleAdminVotes : handleReplyVote)(request,env); }
-      catch { response = json({ok:false,error:'消息评价暂时不可用，请稍后重试'},503); }
-      response.headers.set('Cache-Control','private, no-store');
-      return response;
-    }
-    if (url.pathname === '/api/convs' && request.method === 'GET') return handleConvsList(request, env);
-    if (url.pathname === '/api/conv' && request.method === 'GET') return handleConvGet(request, env);
-    if (url.pathname === '/api/conv' && request.method === 'POST') return handleConvSave(request, env);
-    if (url.pathname === '/api/conv' && request.method === 'DELETE') return handleConvDelete(request, env);
-    if (url.pathname === '/api/admin/login') return handleAdminLogin(request, env);
-    if (url.pathname === '/api/admin/logout') return handleAdminLogout(request);
-    if (url.pathname === '/api/admin/users') return handleAdminUsers(request, env);
-    if (url.pathname === '/api/admin/reconcile') return handleAdminReconcile(request, env);
-    if (url.pathname === '/api/admin/user-convs') return handleAdminUserConvs(request, env);
-    if (url.pathname === '/api/admin/conv') return handleAdminConvView(request, env);
-    if (url.pathname === '/api/admin/delete-user' && request.method === 'POST') return handleAdminDeleteUser(request, env);
-    if (url.pathname === '/api/admin/feedbacks' && request.method === 'DELETE') return handleAdminFeedbackDelete(request, env);
-    if (url.pathname === '/api/admin/feedbacks') return handleAdminFeedbacks(request, env);
-    if (url.pathname === '/api/admin/blacklist') return handleAdminBlacklist(request, env);
-    if (url.pathname === '/api/admin/bans') return handleAdminBans(request, env);
-    if (url.pathname === '/api/admin/ban') return handleAdminBan(request, env);
-    if (url.pathname === '/api/admin/sysprompt') return handleAdminSysprompt(request, env);
-    if (url.pathname === '/api/admin/model-health') return handleModelHealth(request, env);
-    if (url.pathname === '/api/admin/balance') return handleAdminBalance(request, env);
-    if (url.pathname === '/api/admin/pricing') return handleAdminPricing(request, env);
-    if (url.pathname === '/api/admin/feedback-file') return handleAdminFeedbackFile(request, env);
-    if (url.pathname === '/admin' || url.pathname === '/admin.html' || url.pathname === '/admin/') return serveAdminPage(request, env);
-    if (url.pathname === '/api/pricing-period' && request.method === 'GET') return handlePricingPeriod(env, url.searchParams.get('rates') === '1');
-    if (url.pathname === '/api/turnstile-key') {
-      return json({ ok: true, siteKey: (env.TURNSTILE_SITE_KEY || '').trim() });
-    }
-    if (url.pathname === '/api/feedback' && request.method === 'OPTIONS') {
-      // 预检：只给允许的来源回显 Origin（不再用 *）
-      const oi = feedbackOrigin(request, env);
-      return feedbackCors(new Response(null, { status: oi.allowed ? 204 : 403, headers: {
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type',
-        'Access-Control-Max-Age': '86400',
-      }}), oi);
-    }
-    if (url.pathname === '/api/feedback' && request.method === 'POST') {
-      const oi = feedbackOrigin(request, env);
-      return feedbackCors(await handleFeedbackSubmit(request, env, oi), oi);
-    }
-    if (url.pathname === '/api/kv-health' && request.method === 'GET') {
-      return handleKvHealth(request, env);
-    }
-    // 所有 /api/* 的 CORS 预检统一放行（含后台管理接口，否则跨域 POST 会被浏览器直接拦截）
-    if (url.pathname.startsWith('/api/') && request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type',
-        'Access-Control-Max-Age': '86400',
-      }});
-    }
-    const gameHandler = GAME_ROUTES.get(request.method + ' ' + url.pathname);
-    if (gameHandler) {
-      let response;
-      try { response = await gameHandler(request, env); }
-      catch (error) {
-        if (!(error instanceof WordListUnavailable)) throw error;
-        response = error.response();
-      }
-      const headers = new Headers(response.headers);
-      headers.set('Access-Control-Allow-Origin', '*');
-      return new Response(response.body, { status: response.status, headers });
-    }
-    if (url.pathname === '/api/feedback' && request.method === 'GET') return handleFeedbackList(request, env);
-    if (url.pathname === '/api/feedback' && request.method === 'DELETE') return handleFeedbackDelete(request, env);
-    if (url.pathname.startsWith('/api/fb-file/')) return handleFeedbackFile(request, env);
-    if (url.pathname === '/bg-closure-v2.jpg') {
-      // 带版本号的背景图：长缓存，换图时改文件名
-      const ar = await env.ASSETS.fetch(request);
-      if (ar.status === 304) return ar;
-      if (ar.status === 404 || ((ar.status === 200 || ar.status === 206) && !/^image\//.test(ar.headers.get('content-type') || ''))) return new Response('Not found', { status: 404 });
-      if (ar.status !== 200 && ar.status !== 206) return ar;
-      const h = new Headers(ar.headers);
-      h.set('Cache-Control', 'public, max-age=31536000, immutable');
-      return new Response(ar.body, { status: ar.status, headers: h });
-    }
-    if ((request.method === 'GET' || request.method === 'HEAD') &&
-        (url.pathname.startsWith('/dsh-closure/assets/') || url.pathname.startsWith('/fonts/'))) {
-      const ar = await env.ASSETS.fetch(request);
-      if (ar.status !== 200 && ar.status !== 206) return ar;
-      const h = new Headers(ar.headers);
-      h.set('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
-      return new Response(ar.body, { status: ar.status, headers: h });
-    }
-    return env.ASSETS.fetch(request);
+    const headers = new Headers(response.headers);
+    headers.set('Access-Control-Allow-Origin', '*');
+    return new Response(response.body, { status: response.status, headers });
+  }
+  if (url.pathname.startsWith('/api/fb-file/')) return handleFeedbackFile(request, env);
+  return serveStatic(request, env, url.pathname);
+}
+
+// Pages 没有 404.html 时会把缺失的文件回退为首页。开发目录和后端文件不应返回网页。
+async function serveStatic(request, env, path) {
+  if (/^\/(?:tests|docs|scripts|workers|server|\.github|_worker\.js)(?:\/|$)/.test(path) ||
+      path === '/brake-sensitive-words.txt' || path === '/admin-base.css') {
+    return new Response('Not found', {status:404});
+  }
+  if (path === '/bg-closure-v2.jpg') {
+    // 带版本号的背景图：长缓存，换图时改文件名
+    const ar = await env.ASSETS.fetch(request);
+    if (ar.status === 304) return ar;
+    if (ar.status === 404 || ((ar.status === 200 || ar.status === 206) && !/^image\//.test(ar.headers.get('content-type') || ''))) return new Response('Not found', { status: 404 });
+    if (ar.status !== 200 && ar.status !== 206) return ar;
+    const h = new Headers(ar.headers);
+    h.set('Cache-Control', 'public, max-age=31536000, immutable');
+    return new Response(ar.body, { status: ar.status, headers: h });
+  }
+  if ((request.method === 'GET' || request.method === 'HEAD') &&
+      (path.startsWith('/dsh-closure/assets/') || path.startsWith('/fonts/'))) {
+    const ar = await env.ASSETS.fetch(request);
+    if (ar.status !== 200 && ar.status !== 206) return ar;
+    const h = new Headers(ar.headers);
+    h.set('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+    return new Response(ar.body, { status: ar.status, headers: h });
+  }
+  return env.ASSETS.fetch(request);
 }

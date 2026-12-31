@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {setImmediate as tick} from 'node:timers/promises';
-const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
-const section=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)+a.length));
+const source=['messages', 'account'].map(name =>
+  readFileSync(new URL('../client/' + name + '.js', import.meta.url), 'utf8')).join('\n');
+const section=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)+a.length));
 const monday=Date.parse('2027-01-04T00:00:00+08:00');
 function data(time,remaining=0,estimated=false) {
   return {ok:true,serverTime:time,resetsAt:time<monday?monday:monday+604800000,

@@ -1,11 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import { loadWorker } from './worker-module.mjs';
 import {makeD1} from './d1-shim.mjs';
 
-const source=readFileSync(new URL('../_worker.js',import.meta.url),'utf8');
-const load=n=>import('data:text/javascript;base64,'+Buffer.from(source+
-  '\nexport {ensureConvDb, deleteAccounts, storeActual, projectWeekly, finishWeekly, recoverWeekly, foldRetired, settlePending};').toString('base64')+'#'+n);
+const load = id => loadWorker('ensureConvDb, deleteAccounts, storeActual, projectWeekly, finishWeekly, recoverWeekly, foldRetired, settlePending', id);
 const workers=await Promise.all(Array.from({length:16},(_,i)=>load(i)));
 const [a,b]=workers;
 const start=Date.parse('2027-01-03T23:59:59+08:00');

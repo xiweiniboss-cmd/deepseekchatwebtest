@@ -33,7 +33,7 @@ test('桌宠静态资源响应头带长缓存与 stale-while-revalidate', async 
 
 test('两页共用的版本化壁纸只缓存有效的图片响应', async () => {
   const image = '/bg-closure-v2.jpg';
-  for (const file of ['index.html','admin-closure.css']) {
+  for (const file of ['closure-on-cola.css','admin-closure.css']) {
     assert.ok(fs.readFileSync(new URL('../'+file,import.meta.url),'utf8').includes(image));
   }
   for (const status of [200,206,304,404]) {
@@ -47,13 +47,13 @@ test('两页共用的版本化壁纸只缓存有效的图片响应', async () =>
 });
 
 async function runPetHarness({
-  safariSprite = false, warm = true, connection = {}, canvasFallback = false,
+  safariSprite = false, warm = true, connection = {}, canvasFallback = false, delayVideo,
   storage = new Map(), startupNotice = 'off',
 } = {}) {
   const code = fs.readFileSync(new URL('../dsh-closure-pet.web.js', import.meta.url), 'utf8');
   const listeners = new Map();
   const docListeners = new Map();
-  const requests = [], images = [], intervals = [];
+  const requests = [], images = [], intervals = [], revoked = [];
   let loadCalls = 0;
   let decodeCalls = 0;
   let fetchCalls = 0;
@@ -248,7 +248,7 @@ async function runPetHarness({
     location: { href: 'https://deepseekchatkele.pages.dev/', search: '' },
     URL: class extends URL {
       static createObjectURL() { return 'blob:https://deepseekchatkele.pages.dev/' + (++fetchCalls); }
-      static revokeObjectURL() {}
+      static revokeObjectURL(url) { revoked.push(url); }
     },
     Response,
     Request,
@@ -295,6 +295,7 @@ async function runPetHarness({
       }
       if (/\.(webm|mp4|ogg)$/.test(u)) {
         assert.equal(init && init.cache, 'force-cache', '静态音视频应走浏览器缓存而非 no-store');
+        if (delayVideo && !u.endsWith('.ogg')) return delayVideo();
         return Promise.resolve(new Response(new Uint8Array([1, 2, 3, 4])));
       }
       return Promise.resolve(new Response('{}'));
@@ -350,6 +351,7 @@ async function runPetHarness({
       }
     },
     getLoadCalls: () => loadCalls,
+    getBlobCount: () => fetchCalls, revoked,
     getDecodeCalls: () => decodeCalls,
   };
 }
@@ -584,4 +586,21 @@ test('分析命中测试的 13824 个单元与发布版遮罩逐位一致，透�
   assert.equal(createHash('sha256').update(cells).digest('hex'), '6f9941ee4af507983fe22a60fb88589f665c0fe5d44fa990a77898ae588f5929');
   assert.equal(api.hitTest(x-1, y), false);
   assert.equal(api.hitTest(x+w, y+h), false);
+});
+
+test('销毁播放器释放已加载的视频，迟到的资源不会再创建 Blob URL', async () => {
+  for (const canvasFallback of [false,true]) {
+    const options = {safariSprite:canvasFallback, canvasFallback, warm:false};
+    const loaded = await runPetHarness(options);
+    assert.equal(loaded.getBlobCount(), canvasFallback ? 2 : 1);
+    loaded.api.dispose();
+    assert.equal(new Set(loaded.revoked).size, loaded.getBlobCount());
+    const pending = [];
+    const late = await runPetHarness({...options, delayVideo:() => new Promise(r => pending.push(r))});
+    assert.equal(pending.length, canvasFallback ? 2 : 1);
+    late.api.dispose();
+    for (const resolve of pending) resolve(new Response('video'));
+    await late.settleAsync();
+    assert.equal(late.getBlobCount(),0);
+  }
 });

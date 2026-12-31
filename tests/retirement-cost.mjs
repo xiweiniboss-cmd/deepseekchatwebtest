@@ -1,3 +1,4 @@
+import { loadWorker } from './worker-module.mjs';
 // From the compatibility worktree, Node 24 + local Miniflare 4. No service bindings.
 import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
@@ -8,8 +9,8 @@ const {Miniflare}=createRequire(import.meta.url)(process.env.MINIFLARE_MODULE ||
 const origin='https://local.test';
 for (const version of ['9735ad0','e596294','fixed','e90a7dd']) {
   const src=version==='fixed'?readFileSync('_worker.js','utf8'):execFileSync('git',['show',version+':_worker.js'],{encoding:'utf8'});
-  const expose=version==='9735ad0'?'export {recordUsage};':version==='e90a7dd'?'':'export {finishWeekly};';
-  const mod=await import('data:text/javascript;base64,'+Buffer.from(src+'\n'+expose).toString('base64'));
+  const expose=version==='9735ad0'?'recordUsage':version==='e90a7dd'?'':'finishWeekly';
+  const mod = await loadWorker(expose, version, src);
   const main=!!mod.ACCOUNT_SCHEMA;
   const mf=new Miniflare({modules:true,script:'export default {fetch(){return new Response()}}',
     compatibilityDate:'2025-09-01',d1Databases:['DB']});

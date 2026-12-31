@@ -5,7 +5,8 @@ import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {setImmediate as tick} from 'node:timers/promises';
 
-const page=process.env.COMPARE_MAIN==='1' ? execFileSync('git',['show','e90a7dd:index.html'],{encoding:'utf8'}) : readFileSync(new URL('../index.html',import.meta.url),'utf8');
+const page=process.env.COMPARE_MAIN==='1' ? execFileSync('git',['show','e90a7dd:index.html'],{encoding:'utf8'}) : ['account', 'history'].map(name =>
+  readFileSync(new URL('../client/' + name + '.js', import.meta.url), 'utf8')).join('\n');
 function section(start,end) {
   const i=page.indexOf(start), j=page.indexOf(end,i+1);
   assert.ok(i>=0 && j>i);
