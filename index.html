@@ -367,7 +367,7 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
 </style>
 
 <link rel="stylesheet" href="closure-on-cola.css?v=20261230-rail">
-<link rel="stylesheet" href="/welcome/entry.css?v=7">
+<link rel="stylesheet" href="/welcome/entry.css?v=8">
 <link rel="stylesheet" href="/pet-feedback.css?v=20261227-guest">
 </head>
 <body>
@@ -592,7 +592,7 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
 
   <div id="entryTour" hidden>
     <div id="entryPages" role="region" tabindex="0" aria-label="网站介绍">
-      <section class="entry-page" aria-labelledby="entryHello" data-label="认识可乐站" data-art="whale" data-greeting="博士，欢迎光临！">
+      <section class="entry-page" aria-labelledby="entryHello" data-label="认识可乐站" data-step="初见" data-art="whale" data-greeting="博士，欢迎光临！">
         <div class="entry-art" aria-hidden="true"></div>
         <aside id="entryHoliday" hidden>
           <svg width="22" height="22" viewBox="0 0 20 20" aria-hidden="true" shape-rendering="crispEdges">
@@ -604,32 +604,44 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
           <strong>圣诞节限时福利</strong><span>每周额度 <b>×10</b></span><time datetime="2027-01-01T00:00:00+08:00">至 12 月 31 日</time>
         </aside>
         <div class="entry-copy">
-          <h2 id="entryHello">你好，<br>这里是<span>可乐站</span></h2>
-          <p>和 DeepSeek 聊天、写作、解题。<br>遇到看不懂的图，发上来一起研究。</p>
-          <button class="entry-primary entry-next" type="button">开始探索</button>
+          <div class="entry-kicker"><i aria-hidden="true"></i>DeepSeek 对话空间</div>
+          <h2 id="entryHello">欢迎来到<br><span>可乐站</span></h2>
+          <p>写文章、解难题，或是随便聊聊。<br>也可以发张图，让 DeepSeek 和你一起看。</p>
+          <div class="entry-links">
+            <button class="entry-primary entry-next" type="button">开始探索</button>
+            <button id="entryPricing" type="button">模型与计费<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+          </div>
         </div>
       </section>
-      <section class="entry-page" aria-labelledby="entrySearch" data-label="联网搜索和推理" data-art="search" data-greeting="一起看星星吧！">
+      <section class="entry-page" aria-labelledby="entrySearch" data-label="联网搜索和推理" data-step="搜索" data-art="search" data-greeting="一起看星星吧！">
         <div class="entry-art" aria-hidden="true"></div>
         <div class="entry-copy">
-          <h2 id="entrySearch">搜一搜，<br>再<span>想深一点</span></h2>
-          <p>打开联网搜索，查找最新资料。<br>遇到难题，调高推理等级，一步步拆解。</p>
-          <button class="entry-primary entry-next" type="button">继续探索</button>
+          <div class="entry-kicker"><i aria-hidden="true"></i>搜索与推理</div>
+          <h2 id="entrySearch">先查资料，<br>再<span>深入思考</span></h2>
+          <dl class="entry-tools">
+            <div><dt><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg>联网搜索</dt><dd>打开搜索，查找最新资料。</dd></div>
+            <div><dt><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 6h6m4 0h6M4 12h11m4 0h1M4 18h2m4 0h10M10 4h4v4h-4zM15 10h4v4h-4zM6 16h4v4H6z"/></svg>推理等级</dt><dd>从「快速」到「最高」，四档可调。</dd></div>
+          </dl>
+          <button class="entry-primary entry-next" type="button">看看云端同步</button>
         </div>
       </section>
-      <section class="entry-page" aria-labelledby="entryCloud" data-label="云端对话" data-art="cloud" data-greeting="云端的信到啦！">
+      <section class="entry-page" aria-labelledby="entryCloud" data-label="云端对话" data-step="同步" data-art="cloud" data-greeting="云端的信到啦！">
         <div class="entry-art" aria-hidden="true"></div>
         <div class="entry-copy">
+          <div class="entry-kicker"><i aria-hidden="true"></i>云端同步</div>
           <h2 id="entryCloud">换台设备，<br>也能<span>接着聊</span></h2>
-          <p>聊天记录自动保存在云端。<br>换个设备登录同一账号，接着上次聊。</p>
-          <button class="entry-primary entry-next" type="button">继续探索</button>
+          <div class="entry-devices" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M3 4h18v12H3zM12 16v4m-5 0h10"/></svg><i></i><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M7 19a5 5 0 0 1-1-10 6 6 0 0 1 12 .3A5 5 0 0 1 17 19ZM9 12l2 2 4-4"/></svg><i></i><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6 3h12v18H6zM11 18h2"/></svg>
+          </div>
+          <p>电脑上聊到一半，手机上也能继续。<br>登录同一账号，在历史记录里打开对话。</p>
+          <button class="entry-primary entry-next" type="button">查看模型与计费</button>
         </div>
       </section>
-      <section class="entry-page entry-models" aria-labelledby="entryModels" data-label="模型与计费" data-art="models" data-greeting="博士，选好模型了吗？">
+      <section class="entry-page entry-models" aria-labelledby="entryModels" data-label="模型与计费" data-step="计费" data-art="models" data-greeting="博士，选好模型了吗？">
         <div class="entry-art" aria-hidden="true"></div>
         <div class="entry-copy">
-          <h2 id="entryModels">怎么选<span>模型</span>？</h2>
-          <p class="entry-plan">目前免费，每人每周 <b>1.00 CNY</b><span id="entryHolidayRate" hidden>圣诞 <b>10.00 CNY</b></span></p>
+          <h2 id="entryModels">模型与<span>计费</span></h2>
+          <p class="entry-plan">每周免费额度 <b>1.00 CNY</b><span id="entryHolidayRate" hidden>圣诞 <b>10.00 CNY</b></span></p>
           <table class="entry-rates" aria-label="DeepSeek 两款模型的空闲时段单价">
             <thead>
               <tr>
@@ -645,17 +657,21 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
             </tbody>
           </table>
           <div class="entry-math">
-            <p>各项用量乘以单价，相加后除以 100 万。</p>
+            <p>各项用量 × 对应单价，合计后除以 100 万。</p>
             <p>工作日 9–12 时、14–18 时（北京时间）×<b data-rate="peak_mult">2</b>。<br>联网搜索成功另计 <b data-rate="search">0.005</b> CNY/次。</p>
           </div>
-          <button class="entry-primary entry-next" type="button">继续探索</button>
+          <button class="entry-primary entry-next" type="button">看看提问示例</button>
         </div>
       </section>
-      <section class="entry-page" aria-labelledby="entryHi" data-label="欢迎加入我们" data-art="join" data-greeting="下一站，开始聊天！">
+      <section class="entry-page" aria-labelledby="entryHi" data-label="欢迎加入我们" data-step="提问" data-art="join" data-greeting="下一站，开始聊天！">
         <div class="entry-art" aria-hidden="true"></div>
         <div class="entry-copy">
+          <div class="entry-kicker"><i aria-hidden="true"></i>提问示例</div>
           <h2 id="entryHi">第一句，<br>想<span>聊点什么？</span></h2>
-          <p>不妨从一个小问题开始。<br>比如，鲸鱼睡觉的时候会做梦吗？</p>
+          <div class="entry-sample">
+            <span id="entryQuestion" aria-live="polite">鲸鱼睡觉的时候会做梦吗？</span>
+            <button id="entryShuffle" type="button"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6M4 10a8.3 8.3 0 0 1 15-3l1 3M4 14l1 3a8.3 8.3 0 0 0 15-3"/></svg>换一个</button>
+          </div>
           <button class="entry-primary" id="entryJoin" type="button">欢迎加入我们</button>
         </div>
       </section>
@@ -926,7 +942,7 @@ html.cl-on-cola:has(> body > #loginWrap.hide){--cola-wallpaper:url('/bg-closure-
     </div>
   </form>
 </dialog>
-<script src="/welcome/entry.js?v=7"></script>
+<script src="/welcome/entry.js?v=8"></script>
 <script>
 var $ = function(id){ return document.getElementById(id); };
 var messages = []; // {role, content}
