@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>可乐站·DeepSeek</title>
 <link rel="icon" href="/favicon.ico" type="image/x-icon">
-<link rel="stylesheet" href="/closure-on-cola.css?v=20270101-3">
+<link rel="stylesheet" href="/closure-on-cola.css?v=20270101-glass">
 <link rel="stylesheet" href="/welcome/entry.css?v=8">
 <link rel="stylesheet" href="/pet-feedback.css?v=20261227-guest">
 </head>
@@ -194,26 +194,46 @@
   <h2 id="noticeTitle" tabindex="-1" autofocus>公告</h2>
   <section id="newYear">
     <h3>
-      <svg viewBox="0 0 320 94" role="img" aria-label="2027">
+      <svg viewBox="0 0 320 112" role="img" aria-label="2027">
         <defs>
-          <linearGradient id="yearGold" gradientUnits="userSpaceOnUse" x1="0" y1="16" x2="0" y2="78">
-            <stop stop-color="#fffde8"/><stop offset=".55" stop-color="#ffe3a0"/>
-            <stop offset="1" stop-color="#ffab82"/>
+          <linearGradient id="yearWave" x1="0" y1=".2" x2="1" y2=".7">
+            <stop stop-color="#5273ff"/><stop offset=".32" stop-color="#6cf6ff"/>
+            <stop offset=".61" stop-color="#858aff"/><stop offset="1" stop-color="#ff9ce6"/>
           </linearGradient>
-          <path id="yearSpark" d="M0-10Q1-1 9 0Q1 1 0 10Q-1 1-9 0Q-1-1 0-10"/>
+          <linearGradient id="yearFade" x2="0" y2="1">
+            <stop stop-color="#fcffff" stop-opacity=".5"/><stop offset=".42" stop-color="#cbdeff" stop-opacity=".24"/>
+            <stop offset=".77" stop-color="#bcdaff" stop-opacity=".32"/><stop offset="1" stop-color="white" stop-opacity=".52"/>
+          </linearGradient>
+          <g id="yearSilk" fill="none" stroke="url(#yearWave)">
+            <path d="M-24 34C49 139 182 -24 346 52" stroke-width="28" opacity=".29"/>
+            <path d="M-24 32C49 133 182 -39 346 46" stroke-width="3" opacity=".72"/>
+            <path d="M-24 32C49 133 182 -39 346 46" stroke-width="1"/>
+            <path d="M-24 54C122 -35 190 147 346 43" stroke-width="16" opacity=".25"/>
+            <path d="M-24 60C122 -29 190 155 346 49" stroke-width="1.4" opacity=".57"/>
+          </g>
+          <!-- 复用背景曲线，笔画内改变采样比例，模拟透镜折射。 -->
+          <pattern id="yearLens" patternUnits="userSpaceOnUse" width="320" height="112">
+            <use href="#yearSilk" transform="translate(-4 -9) scale(1.04 1.1)"/>
+            <rect width="320" height="112" fill="url(#yearFade)"/>
+          </pattern>
+          <filter id="yearRim" color-interpolation-filters="sRGB" x="-15%" y="-25%" width="130%" height="150%">
+            <feComponentTransfer in="SourceAlpha" result="shape"><feFuncA type="linear" slope="4"/></feComponentTransfer>
+            <feGaussianBlur in="shape" stdDeviation="1.4" result="soft"/>
+            <feOffset in="soft" dy="2"/>
+            <feComposite in2="shape" operator="out"/>
+            <feComponentTransfer result="shadow"><feFuncA type="linear" slope=".3"/></feComponentTransfer>
+            <feComposite in="shape" in2="soft" operator="out" result="rim"/>
+            <feOffset in="shape" dx=".65" dy="1" result="inset"/>
+            <feComposite in="shape" in2="inset" operator="out" result="shine"/>
+            <feComposite in="rim" in2="shine" operator="arithmetic" k2="1.25" k3=".55" result="edge"/>
+            <feFlood flood-color="#fff"/>
+            <feComposite in2="edge" operator="in" result="light"/>
+            <feMerge><feMergeNode in="shadow"/><feMergeNode in="SourceGraphic"/><feMergeNode in="light"/></feMerge>
+          </filter>
         </defs>
-        <g fill="#adf0ff">
-          <g class="year-star" transform="translate(29 35)"><use href="#yearSpark"/></g>
-          <g class="year-star year-end" transform="translate(281 65)"><use href="#yearSpark"/></g>
-          <circle cx="48" cy="15" r="1.6"/><circle cx="17" cy="60" r="1.5"/>
-        </g>
-        <g fill="#ffbadc">
-          <g class="year-star year-end" transform="translate(293 26)"><use href="#yearSpark"/></g>
-          <g class="year-star" transform="translate(36 72) scale(.65)"><use href="#yearSpark"/></g>
-          <circle cx="302" cy="53" r="1.7"/><circle cx="268" cy="42" r="1.5"/>
-        </g>
-        <g class="year-digits" fill="none" stroke="url(#yearGold)" stroke-width="8.5"
-           stroke-linecap="round" stroke-linejoin="round">
+        <use class="year-wave" href="#yearSilk"/>
+        <g class="year-digits" fill="none" stroke="url(#yearLens)" stroke-width="11"
+           transform="translate(-17 3) scale(1.12)" stroke-linecap="round" stroke-linejoin="round">
           <path pathLength="1" d="M60 36C66 12 103 9 99 31C96 48 62 59 53 72C45 84 72 66 85 72Q90 74 95 70"/>
           <path pathLength="1" d="M140 19C122 13 103 50 109 68C116 88 141 66 147 38Q150 22 140 19"/>
           <path pathLength="1" d="M163 36C169 12 206 9 202 31C199 48 165 59 156 72C148 84 175 66 188 72Q195 75 203 68"/>
@@ -223,7 +243,7 @@
       新年快乐！
     </h3>
     <p>已给每位用户发放 <b>1 张重置卡</b>。<br>使用后可将额度恢复至 <b>100%</b>。</p>
-    <p>点击右上角头像，长按重置卡按钮 5 秒即可使用。</p>
+    <p>点击右上角头像，长按<span>重置卡按钮 5 秒</span>即可使用。</p>
   </section>
   <label class="nrow"><input type="checkbox" id="noticeHide"> 下次不再显示</label>
   <button type="button" id="noticeOk">我知道了</button>

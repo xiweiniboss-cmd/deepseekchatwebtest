@@ -1003,6 +1003,8 @@ async function checkHeader(){
     assert.equal(name,'year-write');
     assert.ok(duration>0 && (!i || start>=strokes[i-1][1]+strokes[i-1][2]));
   });
+  const [,lastStart,lastDuration]=strokes.at(-1);
+  assert.ok(lastStart+lastDuration>=5,'allow at least five seconds for handwriting');
   await pg.emulateMedia({reducedMotion:'reduce'});
   assert.ok(await digits.evaluateAll(paths=>paths.every(path=>{
     const style=getComputedStyle(path);
