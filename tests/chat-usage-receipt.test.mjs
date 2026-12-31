@@ -2,10 +2,8 @@ import { siteAssets } from './site-assets.mjs';
 import { makeD1 } from './d1-shim.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-
-const source = await readFile(new URL('../_worker.js', import.meta.url), 'utf8');
-const worker = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).default;
+import { loadWorker } from './worker-module.mjs';
+import worker from '../_worker.js';
 const origin = 'https://deepseekchatkele.pages.dev';
 
 function session() {
@@ -337,8 +335,7 @@ test('16 competing reservations, one admitted failure releases final micro',asyn
   assert.equal((await (await request('/api/user/balance','GET')).json()).balanceMicros,1);
 });
 
-const replay=await import('data:text/javascript;base64,'+Buffer.from(source+
-  '\nexport {finishWeekly,recoverWeekly};').toString('base64'));
+const replay = await loadWorker('finishWeekly, recoverWeekly');
 function mockList(env,data){
   env.FEEDBACK_KV.list=async({prefix,limit})=>({list_complete:true,
     keys:Array.from(data.keys()).filter(k=>k.startsWith(prefix)).slice(0,limit).map(name=>({name}))});

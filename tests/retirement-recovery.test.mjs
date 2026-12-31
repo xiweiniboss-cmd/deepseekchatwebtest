@@ -1,12 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import { loadWorker } from './worker-module.mjs';
 import {makeD1} from './d1-shim.mjs';
 import {siteAssets} from './site-assets.mjs';
 
-const source=readFileSync(new URL('../_worker.js',import.meta.url),'utf8');
-const load=id=>import('data:text/javascript;base64,'+Buffer.from(source+
-  '\nexport {finishWeekly, reserveWeeklyCredit, recoverWeekly};').toString('base64')+'#'+id);
+const load = id => loadWorker('finishWeekly, reserveWeeklyCredit, recoverWeekly', id);
 const [first,second,restarted]=await Promise.all(['first','second','restart'].map(load));
 const origin='https://local.test';
 const monday=Date.parse('2027-01-04T00:00:00+08:00');

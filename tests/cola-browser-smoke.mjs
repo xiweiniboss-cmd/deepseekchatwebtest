@@ -47,7 +47,14 @@ const server=http.createServer(async(q,r)=>{
    r.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});r.flushHeaders();
    const event=payload=>r.write('data: '+JSON.stringify(payload)+'\n\n');
    const decode=text=>event({choices:[{delta:{content:text}}]});
-   streams.push({add:decode,event,disconnect(){r.end();},end(){r.end('data: [DONE]\n\n');}});
+   streams.push({add:decode,event,disconnect(){r.end();},end(receipt){
+     r.write('data: [DONE]\n\n');
+     if (receipt) {
+       r.write('event: cola-receipt\n');
+       event({cola_receipt:receipt});
+     }
+     r.end();
+   }});
    return;
  }
  const file=path.join(root,u.pathname==='/'?'index.html':u.pathname);
@@ -1314,8 +1321,8 @@ async function checkTranscript(){
   await loc('.think-skip').waitFor();
   const parts=['## 本周','计划\n\n先**检查','行李**，再看 <b>路线</b>。\n',fence+'js\nconst note="**原文**";\n'+fence,'\n完成。'];
   for(const part of parts) first.add(part);
-  first.event({cola_receipt:{inputTokens:46,totalTokens:175,costMicros:603},usage:{completion_tokens:129}});
-  first.end();
+  first.event({usage:{completion_tokens:129}});
+  first.end({inputTokens:46,totalTokens:175,costMicros:603});
   await loc('.msg-actions').waitFor();
   assert.equal(await loc('.think-skip').isVisible(),false);
   assert.equal(await toggle.getAttribute('aria-expanded'),'false');

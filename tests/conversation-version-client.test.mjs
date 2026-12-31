@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { setImmediate as later } from 'node:timers/promises';
 
-const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-const section = (a, b) => html.slice(html.indexOf(a), html.indexOf(b, html.indexOf(a) + a.length));
+const source = readFileSync(new URL('../client/history.js', import.meta.url), 'utf8');
+const section = (a, b) => source.slice(source.indexOf(a), source.indexOf(b, source.indexOf(a) + a.length));
 
 function fixture() {
   const requests = [];

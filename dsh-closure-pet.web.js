@@ -1278,14 +1278,8 @@
       );
       return { tailCenter, below };
     }
-    function refreshBubble() {
-      if (!pet.pos) return;
-      if (bubbleSuppressed()) return;
-      ensureFont();
-      ensureBubble();
-      var changed = layoutBubbleContent(bubbleLines());
-      var pos = placeBubble();
-      if (changed || pos.below !== bubbleTailUp) {
+    function positionTail(pos, contentChanged) {
+      if (contentChanged || pos.below !== bubbleTailUp) {
         var pad = bubblePx(BUBBLE_PAD);
         var tailH = bubblePx(TAIL_H);
         bubbleTextEl.style.top = (pos.below ? tailH : 0) + pad + 1 + "px";
@@ -1293,6 +1287,14 @@
       bubbleTailCenter = pos.tailCenter;
       bubbleTailUp = !!pos.below;
       drawBubbleFrame();
+    }
+    function refreshBubble() {
+      if (!pet.pos) return;
+      if (bubbleSuppressed()) return;
+      ensureFont();
+      ensureBubble();
+      var changed = layoutBubbleContent(bubbleLines());
+      positionTail(placeBubble(), changed);
     }
     var bubbleFollowRaf = 0;
     function followBubble() {
@@ -1303,14 +1305,7 @@
         if (!bubbleShown || !bubbleEl || !pet.pos) return;
         var pos = placeBubble();
         if (pos.tailCenter !== bubbleTailCenter || pos.below !== bubbleTailUp) {
-          if (pos.below !== bubbleTailUp) {
-            var pad = bubblePx(BUBBLE_PAD);
-            var tailH = bubblePx(TAIL_H);
-            bubbleTextEl.style.top = (pos.below ? tailH : 0) + pad + 1 + "px";
-          }
-          bubbleTailCenter = pos.tailCenter;
-          bubbleTailUp = !!pos.below;
-          drawBubbleFrame();
+          positionTail(pos, false);
         }
       });
     }
@@ -2735,6 +2730,45 @@
     }
     return { start, cancel };
   }
+  // WebM 与双路 MP4 共用加载逻辑。销毁播放器后到达的响应不能再创建 Blob URL。
+  function createClipCache(baseUrl, inUse) {
+    const cache = new Map();
+    const pending = new Map();
+    let disposed = false;
+    function load(src) {
+      if (disposed) return Promise.reject(new Error("player disposed"));
+      const url = baseUrl + src;
+      if (cache.has(url)) return Promise.resolve(cache.get(url));
+      if (pending.has(url)) return pending.get(url);
+      const task = fetch(url, { cache: "force-cache" }).then(function(response) {
+        if (!response.ok) throw new Error("video HTTP " + response.status + " " + url);
+        return response.blob();
+      }).then(function(blob) {
+        if (disposed) throw new Error("player disposed");
+        const objectUrl = URL.createObjectURL(blob);
+        cache.set(url, objectUrl);
+        if (cache.size > CACHE_LIMIT) {
+          for (const [oldest, stale] of cache) {
+            if (cache.size <= CACHE_LIMIT) break;
+            if (oldest === url || inUse(stale)) continue;
+            URL.revokeObjectURL(stale);
+            cache.delete(oldest);
+          }
+        }
+        return objectUrl;
+      }).finally(() => pending.delete(url));
+      pending.set(url, task);
+      return task;
+    }
+    function dispose() {
+      disposed = true;
+      for (const url of cache.values()) URL.revokeObjectURL(url);
+      cache.clear();
+      pending.clear();
+    }
+    return {load, dispose};
+  }
+
   function createCanvasAlphaPlayer(deps) {
     var stage = deps.stage;
     var baseUrl = deps.baseUrl || "";
@@ -2791,28 +2825,8 @@
     var rangeEnd = null;
     var frameRequest = null;
     var lastFrame = -1;
-    var cache = /* @__PURE__ */ Object.create(null);
-    var inflight = /* @__PURE__ */ Object.create(null);
-    function mp4Name(src) {
-      return String(src || "").replace(/\.webm$/i, "");
-    }
-    function loadClip(src) {
-      var url = baseUrl + src;
-      if (cache[url]) return Promise.resolve(cache[url]);
-      if (inflight[url]) return inflight[url];
-      var task = fetch(url, { cache: "force-cache" }).then(function(r) {
-        if (!r.ok) throw new Error("video HTTP " + r.status + " " + url);
-        return r.blob();
-      }).then(function(blob) {
-        var objectUrl = URL.createObjectURL(blob);
-        cache[url] = objectUrl;
-        return objectUrl;
-      }).finally(function() {
-        delete inflight[url];
-      });
-      inflight[url] = task;
-      return task;
-    }
+    const clips = createClipCache(baseUrl, url =>
+      layers.some(layer => layer.color.src === url || layer.alpha.src === url));
     function armLoad(el, url) {
       return new Promise(function(res) {
         var on = function() {
@@ -2947,13 +2961,13 @@
       }
       var token = ++gen;
       var back = layers[front === 0 ? 1 : 0];
-      var stem = mp4Name(clip.src);
+      var stem = clip.src.replace(/\.webm$/i, "");
       back.color.loop = !!clip.loop;
       back.alpha.loop = !!clip.loop;
       back.color.onended = null;
       stage.style.setProperty("--dsh-fade", (opts.fade === void 0 ? CLIP_FADE_MS : opts.fade) + "ms");
       // 和 Chrome 那条一样走 blob。线上 Range 会被回成 200 整文件，直塞 .mp4 地址 Safari 多半播不了。
-      Promise.all([loadClip(stem + ".mp4"), loadClip(stem + ".a.mp4")]).then(function(urls) {
+      Promise.all([clips.load(stem + ".mp4"), clips.load(stem + ".a.mp4")]).then(function(urls) {
         if (token !== gen) return;
         return Promise.all([armLoad(back.color, urls[0]), armLoad(back.alpha, urls[1])]);
       }).then(function() {
@@ -3030,7 +3044,7 @@
     }
     function dispose() {
       stop();
-      for (var url in cache) URL.revokeObjectURL(cache[url]);
+      clips.dispose();
       for (var i2 = 0; i2 < 2; i2++) {
         var L = layers[i2];
         [L.color, L.alpha, L.canvas].forEach(function(el) {
@@ -3292,30 +3306,18 @@
         fallback = createCanvasAlphaPlayer(deps);
         return fallback.play(name, opts);
       }
-      if (nativeLoop) {
-        if (loopImgs[name]) {
-          activateLoop(name, loopImgs[name], fade, opts.onEnded);
-          return true;
-        }
-        loadLoopImg(name, clip).then(function(img) {
-          if (token !== pending) return;
-          activateLoop(name, img, fade, opts.onEnded);
-        }).catch(function() {
-          if (token !== pending) return;
-          stop();
-          fallback = createCanvasAlphaPlayer(deps);
-          fallback.play(name, opts);
-          if (paused) fallback.pause();
-        });
+      function activate(resource) {
+        if (nativeLoop) activateLoop(name, resource, fade, opts.onEnded);
+        else activateSheet(name, resource, first, end, loop, speed, fade, opts.onEnded);
+      }
+      var cached = nativeLoop ? loopImgs[name] : sheets[name];
+      if (cached) {
+        activate(cached);
         return true;
       }
-      if (sheets[name]) {
-        activateSheet(name, sheets[name], first, end, loop, speed, fade, opts.onEnded);
-        return true;
-      }
-      loadSheet(name, clip).then(function(sheet) {
-        if (token !== pending) return;
-        activateSheet(name, sheet, first, end, loop, speed, fade, opts.onEnded);
+      var resource = nativeLoop ? loadLoopImg(name, clip) : loadSheet(name, clip);
+      resource.then(function(value) {
+        if (token === pending) activate(value);
       }).catch(function() {
         if (token !== pending) return;
         stop();
@@ -3435,52 +3437,13 @@
     var currentEl = null;
     var endedHandler = null;
     var paused = false;
-    var cache = /* @__PURE__ */ Object.create(null);
-    var cacheOrder = [];
-    var inflight = /* @__PURE__ */ Object.create(null);
-    function isBlobInUse(blobUrl) {
-      var list = allVideos();
-      for (var i = 0; i < list.length; i++) {
-        if (list[i].src === blobUrl) return true;
-      }
-      return false;
-    }
-    function remember(url, objectUrl) {
-      cache[url] = objectUrl;
-      cacheOrder.push(url);
-      while (cacheOrder.length > CACHE_LIMIT) {
-        var oldest = cacheOrder.shift();
-        if (oldest === url) continue;
-        var stale = cache[oldest];
-        if (stale && !isBlobInUse(stale)) {
-          URL.revokeObjectURL(stale);
-          delete cache[oldest];
-        }
-      }
-    }
-    function loadClip(src) {
-      var url = baseUrl + src;
-      if (cache[url]) return Promise.resolve(cache[url]);
-      if (inflight[url]) return inflight[url];
-      var task = fetch(url, { cache: "force-cache" }).then(function(r) {
-        if (!r.ok) throw new Error("video HTTP " + r.status + " " + url);
-        return r.blob();
-      }).then(function(blob) {
-        var objectUrl = URL.createObjectURL(blob);
-        remember(url, objectUrl);
-        return objectUrl;
-      }).finally(function() {
-        delete inflight[url];
-      });
-      inflight[url] = task;
-      return task;
-    }
+    const clips = createClipCache(baseUrl, url => allVideos().some(video => video.src === url));
     function prepareVideo(el, name, clip) {
       if (el._loadedName === name && el.readyState >= 2) return Promise.resolve(el);
       if (el._loadingName === name && el._loadPromise) return el._loadPromise;
       el._loadedName = null;
       el._loadingName = name;
-      var p = loadClip(clip.src).then(function(src) {
+      var p = clips.load(clip.src).then(function(src) {
         if (el._loadingName !== name) return el;
         return new Promise(function(resolve, reject) {
           var done = false;
@@ -3678,13 +3641,7 @@
     }
     function dispose() {
       stop();
-      for (var key in cache) {
-        try {
-          URL.revokeObjectURL(cache[key]);
-        } catch (err) {
-        }
-      }
-      cache = /* @__PURE__ */ Object.create(null);
+      clips.dispose();
       var list = allVideos();
       for (var i2 = 0; i2 < list.length; i2++) {
         if (list[i2].parentNode) list[i2].parentNode.removeChild(list[i2]);

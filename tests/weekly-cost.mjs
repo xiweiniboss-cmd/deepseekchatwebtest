@@ -1,3 +1,4 @@
+import { loadWorker } from './worker-module.mjs';
 // Run from the checkout root. Only synthetic accounts and a local D1 emulator.
 import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
@@ -10,7 +11,7 @@ const main=after.includes('const ACCOUNT_SCHEMA');
 const base=main?'76f1a1a':'9735ad0';
 const before=execFileSync('git',['show',base+':_worker.js'],{encoding:'utf8'});
 for(const [version,src] of [[base,before],['fixed',after]]){
-  const mod=await import('data:text/javascript;base64,'+Buffer.from(src+'\nexport {ensureConvDb};').toString('base64'));
+  const mod = await loadWorker('ensureConvDb', version, src);
   const mf=new Miniflare({modules:true,script:'export default {fetch(){return new Response()}}',compatibilityDate:'2025-09-01',d1Databases:['DB']});
   const original=globalThis.fetch;
   try{
@@ -47,9 +48,13 @@ for(const [version,src] of [[base,before],['fixed',after]]){
         body:chat?JSON.stringify({messages:[{role:'user',content:'hello'}]}):undefined
       }),env,{waitUntil:p=>pending.push(p)});
       const body=await r.text();assert.equal(r.status,status,body);await Promise.all(pending);
-      if(!chat)assert.equal(JSON.parse(body).estimated,false);
+      if (!chat) {
+        const balance = JSON.parse(body);
+        assert.equal(balance.estimated, false);
+        return balance.limitMicros;
+      }
     }
-    reset();await call(false);report('empty');
+    reset();const limit = await call(false);report('empty');
     reset();await call(true);report('success');
     if(!main)assert.ok(kv.has('tokens_demo'));
     for(const n of [100,500]){
@@ -59,7 +64,7 @@ for(const [version,src] of [[base,before],['fixed',after]]){
           "INSERT INTO chat_weekly_receipt VALUES('demo','g',?,?,1,'actual')").bind(Date.now(),'seed'+(start+i))));
       reset();await call(false);report('read+'+n);
     }
-    await db.prepare("INSERT INTO chat_weekly_receipt VALUES('demo','g',?,'exhausted',1000000,'actual')").bind(Date.now()).run();
+    await db.prepare("INSERT INTO chat_weekly_receipt VALUES('demo','g',?,'exhausted',?,'actual')").bind(Date.now(),limit).run();
     reset();await call(true,429);report('denied');
   }finally{globalThis.fetch=original;await mf.dispose();}
 }

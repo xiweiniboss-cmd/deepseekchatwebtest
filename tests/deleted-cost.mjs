@@ -1,3 +1,4 @@
+import { loadWorker } from './worker-module.mjs';
 // Node 24, Miniflare 4, local SQLite and synthetic KV only. Run in the compatibility checkout.
 import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
@@ -10,8 +11,7 @@ const now=readFileSync('_worker.js','utf8');
 const started=Date.parse('2027-01-03T23:59:59+08:00');
 const original=Date.now;
 for(const [version,src] of [[base,old],['fixed',now]]) {
-  const load=i=>import('data:text/javascript;base64,'+Buffer.from(src+
-    '\nexport {ensureConvDb,registrationDb,deleteAccounts,finishWeekly,projectWeekly,recoverWeekly};').toString('base64')+'#'+i);
+  const load = id => loadWorker('ensureConvDb, registrationDb, deleteAccounts, finishWeekly, projectWeekly, recoverWeekly', id, src);
   const w=await load(0);
   const mf=new Miniflare({modules:true,script:'export default {fetch(){return new Response()}}',
     compatibilityDate:'2025-09-01',d1Databases:['DB']});

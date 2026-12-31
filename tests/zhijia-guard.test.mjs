@@ -2,15 +2,7 @@ import { siteAssets } from './site-assets.mjs';
 // 智驾成绩合理性校验 / 记录白名单 / 后台 X-Admin-Key 测试：node --test tests/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'zjg-')), 'worker.mjs');
-fs.copyFileSync(path.join(here, '..', '_worker.js'), tmp);
-const worker = (await import(pathToFileURL(tmp).href)).default;
+import worker from '../_worker.js';
 
 const KEY = 'test-admin-key-not-real';
 const SELF = 'https://deepseekchatkele.pages.dev';
@@ -138,7 +130,7 @@ test('智驾后台：X-Admin-Key 请求头可用（跨站预检放行该头）�
 });
 
 test('词库读取失败拒绝验名，恢复后复用词库并识别变形昵称', async () => {
-  const isolated = (await import(pathToFileURL(tmp).href + '?wordlist')).default;
+  const isolated = (await import('../_worker.js?wordlist')).default;
   let reads = 0;
   const env = { ASSETS: { async fetch(request) {
     assert.equal(request.url, SELF + '/brake-sensitive-words.txt');

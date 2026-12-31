@@ -4,8 +4,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs/promises';
 
-const workerText = await fs.readFile(new URL('../_worker.js', import.meta.url), 'utf8');
-const worker = (await import('data:text/javascript;base64,' + Buffer.from(workerText).toString('base64'))).default;
+import worker from '../_worker.js';
 const origin = 'https://cola.example';
 function request(path, init) { return new Request(origin + path, init); }
 function makeKV() {

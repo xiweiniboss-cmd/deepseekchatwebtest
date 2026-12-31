@@ -3,11 +3,11 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-const start = html.indexOf('var SITE_PRESSURE_TASK_REFERENCE');
-const end = html.indexOf('function setSiteLoadOpen(', start);
+const source = readFileSync(new URL('../client/account.js', import.meta.url), 'utf8');
+const start = source.indexOf('var SITE_PRESSURE_TASK_REFERENCE');
+const end = source.indexOf('function setSiteLoadOpen(', start);
 assert.ok(start >= 0 && end > start);
-const assess = vm.runInNewContext(html.slice(start, end) + '\nassessSitePressure');
+const assess = vm.runInNewContext(source.slice(start, end) + '\nassessSitePressure');
 
 test('并发任务在 10 和 16 个时升档', () => {
   for (const [tasks, score, level] of [
@@ -36,15 +36,15 @@ test('缺失和无效数据不生成分数', () => {
 });
 
 test('标题使用服务端采样时间，按北京时间跨年；更新中和错误提示保留各自状态', () => {
-  const start = html.indexOf('var lastSiteLoadTime');
-  const end = html.indexOf('function renderSiteLoad(', start);
+  const start = source.indexOf('var lastSiteLoadTime');
+  const end = source.indexOf('function renderSiteLoad(', start);
   const context = vm.createContext({
     closeUserModal(){}, syncSiteLoad(){}, refreshDialogRate(){}, syncAccountBadge(){}, showLogin(){},
     cancelConvNavigation(){}, makeConversation(){return {};}, activateConversation(){}, clearImage(){},
     activeConv:{}, sending:false, clearTimeout, convRecords: new Map(), removingConvs:new Set(['pending']), $(){return {};},
     document: { getElementById: () => ({}) }, localStorage: { removeItem(){} },
   });
-  const format = vm.runInContext(html.slice(start, end) + '\nsiteLoadStatusText', context);
+  const format = vm.runInContext(source.slice(start, end) + '\nsiteLoadStatusText', context);
   assert.equal(format(null, '更新中…'), '更新中…');
   assert.equal(format(null, '暂不可用'), '暂不可用');
   assert.equal(format(null, '请重新登录'), '请重新登录');
@@ -53,7 +53,7 @@ test('标题使用服务端采样时间，按北京时间跨年；更新中和�
   assert.equal(format(null, '暂不可用'), '暂不可用 · 2027-01-01 00:05');
   assert.equal(format({ updatedAt: Date.parse('2027-01-01T09:23:45Z') }), '更新于 2027-01-01 17:23');
   assert.equal(format(null, '请重新登录'), '请重新登录 · 2027-01-01 17:23');
-  const logout = html.slice(html.indexOf('function doLogout(){'), html.indexOf('var loginTsId'));
+  const logout = source.slice(source.indexOf('function doLogout(){'), source.indexOf('var loginTsId'));
   vm.runInContext(logout + '\ndoLogout()', context);
   assert.equal(context.removingConvs.size,0);
   assert.equal(format(null, '更新中…'), '更新中…');
