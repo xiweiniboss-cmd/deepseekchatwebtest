@@ -46,9 +46,10 @@ async function check(browser) {
   await at(2);
   await page.keyboard.press('Home');
   await at(0);
-  // Reproduce a browser re-snap just after requesting the next chapter.
+  // A late scrollend from the last navigation must not consume a new request.
   await page.locator('#entryPages').evaluate(pages => {
     pages.querySelector('.entry-next').click();
+    pages.dispatchEvent(new Event('scrollend'));
     pages.scrollTo({top:0, behavior:'instant'});
   });
   await at(1);

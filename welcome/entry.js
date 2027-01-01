@@ -170,7 +170,7 @@ window.colaWelcome = (function () {
     }
   }
 
-  let requested = null, idle;
+  let requested = null, idle, idleFrame;
   function go(index, instant = false) {
     const target = sections[index];
     if (!target) return;
@@ -183,23 +183,34 @@ window.colaWelcome = (function () {
     waitForStop();
   }
 
-  function waitForStop() {
-    // Also cover interrupted smooth scrolls that never emit scrollend.
+  function cancelIdleCheck() {
     clearTimeout(idle);
-    idle = setTimeout(settle, 200);
+    cancelAnimationFrame(idleFrame);
   }
 
-  function settle() {
-    clearTimeout(idle);
-    scrolling = false;
-    const target = sections[requested];
-    requested = null;
-    if (tour.hidden || !dialog.open || !pages.clientHeight) return;
+  function waitForStop() {
+    // An interrupted scroll may omit scrollend. Give the compositor a frame
+    // to deliver any queued scroll events before treating a stall as a stop.
+    cancelIdleCheck();
+    idle = setTimeout(() => {
+      idleFrame = requestAnimationFrame(() => settle(true));
+    }, 200);
+  }
 
-    // Finish an interrupted link once, unless a native gesture took over.
-    if (target && Math.abs(pages.scrollTop - target.offsetTop) > 1) {
+  function settle(idleCheck = false) {
+    const visible = !tour.hidden && dialog.open && pages.clientHeight > 0;
+    const target = requested === null ? null : sections[requested];
+    if (visible && target && Math.abs(pages.scrollTop - target.offsetTop) > 1) {
+      // A previous scrollend can arrive while the next link is still moving.
+      // Only the idle check may complete a missed snap, and only once.
+      if (!idleCheck) return;
       pages.scrollTo({ top: target.offsetTop, behavior: 'instant' });
     }
+    cancelIdleCheck();
+    scrolling = false;
+    requested = null;
+    if (!visible) return;
+
     // Move focus and the pet after snapping. A tall chapter can fill the
     // viewport without ever reaching a 50% intersection ratio.
     const centre = pages.scrollTop + pages.clientHeight / 2;
@@ -217,7 +228,7 @@ window.colaWelcome = (function () {
       scrolling = true;
       waitForStop();
     }, { passive: true });
-    pages.addEventListener('scrollend', settle);
+    pages.addEventListener('scrollend', () => settle());
     new ResizeObserver(() => { if (!scrolling) settle(); }).observe(pages);
 
     // Load artwork when it starts to enter the scroller, including native swipes.
