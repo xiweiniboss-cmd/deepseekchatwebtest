@@ -445,6 +445,7 @@ function stopBalance(keepHold){
   clearTimeout(balanceTimer);
   if (balanceRequest) balanceRequest.abort();
   balanceRequest = null;
+  window.colaQuota?.busy(false);
 }
 function drawBalanceMeter(remaining, limit){
   var ratio = remaining / limit;
@@ -466,6 +467,7 @@ function setChristmasCredit(active){
   else delete $('balancePanel').dataset.christmas;
 }
 function clearBalanceMeter(){
+  window.colaQuota?.clear();
   setCardBalance(null);
   setChristmasCredit(false);
   $('balanceDetails').hidden = true;
@@ -490,6 +492,7 @@ function displayBalance(data, status){
     drawBalanceMeter(data.balanceMicros, data.limitMicros);
     $('balanceAmount').textContent = formatReceiptCost({ costMicros:data.balanceMicros });
     $('balanceDetails').hidden = false;
+    window.colaQuota?.render(data);
 
     if (status && !data.estimated) status = data.resetCards > 0
       ? '本周余额已用完，可用重置卡恢复。' : '本周余额已用完，周一恢复发送。';
@@ -501,6 +504,7 @@ async function refreshUserBalance(recheck, verification){
   var sample = startBalanceSample();
   var token = authToken, req = balanceRequest = new AbortController();
   req.seq = sample.seq;
+  window.colaQuota?.busy(true);
   var timeout = setTimeout(function(){ req.abort(); }, 15000);
   if ($('userModal').open && $('balanceDetails').hidden) $('balanceStatus').textContent = '正在读取余额…';
   try {
@@ -516,11 +520,14 @@ async function refreshUserBalance(recheck, verification){
   } catch (err) {
     if (req === balanceRequest && token === authToken && $('userModal').open && (!balanceStamp || sample.seq >= balanceStamp.seq)) {
       clearBalanceMeter();
-      $('balanceStatus').textContent = '余额暂时无法读取，请稍后重新打开。';
+      $('balanceStatus').textContent = '余额暂时无法读取，请点右上角刷新。';
     }
   } finally {
     clearTimeout(timeout);
-    if (req === balanceRequest) balanceRequest = null;
+    if (req === balanceRequest) {
+      balanceRequest = null;
+      window.colaQuota?.busy(false);
+    }
   }
 }
 var cardBalance = null, cardHold = null;
@@ -1032,6 +1039,7 @@ function syncAccountBadge(){
 }
 function showUserModal(){
   $('uinfoName').textContent = authUser || '-';
+  window.colaQuota?.open(authUser);
   $('userModal').showModal();
   refreshUserBalance();
 }

@@ -23,9 +23,10 @@ test('Pages 发布目录只包含运行文件，静态依赖与后端模块可�
   assert.doesNotMatch(home, /src="\/client\//);
   const app = read('chat-app.js');
   new Script(app);
-  for (const file of ['messages', 'chat', 'account', 'history']) {
+  for (const file of ['messages', 'chat', 'weekly-quota', 'account', 'history']) {
     assert.ok(app.includes(readFileSync(new URL('../client/' + file + '.js', import.meta.url), 'utf8')), file);
   }
+  present('welcome/closure-quota.svg');
   const html = home + read('admin.html');
   for (const [,file] of html.matchAll(/<(?:script|link)\b[^>]*?(?:src|href)="\/([^"?]+)/g)) present(file);
   for (const [,file] of (app + read('welcome/entry.js')).matchAll(/import\(['"]\/([^"'?]+)/g)) present(file);

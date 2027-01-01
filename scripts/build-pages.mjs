@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const assets = [
+  'vendor/number-flow.0.6.2.js',
   'admin.html', 'admin-closure.css', 'admin-console.js', 'admin-monitor.js',
-  'closure-on-cola.css', 'pet-feedback.css', 'pet-feedback.js', 'chat-tools.js',
+  'closure-on-cola.css', 'weekly-quota.css', 'pet-feedback.css', 'pet-feedback.js', 'chat-tools.js',
   'dsh-closure-pet.web.js', 'pressure-panel.js', 'bg-closure-v2.jpg', 'favicon.ico',
   'brake-sensitive-words.txt', 'dsh-closure/LICENSE', 'dsh-closure/NOTICE.md',
   'dsh-closure/assets/fonts/OFL.txt', 'dsh-closure/assets/voice/manifest.json',
