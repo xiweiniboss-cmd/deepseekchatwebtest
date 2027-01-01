@@ -170,24 +170,56 @@ window.colaWelcome = (function () {
     }
   }
 
+  let requested = null, idle;
   function go(index, instant = false) {
     const target = sections[index];
     if (!target) return;
     prepare(target);
-    // Skip intermediate scenes on a jump. Adjacent pages still scroll naturally.
-    const jump = instant || Math.abs(index - current) > 1;
-    pages.scrollTo({ top: target.offsetTop, behavior: jump ? 'instant' : 'auto' });
+    // Only animate adjacent links. A smooth CSS default also animates the
+    // browser's own re-snap after changing scenes in Firefox.
+    const smooth = !instant && Math.abs(index - current) === 1 && !stillImages();
+    requested = index;
+    pages.scrollTo({ top: target.offsetTop, behavior: smooth ? 'smooth' : 'instant' });
+    waitForStop();
+  }
+
+  function waitForStop() {
+    // Also cover interrupted smooth scrolls that never emit scrollend.
+    clearTimeout(idle);
+    idle = setTimeout(settle, 200);
+  }
+
+  function settle() {
+    clearTimeout(idle);
+    scrolling = false;
+    const target = sections[requested];
+    requested = null;
+    if (tour.hidden || !dialog.open || !pages.clientHeight) return;
+
+    // Finish an interrupted link once, unless a native gesture took over.
+    if (target && Math.abs(pages.scrollTop - target.offsetTop) > 1) {
+      pages.scrollTo({ top: target.offsetTop, behavior: 'instant' });
+    }
+    // Move focus and the pet after snapping. A tall chapter can fill the
+    // viewport without ever reaching a 50% intersection ratio.
+    const centre = pages.scrollTop + pages.clientHeight / 2;
+    const next = sections.findIndex(page => page.offsetTop + page.offsetHeight > centre);
+    if (next >= 0 && next !== current) mark(next);
+    else playScene();
   }
 
   function watchPages() {
-    // Avoid constructing new animation layers halfway through a native scroll.
-    if ('onscrollend' in pages) {
-      pages.addEventListener('scroll', () => { scrolling = !tour.hidden; }, { passive: true });
-      pages.addEventListener('scrollend', () => {
-        scrolling = false;
-        playScene();
-      });
+    for (const event of ['pointerdown', 'wheel', 'touchstart']) {
+      pages.addEventListener(event, () => { requested = null; }, { passive: true });
     }
+    pages.addEventListener('scroll', () => {
+      if (tour.hidden) return;
+      scrolling = true;
+      waitForStop();
+    }, { passive: true });
+    pages.addEventListener('scrollend', settle);
+    new ResizeObserver(() => { if (!scrolling) settle(); }).observe(pages);
+
     // Load artwork when it starts to enter the scroller, including native swipes.
     const art = new IntersectionObserver(entries => {
       for (const entry of entries) {
@@ -197,24 +229,6 @@ window.colaWelcome = (function () {
       }
     }, { root: pages, threshold: .001 });
     sections.forEach(page => art.observe(page));
-
-    // Observe a narrow strip at the viewport centre. A tall page can fill the
-    // viewport without ever reaching a 50% intersection ratio.
-    let centre;
-    new ResizeObserver(([entry]) => {
-      centre?.disconnect();
-      const height = entry.contentRect.height;
-      if (!height) return;
-      const inset = Math.max(0, Math.floor(height / 2) - 1);
-      centre = new IntersectionObserver((entries, observer) => {
-        if (tour.hidden || observer !== centre) return;
-        const visible = entries.find(e => e.isIntersecting);
-        if (!visible) return;
-        const next = sections.indexOf(visible.target);
-        if (next !== current) mark(next);
-      }, { root: pages, rootMargin: '-' + inset + 'px 0px' });
-      sections.forEach(page => centre.observe(page));
-    }).observe(pages);
   }
 
   const pricingPage = sections.indexOf(get('entryModels').closest('section'));
@@ -241,9 +255,10 @@ window.colaWelcome = (function () {
   });
   dialog.addEventListener('keydown', event => {
     if (tour.hidden || event.altKey || event.ctrlKey || event.metaKey) return;
+    const index = requested ?? current;
     const target = {
-      ArrowDown: current + 1, ArrowRight: current + 1, PageDown: current + 1,
-      ArrowUp: current - 1, ArrowLeft: current - 1, PageUp: current - 1,
+      ArrowDown: index + 1, ArrowRight: index + 1, PageDown: index + 1,
+      ArrowUp: index - 1, ArrowLeft: index - 1, PageUp: index - 1,
       Home: 0, End: sections.length - 1,
     }[event.key];
     if (target === undefined) return;
