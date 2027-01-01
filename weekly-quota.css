@@ -111,8 +111,8 @@
 .credit-price number-flow::part(prefix) { font-size:.71em; margin-right:.1em; font-weight:550; }
 /* Sit on the glass lip. Integer SVG steps stay crisp at every device scale. */
 .credit-closure {
-  display:block; position:absolute; bottom:calc(-1 * var(--lip) - 2px); right:-2%;
-  width:42%; height:auto; aspect-ratio:64/50; max-width:162px;
+  display:block; position:absolute; bottom:calc(-1 * var(--lip) - 2px); right:1%;
+  width:36%; height:auto; aspect-ratio:64/50; max-width:138px;
   pointer-events:none; user-select:none; image-rendering:pixelated;
 }
 
@@ -470,7 +470,7 @@
 
   #balancePanel { --lip:10px; --tube-height:34px; --under-tube:9px; padding:12px 13px; border-radius:20px; }
   #balancePanel .credit-head { min-height:clamp(76px,28cqw,105px); gap:5px; }
-  .credit-closure { width:40%; right:-1%; }
+  .credit-closure { width:34%; right:2%; }
   .quota-reset { margin-top:12px; padding-top:11px; }
   #balanceStatus:not(:empty),#christmasCredit { font-size:12px; margin-top:6px; }
   #resetCardPanel { margin:10px 0 3px; padding:10px 13px 13px; border-radius:20px; }
