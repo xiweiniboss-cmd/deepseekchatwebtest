@@ -385,6 +385,7 @@
   .credit-price.has-flow[data-size=short] {
     transform:scale(1.22); transition:transform .5s .28s var(--q-out);
   }
+  #balancePanel[data-level=empty] .credit-price.has-flow { transition:none; }
   #userModal .account-head button,#userModal .account-actions button {
     transition:transform .46s var(--q-spring),background-color .2s;
   }
