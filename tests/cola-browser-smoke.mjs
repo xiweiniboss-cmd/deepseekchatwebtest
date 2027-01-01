@@ -263,6 +263,18 @@ try {
  assert.equal(await panel.getAttribute('data-level'),'low');
  assert.equal(await pg.locator('#balancePercent').textContent(),'18.4%');
  assert(await panel.evaluate(el=>el.getAnimations({subtree:true}).some(a=>a.transitionProperty==='width')));
+ // On a six-decimal to full transition, outgoing digits retain their scale
+ // until they have cleared the right-hand illustration.
+ const beforeRefill=await pg.locator('#balancePrice').evaluate(el=>getComputedStyle(el).fontSize);
+ remaining=1000000;
+ const afterRefill=await pg.evaluate(async()=>{
+   await refreshUserBalance();
+   return getComputedStyle(document.getElementById('balancePrice')).fontSize;
+ });
+ assert.equal(beforeRefill,afterRefill);
+ assert.equal(await meter.evaluate(m=>m.value),1000000);
+ remaining=184276;
+ await pg.evaluate(()=>refreshUserBalance());
  await pg.emulateMedia({reducedMotion:'reduce'});
  await pg.waitForFunction(()=>!document.getElementById('balancePanel').getAnimations({subtree:true}).length);
  await pg.waitForFunction(()=>!document.querySelector('#balancePrice number-flow'));

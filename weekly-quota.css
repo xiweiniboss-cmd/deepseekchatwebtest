@@ -101,7 +101,7 @@
   font:650 clamp(32px,15cqw,54px)/1.1 var(--dialog-font); font-variant-numeric:tabular-nums;
   letter-spacing:-.042em; text-shadow:0 3px 14px #070e3033; color:#fff;
 }
-.credit-price[data-size="normal"] { font-size:clamp(24px,12cqw,44px); }
+.credit-price[data-size="normal"],.credit-price.has-flow { font-size:clamp(24px,12cqw,44px); }
 .credit-price[data-size="long"] { font-size:clamp(18px,9.7cqw,36px); }
 #balanceAmount { font-weight:inherit; }
 .credit-price number-flow {
@@ -380,6 +380,11 @@
 }
 @media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
   #userModal[open] .card { animation:quota-up .42s var(--q-spring); }
+  /* Let the outgoing decimals retract before enlarging a shorter amount. */
+  .credit-price.has-flow { transform-origin:left center; transition:transform .18s var(--q-out); }
+  .credit-price.has-flow[data-size=short] {
+    transform:scale(1.22); transition:transform .5s .28s var(--q-out);
+  }
   #userModal .account-head button,#userModal .account-actions button {
     transition:transform .46s var(--q-spring),background-color .2s;
   }
