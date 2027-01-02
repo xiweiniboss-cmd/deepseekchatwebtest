@@ -27,7 +27,7 @@
   }
 }
 #userTitle { margin:0; font-size:19px; line-height:1.4; }
-#userTitle:has(+ #accountSummary:not([hidden])),.credit-price.has-flow #balanceAmount {
+#userTitle:has(+ #accountSummary:not([hidden])) {
   position:absolute; width:1px; height:1px; padding:0; margin:-1px; border:0;
   overflow:hidden; clip-path:inset(50%); white-space:nowrap;
 }
@@ -38,7 +38,7 @@
 }
 #userModal button:disabled { opacity:.5; cursor:not-allowed; }
 #userModal :is(button,input):focus-visible { outline:2px solid #99f3ff; outline-offset:3px; }
-#userModal :is(.account-head,.account-actions,.quota-reset) svg {
+#userModal :is(.account-head,.account-actions) svg {
   flex:none; display:block; width:20px; height:20px; fill:none; stroke:currentColor;
   stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; pointer-events:none;
 }
@@ -63,7 +63,7 @@
   transform:translateY(-2px) rotate(45deg);
 }
 
-/* The amount and the artwork size against their own column, including in landscape. */
+/* Both meters share the glass panel, but have independent fill levels. */
 #balancePanel {
   --lip:15px; --tube-height:40px; --under-tube:12px;
   --charge:#8ffff2; --tide-light:#befff9; --tide-edge:#5bf6ea;
@@ -77,49 +77,22 @@
     radial-gradient(ellipse 78% 56% at 100% 30%,#5962d861,transparent),
     linear-gradient(155deg,#204574,#1c3159 48%,#172748 88%);
 }
-#balancePanel[data-level="low"] {
+.quota-row[data-level="low"] {
   --charge:#ffdb97; --tide-light:#fff5c0; --tide-edge:#ffcf61;
   --tide-mid:#ff8a45; --tide-deep:#eb6060; --pool-glow:#ffb45955;
 }
-#balancePanel[data-level="empty"] { --charge:#ffb6cc; --pool-glow:transparent; }
-#balancePanel[data-christmas]:not([data-level="empty"]) {
-  --charge:#ecdcff; --tide-light:#f6eeff; --tide-edge:#d7b3ff;
-  --tide-mid:#996cfb; --tide-deep:#7340ec; --pool-glow:#c393ff6b;
+.quota-row[data-level="empty"] { --charge:#ffb6cc; --pool-glow:transparent; }
+.quota-row + .quota-row { margin-top:20px; padding-top:20px; border-top:1px solid var(--q-line); }
+.credit-label {
+  display:flex; align-items:baseline; justify-content:space-between; gap:5px;
+  font-size:clamp(13px,4.6cqw,17px); font-weight:550;
 }
-#balancePanel .credit-head {
-  display:flex; position:relative; min-height:clamp(90px,30cqw,112px); flex-direction:column;
-  align-items:flex-start; justify-content:center; gap:8px;
-}
-.credit-label { display:flex; gap:9px; align-items:center; color:#deebff; font-weight:550; }
-#balancePercent:not(:empty) {
-  padding:2px 8px; color:var(--charge); font-size:13px; font-weight:660;
-  line-height:18px; border-radius:12px; background:#091b4142;
-  border:1px solid color-mix(in srgb,var(--charge) 30%,transparent);
-}
-.credit-price {
-  display:flex; align-items:center; max-width:100%; height:1.16em; white-space:nowrap;
-  font:650 clamp(32px,15cqw,54px)/1.1 var(--dialog-font); font-variant-numeric:tabular-nums;
-  letter-spacing:-.042em; text-shadow:0 3px 14px #070e3033; color:#fff;
-}
-.credit-price[data-size="normal"],.credit-price.has-flow { font-size:clamp(24px,12cqw,44px); }
-.credit-price[data-size="long"] { font-size:clamp(18px,9.7cqw,36px); }
-#balanceAmount { font-weight:inherit; }
-.credit-price number-flow {
-  display:inline-flex; align-items:baseline; line-height:1.1;
-  --number-flow-mask-height:.11em; --number-flow-mask-width:.1em;
-}
-.credit-price number-flow::part(prefix) { font-size:.71em; margin-right:.1em; font-weight:550; }
-/* Sit on the glass lip. Integer SVG steps stay crisp at every device scale. */
-.credit-closure {
-  display:block; position:absolute; bottom:calc(-1 * var(--lip) - 1px); right:10%;
-  width:18%; height:auto; aspect-ratio:64/50; max-width:69px;
-  pointer-events:none; user-select:none; image-rendering:pixelated;
-}
-
+.credit-label span { color:#d2def2; font-size:.92em; white-space:nowrap; }
+.credit-label b { font-weight:inherit; }
 /* A clear outer tube, two continuous currents and a convex meniscus. Only
-   #balanceFill changes length. All other layers are clipped to that length. */
-.credit-frame { position:relative; height:var(--tube-height); margin:var(--lip) 0 var(--under-tube); }
-#balanceMeter { position:absolute; inset:0; width:100%; height:100%; opacity:0; }
+   .quota-fill changes length. All other layers are clipped to that length. */
+.credit-frame { position:relative; height:var(--tube-height); margin-top:var(--lip); }
+.credit-frame progress { position:absolute; inset:0; width:100%; height:100%; opacity:0; }
 .credit-glass {
   position:absolute; inset:0; padding:3px; border-radius:30px; isolation:isolate;
   background:linear-gradient(176deg,#97caec7a,#b2e3ff30 36%,#7d9bdf31 60%,#98d9ff66);
@@ -130,7 +103,7 @@
   background:linear-gradient(#091d40,#10274d 52%,#1f3f68);
   box-shadow:inset 0 3px 6px #000c35b8,inset 0 -1px 3px #86ceff63;
 }
-#balanceFill {
+.quota-fill {
   position:relative; width:var(--remaining,0%); height:100%; overflow:hidden; isolation:isolate;
   container:liquid / inline-size;
   border-radius:24px;
@@ -140,8 +113,8 @@
   box-shadow:inset 0 1px 1px #f0ffffc2,inset 0 -2px 3px #071d6354,0 0 15px var(--pool-glow);
 }
 /* Keep very small and nearly full amounts visually distinct from the endpoints. */
-#balancePanel[data-partial] #balanceFill { min-width:2px; max-width:calc(100% - 2px); }
-#balancePanel[data-level=empty] #balanceFill { box-shadow:none; }
+.quota-row[data-partial] .quota-fill { min-width:2px; max-width:calc(100% - 2px); }
+.quota-row[data-level=empty] .quota-fill { box-shadow:none; }
 .liquid-current {
   position:absolute; left:0; top:0; width:200%; height:100%; color:var(--tide-light);
   opacity:.58; transform:translateX(-20%); pointer-events:none;
@@ -165,7 +138,7 @@
   border-radius:50%; background:radial-gradient(ellipse at 30% 48%,transparent 42%,#edffff49 77%,#fff9);
   box-shadow:inset -2px 0 1px #ffffffe3,inset -6px 0 6px #daffff8a;
 }
-#balancePanel:not([data-partial]) .liquid-rim { display:none; }
+.quota-row:not([data-partial]) .liquid-rim { display:none; }
 @container liquid (max-width:22px) {
   .liquid-rim,.liquid-air,.liquid-current { display:none; }
 }
@@ -189,26 +162,9 @@
 .credit-stars svg:nth-child(1) { --size:24px; --x:-15px; --y:-27px; --delay:.5s; }
 .credit-stars svg:nth-child(2) { --size:17px; --x:-34px; --y:-9px; --delay:.35s; }
 .credit-stars svg:nth-child(3) { --size:14px; --x:-5px; --y:6px; --delay:.6s; }
-#balancePanel .usage {
-  display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap;
-  gap:5px 10px; color:#c1d3ef; font-size:13px;
-}
-#balancePanel .usage b { margin-left:3px; font-weight:600; color:#f3f8ff; }
-.quota-reset {
-  display:flex; align-items:flex-start; gap:9px; position:relative; margin-top:18px;
-  border-top:1px solid var(--q-line); padding-top:15px;
-}
-#userModal .quota-reset svg { width:18px; height:18px; color:#a6d9ff; margin-top:1px; }
-.quota-date { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 8px; color:#e6f1ff; font-size:13px; }
-#balanceNext { font-weight:600; }
-.quota-rule { font-size:12px; color:#b7c9e6; margin-top:4px; }
-.quota-reset > div { flex:1; }
-#quotaCountdown { margin-left:auto; color:#abdffd; font-size:12px; line-height:20px; }
-#balanceStatus:not(:empty),#christmasCredit { font-size:13px; color:#d7e2fa; margin-top:10px; text-wrap:pretty; }
-#balancePanel[data-level=empty] #balanceStatus { color:var(--charge); }
+#balanceStatus:not(:empty) { font-size:13px; color:#d7e2fa; margin-top:10px; text-wrap:pretty; }
 #balancePanel[data-refilled] #balanceStatus { color:var(--charge); font-weight:650; text-align:center; }
-#christmasCredit strong { color:#f6d5ff; margin-right:8px; }
-/* Keep the hands aligned with the tube while a balance is being verified. */
+
 #balancePanel:not([data-level]) #balanceStatus { margin-top:var(--lip); color:#dbe6ff; }
 #balancePanel:not([data-level]) #balanceStatus::before {
   content:""; display:block; height:var(--tube-height); margin-bottom:var(--under-tube); border-radius:28px;
@@ -380,12 +336,6 @@
 }
 @media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
   #userModal[open] .card { animation:quota-up .42s var(--q-spring); }
-  /* Let the outgoing decimals retract before enlarging a shorter amount. */
-  .credit-price.has-flow { transform-origin:left center; transition:transform .18s var(--q-out); }
-  .credit-price.has-flow[data-size=short] {
-    transform:scale(1.22); transition:transform .5s .28s var(--q-out);
-  }
-  #balancePanel[data-level=empty] .credit-price.has-flow { transition:none; }
   #userModal .account-head button,#userModal .account-actions button {
     transition:transform .46s var(--q-spring),background-color .2s;
   }
@@ -395,9 +345,9 @@
   #userModal:has(#balanceRefresh[aria-busy=true]) #balancePanel:not([data-level]) #balanceStatus::before {
     animation:quota-loading 1.65s ease-in-out infinite;
   }
-  #balancePanel[data-level]:not([data-level=empty]) {
-    & #balanceFill { transition:width 1.05s var(--q-fill); }
-    & #balanceFill::before {
+  .quota-row[data-level]:not([data-level=empty]) {
+    & .quota-fill { transition:width 1.05s var(--q-fill); }
+    & .quota-fill::before {
       content:""; position:absolute; inset:0;
       background:linear-gradient(108deg,transparent 30%,#fff3 45%,#edffff50 48%,transparent 65%);
       animation:credit-sweep 6.8s ease-in-out infinite;
@@ -407,7 +357,7 @@
     & .liquid-air i { animation:quota-air 4.6s var(--offset) ease-in-out infinite; }
   }
   @starting-style {
-    #userModal #balancePanel[data-level] #balanceFill { width:0; }
+    #userModal .quota-row[data-level] .quota-fill { width:0; }
   }
   #balancePanel[data-refilled] .credit-stars svg { animation:quota-star 1.38s var(--delay) ease-out both; }
   #balancePanel[data-refilled] .refill-light {
@@ -438,22 +388,14 @@
 @media (forced-colors:active) {
   #userModal .card,#balancePanel,#resetCardPanel { border:1px solid CanvasText; background:Canvas; color:CanvasText; }
   #userModal button { border:1px solid ButtonText; background:ButtonFace; color:ButtonText; }
-  #balanceMeter { opacity:1; }
-  .credit-closure,.credit-glass,.credit-stars,#balancePanel[data-refilled] .credit-stars { display:none; }
+  .credit-frame progress { opacity:1; }
+  .credit-glass,.credit-stars,#balancePanel[data-refilled] .credit-stars { display:none; }
 }
 
 /* Information wraps as a group at high text zoom. A short viewport uses
    the same positions throughout loading, holding, confirmation and retry. */
-@container quota (max-width:325px) {
-  #userModal .quota-reset svg { display:none; }
-}
 @container quota (max-width:280px) {
   .credit-label { font-size:13px; gap:6px; }
-  #balancePercent:not(:empty) { font-size:12px; padding:1px 6px; }
-  #balancePanel .usage,.quota-date { font-size:12px; gap:2px 5px; }
-  #balancePanel .usage b { margin-left:1px; }
-  #quotaCountdown { font-size:11px; line-height:18px; }
-  .quota-rule { font-size:11px; }
 }
 @media (max-width:410px) {
   #userModal .card { width:calc(100vw - 22px); padding:17px 14px 8px; }
@@ -469,10 +411,7 @@
   #userModal .uinfo span { font-size:11px; gap:3px; }
 
   #balancePanel { --lip:10px; --tube-height:34px; --under-tube:9px; padding:12px 13px; border-radius:20px; }
-  #balancePanel .credit-head { min-height:clamp(76px,28cqw,105px); gap:5px; }
-  .credit-closure { width:17%; right:10.5%; }
-  .quota-reset { margin-top:12px; padding-top:11px; }
-  #balanceStatus:not(:empty),#christmasCredit { font-size:12px; margin-top:6px; }
+  #balanceStatus:not(:empty) { font-size:12px; margin-top:6px; }
   #resetCardPanel { margin:10px 0 3px; padding:10px 13px 13px; border-radius:20px; }
   .reset-face { gap:10px; }
   #resetCardTitle { font-size:15px; }
@@ -502,7 +441,6 @@
   #userModal .account-head { grid-area:header; margin:0 2px; gap:5px; }
   #userModal .account-head button { width:38px; min-height:38px; }
   #balancePanel { --lip:9px; grid-area:quota; display:flex; flex-direction:column; justify-content:center; padding:10px 12px; }
-  #balancePanel .credit-head { min-height:clamp(72px,30cqw,108px); }
   #resetCardPanel { grid-area:ticket; align-content:center; margin:0; padding:9px 10px; }
   .reset-art { width:54px; height:56px; }
   .reset-dial { width:54px; }

@@ -180,7 +180,7 @@ test('5000 ms server hold, per-session nonce, one winner, full balance and uncha
   const responses = await Promise.all([card('use',id),card('use',id)]);
   assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
   const result = await responses.find(r=>r.ok).json();
-  assert.deepEqual(result,{...before,balanceMicros:10000000,spentMicros:0,resetCards:1,serverTime:holiday+5000});
+  assert.deepEqual(result,{...before,fiveHour:{limitMicros:300000,balanceMicros:300000,nextAt:null,estimated:false},balanceMicros:10000000,spentMicros:0,resetCards:1,serverTime:holiday+5000});
   assert.equal(result.resetsAt,monday);
   assert.equal((await card('begin')).status,409);
   assert.equal((await card('use',id)).status,409);
@@ -310,4 +310,20 @@ test('cards can be saved across weekly resets and used more than once in a new w
     assert.equal(data.resetsAt,resetsAt);
     assert.equal(data.balanceMicros,limitMicros);
   }
+});
+
+test('a reset card can clear Sunday usage still in the rolling window on Monday',async t=>{
+  const now=Date.parse('2027-01-04T00:00:00+08:00');
+  const {grant,charge,tick,balance,begin,card}=await fixture(t,now);
+  await grant();
+  tick(-1000);charge(300000);tick(1000);
+  const before=await balance();
+  assert.equal(before.balanceMicros,1000000);
+  assert.equal(before.fiveHour.balanceMicros,0);
+  const id=await begin();
+  tick(5000);
+  const after=await (await card('use',id)).json();
+  assert.equal(after.resetCards,0);
+  assert.equal(after.fiveHour.balanceMicros,300000);
+  assert.equal(after.balanceMicros,1000000);
 });

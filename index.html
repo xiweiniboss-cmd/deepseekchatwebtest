@@ -7,7 +7,7 @@
 <link rel="icon" href="/favicon.ico" type="image/x-icon">
 <link rel="stylesheet" href="/closure-on-cola.css?v=20270101-tide">
 <link rel="stylesheet" href="/welcome/entry.css?v=9">
-<link rel="stylesheet" href="/weekly-quota.css?v=20270101-closure-5">
+<link rel="stylesheet" href="/weekly-quota.css?v=20270102-dual-1">
 <link rel="stylesheet" href="/pet-feedback.css?v=20270101-history">
 </head>
 <body>
@@ -324,7 +324,7 @@
         <div class="entry-art" aria-hidden="true"></div>
         <div class="entry-copy">
           <h2 id="entryModels">模型与<span>计费</span></h2>
-          <p class="entry-plan">每周免费额度 <b>1.00 CNY</b><span id="entryHolidayRate" hidden>圣诞 <b>10.00 CNY</b></span></p>
+          <p class="entry-plan">5 小时使用限额 · 每周使用限额</p>
           <table class="entry-rates" aria-label="DeepSeek 两款模型的空闲时段单价">
             <thead>
               <tr>
@@ -420,56 +420,44 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 6.4 17.6 17.6M17.6 6.4 6.4 17.6"/></svg>
         </button>
       </header>
-      <section class="weekly-credit" id="balancePanel" aria-label="本周额度">
-        <div class="credit-head">
-          <div class="credit-label">本周剩余额度 <span id="balancePercent" aria-hidden="true"></span></div>
-          <div class="credit-price" id="balancePrice">
-            <strong id="balanceAmount" aria-live="polite" aria-atomic="true">—</strong>
-          </div>
-          <img class="credit-closure" src="/welcome/closure-quota.svg" width="128" height="100" loading="lazy" alt="" aria-hidden="true" draggable="false">
-        </div>
+      <section class="weekly-credit" id="balancePanel" aria-label="使用限额">
         <div id="balanceDetails" hidden>
-          <div class="credit-frame">
-            <progress id="balanceMeter" aria-label="本周剩余额度"></progress>
-            <div class="credit-glass" aria-hidden="true">
-              <div class="credit-cells">
-                <div id="balanceFill">
-                  <svg class="liquid-current" viewBox="0 0 480 40" preserveAspectRatio="none">
-                    <defs>
-                      <path id="quotaSpark" d="M0-8Q.8-1 7 0 .9 1 0 8-.9 1-7 0-.8-1 0-8" fill="currentColor"/>
-                      <path id="liquidSwell" d="M0 16Q30 4 60 16T120 16T180 16T240 16V42H0Z"/>
-                      <linearGradient id="liquidDepth" x2="0" y2="1">
-                        <stop stop-color="currentColor" stop-opacity=".64"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/>
-                      </linearGradient>
-                    </defs>
-                    <use href="#liquidSwell" fill="url(#liquidDepth)"/><use href="#liquidSwell" x="240" fill="url(#liquidDepth)"/>
-                    <path d="M0 16Q30 4 60 16T120 16T180 16T240 16T300 16T360 16T420 16T480 16" stroke="currentColor" fill="none" opacity=".85"/>
-                  </svg>
-                  <svg class="liquid-current liquid-near" viewBox="0 0 480 40" preserveAspectRatio="none">
-                    <path d="M0 22C80 42 160 2 240 22S400 2 480 22V42H0Z" fill="url(#liquidDepth)"/>
-                    <path d="M0 22C80 42 160 2 240 22S400 2 480 22" fill="none" stroke="currentColor" opacity=".5"/>
-                  </svg>
-                  <span class="liquid-air"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
-                  <span class="liquid-rim"></span>
-                  <span class="refill-light"></span>
+          <div class="quota-row" id="shortRow">
+            <div class="credit-label">5 小时使用限额<span>剩余 <b id="shortPercent"></b></span></div>
+          </div>
+          <div class="quota-row" id="balanceRow">
+            <div class="credit-label">每周使用限额<span>剩余 <b id="balancePercent"></b></span></div>
+            <div class="credit-frame">
+              <progress id="balanceMeter" aria-label="每周剩余比例"></progress>
+              <div class="credit-glass" aria-hidden="true">
+                <div class="credit-cells">
+                  <div id="balanceFill" class="quota-fill">
+                    <svg class="liquid-current" viewBox="0 0 480 40" preserveAspectRatio="none">
+                      <defs>
+                        <path id="quotaSpark" d="M0-8Q.8-1 7 0 .9 1 0 8-.9 1-7 0-.8-1 0-8" fill="currentColor"/>
+                        <path id="liquidSwell" d="M0 16Q30 4 60 16T120 16T180 16T240 16V42H0Z"/>
+                        <linearGradient id="liquidDepth" x2="0" y2="1">
+                          <stop stop-color="currentColor" stop-opacity=".64"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+                        </linearGradient>
+                      </defs>
+                      <use href="#liquidSwell" fill="url(#liquidDepth)"/><use href="#liquidSwell" x="240" fill="url(#liquidDepth)"/>
+                      <path d="M0 16Q30 4 60 16T120 16T180 16T240 16T300 16T360 16T420 16T480 16" stroke="currentColor" fill="none" opacity=".85"/>
+                    </svg>
+                    <svg class="liquid-current liquid-near" viewBox="0 0 480 40" preserveAspectRatio="none">
+                      <path d="M0 22C80 42 160 2 240 22S400 2 480 22V42H0Z" fill="url(#liquidDepth)"/>
+                      <path d="M0 22C80 42 160 2 240 22S400 2 480 22" fill="none" stroke="currentColor" opacity=".5"/>
+                    </svg>
+                    <span class="liquid-air"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+                    <span class="liquid-rim"></span>
+                    <span class="refill-light"></span>
+                  </div>
                 </div>
               </div>
-            </div>
-            <span class="credit-stars" aria-hidden="true">
-              <svg viewBox="0 0 20 20"><use href="#quotaSpark" x="10" y="10"/></svg>
-              <svg viewBox="0 0 20 20"><use href="#quotaSpark" x="10" y="10"/></svg>
-              <svg viewBox="0 0 20 20"><use href="#quotaSpark" x="10" y="10"/></svg>
-            </span>
-          </div>
-          <div class="usage">
-            <span>已用 <b id="balanceSpent"></b></span><span>每周额度 <b id="balanceLimit"></b></span>
-          </div>
-          <div id="christmasCredit" hidden><strong>圣诞节10x</strong> <time datetime="2027-01-01T00:00:00+08:00">截止至2027.1.1</time></div>
-          <div class="quota-reset">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="4"/><path d="M7.5 3v4m9-4v4M3 10h18m-12 5 2 2 4-4"/></svg>
-            <div>
-              <div class="quota-date">下次重置 <time id="balanceNext"></time><span id="quotaCountdown"></span></div>
-              <div class="quota-rule">每周一零点重置（北京时间），余额不累加</div>
+              <span class="credit-stars" aria-hidden="true">
+                <svg viewBox="0 0 20 20"><use href="#quotaSpark" x="10" y="10"/></svg>
+                <svg viewBox="0 0 20 20"><use href="#quotaSpark" x="10" y="10"/></svg>
+                <svg viewBox="0 0 20 20"><use href="#quotaSpark" x="10" y="10"/></svg>
+              </span>
             </div>
           </div>
         </div>
@@ -500,7 +488,7 @@
               <strong id="resetCardTitle">额度重置卡</strong>
               <span id="resetCardCount"></span>
             </div>
-            <div id="resetCardHelp">用 1 张恢复至 <b>100%</b><br><span id="resetCardTip" role="status">每周重置时间不变</span></div>
+            <div id="resetCardHelp">用 1 张恢复至 <b>100%</b><br><span id="resetCardTip" role="status">同时恢复两项限额</span></div>
           </div>
           <div class="reset-art" aria-hidden="true">
             <svg class="reset-tickets" viewBox="0 0 112 84" fill="none">
@@ -723,9 +711,7 @@ var christmasNoticeEnd = Date.parse('2027-01-01T00:00:00+08:00');
 function syncChristmasNotice(){
   var now = Date.now();
   var active = now >= Date.parse('2026-12-24T11:27:08+08:00') && now < christmasNoticeEnd;
-  for (const id of ['entryHoliday', 'entryHolidayRate']) {
-    document.getElementById(id).hidden = !active;
-  }
+  document.getElementById('entryHoliday').hidden = !active;
   return active;
 }
 function openNotice(){

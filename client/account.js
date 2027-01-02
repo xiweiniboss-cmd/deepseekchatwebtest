@@ -361,7 +361,7 @@ function recheckBoundary(stamp){
   clearTimeout(balanceTimer);
   if ($('userModal').open) {
     clearBalanceMeter();
-    $('balanceStatus').textContent = '正在核对最新余额…';
+    $('balanceStatus').textContent = '正在核对最新用量…';
   }
   if (document.hidden) balanceNeedsCheck = true;
   if (!document.hidden) {
@@ -382,9 +382,11 @@ function updateChatPause(data, sample, verification, retry){
   // The offer expires midweek. Revalidate then without moving the Monday reset.
   var boundary = data.christmasEndsAt > data.serverTime
     ? Math.min(data.resetsAt, data.christmasEndsAt) : data.resetsAt;
+  // A new charge may move the next expiry earlier than the weekly reset.
+  if (data.fiveHour?.nextAt > data.serverTime) boundary = Math.min(boundary,data.fiveHour.nextAt);
   var now = performance.now(), previous = balanceStamp;
-  if (previous && (boundary < previous.reset || (boundary === previous.reset &&
-      (data.serverTime < previous.time || (data.serverTime === previous.time && sample.seq < previous.seq))))) return '';
+  if (previous && (data.serverTime < previous.time ||
+      (data.serverTime === previous.time && sample.seq < previous.seq))) return '';
   var span = boundary - data.serverTime;
   var earliest = sample.start + span, latest = now + span;
   if (previous && previous.reset === boundary && previous.epoch === balanceEpoch) {
@@ -420,22 +422,26 @@ function updateChatPause(data, sample, verification, retry){
   releaseChatPause();
   var delay = Math.ceil(earliest - now);
   var notice = '';
-  if (data.balanceMicros === 0) {
-    notice = data.estimated ? '余额已预扣，结算后请重试。' : data.resetCards > 0
-      ? '本周余额已用完，可在用户中心使用重置卡。' : '本周余额已用完，下周一 00:00（北京时间）恢复发送。';
-    balancePauseTimer = setTimeout(releaseChatPause, data.estimated ? Math.min(2000,delay) : delay);
+  var weeklyEmpty = data.balanceMicros === 0;
+  var estimated = weeklyEmpty ? data.estimated : data.fiveHour?.estimated;
+  if (weeklyEmpty || data.fiveHour?.balanceMicros === 0) {
+    notice = estimated ? '用量已预扣，结算后请重试。' : weeklyEmpty
+      ? '每周使用限额已用完，周一 00:00（北京时间）恢复。'
+      : '5 小时使用限额已用完，每笔用量满 5 小时后恢复。';
+    if (data.resetCards > 0 && !estimated) notice += '可在用户中心使用重置卡。';
+    balancePauseTimer = setTimeout(releaseChatPause, estimated ? Math.min(2000,delay) : delay);
     $('balanceNotice').textContent = notice;
     $('sendBtn').disabled = !sending;
   }
-  if ($('userModal').open || (balancePauseTimer && !data.estimated)) {
+  if ($('userModal').open || (balancePauseTimer && !estimated)) {
     balanceBoundary = setTimeout(function(){
-      if (balanceStamp === stamp && ($('userModal').open || (notice && !data.estimated)))
+      if (balanceStamp === stamp && ($('userModal').open || (notice && !estimated)))
         recheckBoundary(stamp);
     }, delay);
   }
   if ($('userModal').open && !deletion && Number.isSafeInteger(data.spentMicros)) {
-    displayBalance(data, notice);
-    if (data.estimated && retry !== false && delay > 2000)
+    displayBalance(data, notice.replace('可在用户中心使用重置卡。',''));
+    if ((data.estimated || data.fiveHour?.estimated) && retry !== false && delay > 2000)
       balanceTimer = setTimeout(function(){ refreshUserBalance(false); },2000);
   }
   return notice;
@@ -447,56 +453,46 @@ function stopBalance(keepHold){
   balanceRequest = null;
   window.colaQuota?.busy(false);
 }
-function drawBalanceMeter(remaining, limit){
+function drawBalanceMeter(prefix, remaining, limit){
   var ratio = remaining / limit;
   var percent = Math.round(ratio * 1000) / 10 + '%';
   // Never round a positive balance down to empty or a partial one up to full.
   if (ratio > 0 && ratio < 0.001) percent = '<0.1%';
   if (ratio < 1 && ratio > 0.999) percent = '>99.9%';
-  $('balancePanel').dataset.level = remaining === 0 ? 'empty' : ratio <= 0.2 ? 'low' : 'normal';
-  if (remaining > 0 && remaining < limit) $('balancePanel').dataset.partial = '';
-  else delete $('balancePanel').dataset.partial;
-  $('balanceMeter').max = limit;
-  $('balanceMeter').value = remaining;
-  $('balanceFill').style.setProperty('--remaining', (ratio * 100) + '%');
-  $('balancePercent').textContent = percent;
-}
-function setChristmasCredit(active){
-  $('christmasCredit').hidden = !active;
-  if (active) $('balancePanel').dataset.christmas = '';
-  else delete $('balancePanel').dataset.christmas;
+  $(prefix+'Row').dataset.level = remaining === 0 ? 'empty' : ratio <= 0.2 ? 'low' : 'normal';
+  if (remaining > 0 && remaining < limit) $(prefix+'Row').dataset.partial = '';
+  else delete $(prefix+'Row').dataset.partial;
+  $(prefix+'Meter').max = limit;
+  $(prefix+'Meter').value = remaining;
+  $(prefix+'Fill').style.setProperty('--remaining', (ratio * 100) + '%');
+  $(prefix+'Percent').textContent = percent;
 }
 function clearBalanceMeter(){
   window.colaQuota?.clear();
   setCardBalance(null);
-  setChristmasCredit(false);
   $('balanceDetails').hidden = true;
-  $('balanceAmount').textContent = '—';
-  $('balanceSpent').textContent = '';
-  $('balanceMeter').removeAttribute('value');
-  $('balanceFill').style.removeProperty('--remaining');
-  $('balancePercent').textContent = '';
   delete $('balancePanel').dataset.level;
-  delete $('balancePanel').dataset.partial;
-  $('balanceLimit').textContent = '';
-  $('balanceNext').textContent = $('balanceNext').dateTime = '';
+  for (const prefix of ['short','balance']) {
+    $(prefix+'Meter').removeAttribute('value');
+    $(prefix+'Fill').style.removeProperty('--remaining');
+    $(prefix+'Percent').textContent = '';
+    delete $(prefix+'Row').dataset.level;
+    delete $(prefix+'Row').dataset.partial;
+  }
 }
 function displayBalance(data, status){
-    setCardBalance(data);
-    setChristmasCredit(data.christmasEndsAt > data.serverTime);
-    var next = new Date(data.resetsAt);
-    $('balanceNext').dateTime = next.toISOString();
-    $('balanceNext').textContent = next.toLocaleDateString('zh-CN', {timeZone:'Asia/Shanghai',month:'long',day:'numeric'}) + ' 00:00';
-    $('balanceSpent').textContent = formatReceiptCost({ costMicros:data.spentMicros });
-    $('balanceLimit').textContent = formatReceiptCost({ costMicros:data.limitMicros });
-    drawBalanceMeter(data.balanceMicros, data.limitMicros);
-    $('balanceAmount').textContent = formatReceiptCost({ costMicros:data.balanceMicros });
-    $('balanceDetails').hidden = false;
-    window.colaQuota?.render(data);
-
-    if (status && !data.estimated) status = data.resetCards > 0
-      ? '本周余额已用完，可用重置卡恢复。' : '本周余额已用完，周一恢复发送。';
-    $('balanceStatus').textContent = status || (data.estimated ? '含预估费用，结算后以实际用量为准。' : '');
+  setCardBalance(data);
+  $('shortRow').hidden = !data.fiveHour;
+  if (data.fiveHour) drawBalanceMeter('short',data.fiveHour.balanceMicros,data.fiveHour.limitMicros);
+  drawBalanceMeter('balance',data.balanceMicros,data.limitMicros);
+  $('balancePanel').dataset.level = $('balanceRow').dataset.level;
+  $('balanceDetails').hidden = false;
+  window.colaQuota?.render();
+  $('balanceStatus').textContent = status || (data.estimated || data.fiveHour?.estimated ? '用量结算中，剩余比例可能变化。' : '');
+}
+function quotaFull(data){
+  return data.balanceMicros === data.limitMicros &&
+    (!data.fiveHour || data.fiveHour.balanceMicros === data.fiveHour.limitMicros);
 }
 async function refreshUserBalance(recheck, verification){
   if (!authToken || (!verification && !$('userModal').open) || deletion || document.hidden) return;
@@ -506,7 +502,7 @@ async function refreshUserBalance(recheck, verification){
   req.seq = sample.seq;
   window.colaQuota?.busy(true);
   var timeout = setTimeout(function(){ req.abort(); }, 15000);
-  if ($('userModal').open && $('balanceDetails').hidden) $('balanceStatus').textContent = '正在读取余额…';
+  if ($('userModal').open && $('balanceDetails').hidden) $('balanceStatus').textContent = '正在读取用量…';
   try {
     var r = await fetch('/api/user/balance', { headers:authHeaders(), signal:req.signal, cache:'no-store' });
     var data = await r.json();
@@ -520,7 +516,7 @@ async function refreshUserBalance(recheck, verification){
   } catch (err) {
     if (req === balanceRequest && token === authToken && $('userModal').open && (!balanceStamp || sample.seq >= balanceStamp.seq)) {
       clearBalanceMeter();
-      $('balanceStatus').textContent = '余额暂时无法读取，请点右上角刷新。';
+      $('balanceStatus').textContent = '用量暂时无法读取，请点右上角刷新。';
     }
   } finally {
     clearTimeout(timeout);
@@ -699,7 +695,7 @@ function confirmCard(result,h){
   if (h.silent || document.hidden || !$('userModal').open || deletion || cardBalance !== result) return;
   cardAudio.play('ding',performance.now());
   // A newer charge may already have arrived. Never claim a stale 100%.
-  if (result.balanceMicros === result.limitMicros) {
+  if (quotaFull(result)) {
     $('balancePanel').dataset.refilled = '';
     drawResetCard();
     $('balanceStatus').textContent = '额度已恢复100%！';
@@ -717,7 +713,7 @@ function drawResetCard(){
   var data = cardBalance, panel = $('resetCardPanel');
   panel.hidden = !data;
   if (!data) return;
-  var btn = $('useResetCard'), full = data.balanceMicros === data.limitMicros;
+  var btn = $('useResetCard'), full = quotaFull(data);
   // Keep the receipt visible even when the user just spent their last card.
   var restored = $('balancePanel').dataset.refilled !== undefined;
   $('resetCardTitle').textContent = restored ? '已使用 1 张重置卡' : data.resetCards ? '额度重置卡' : '暂无重置卡';
@@ -727,16 +723,16 @@ function drawResetCard(){
   panel.dataset.state = restored ? 'restored' : !data.resetCards ? 'empty' : full ? 'full' : 'ready';
   btn.removeAttribute('aria-busy');
   btn.style.removeProperty('--hold');
-  $('resetCardTip').textContent = '每周重置时间不变';
+  $('resetCardTip').textContent = '同时恢复两项限额';
   $('resetCardLabel').textContent = full ? '额度已满，无需使用' : '长按 5 秒使用重置卡';
 }
 function setCardBalance(data){
   delete $('balancePanel').dataset.refilled;
-  if (data?.resetCards > 0 && data.balanceMicros < data.limitMicros) cardAudio.prepare();
+  if (data?.resetCards > 0 && !quotaFull(data)) cardAudio.prepare();
   else $('cardAudioStatus').textContent = '';
   cardBalance = Number.isSafeInteger(data?.resetCards) && data.resetCards >= 0 ? data : null;
   if (!cardBalance?.resetCards) cardMessage('');
-  if (cardHold && (!cardBalance?.resetCards || data.balanceMicros === data.limitMicros ||
+  if (cardHold && (!cardBalance?.resetCards || quotaFull(data) ||
       data.limitMicros !== cardHold.limitMicros || data.resetsAt !== cardHold.resetsAt)) cancelCardHold();
   drawResetCard();
 }

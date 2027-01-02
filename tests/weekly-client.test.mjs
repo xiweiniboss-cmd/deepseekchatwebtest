@@ -130,15 +130,28 @@ test('Christmas ends before Monday, recheck an open panel and reject stale promo
     spentMicros:1500000,balanceMicros:8500000};
   const p=s.refreshUserBalance();
   requests[0].send(promo);await p;
-  assert.equal($('christmasCredit').hidden,false);
   assert.equal($('balanceMeter').max,10000000);
-  assert.equal($('balanceNext').dateTime,new Date(monday).toISOString());
   jump(1);fire();
-  assert.equal($('christmasCredit').hidden,true);
   requests[1].send({...data(end),spentMicros:1500000});await tick();
   s.updateChatPause(promo,old);
   assert.equal($('balanceMeter').max,1000000);
   assert.equal($('balanceMeter').value,0);
-  assert.equal($('christmasCredit').hidden,true);
   assert.ok(s.balancePauseTimer);
+});
+
+test('new five-hour boundary can precede Monday and re-enable sending without a weekly reset',async()=>{
+  const {s,requests,jump,fire,$}=fixture();
+  const now=monday-60000;
+  s.updateChatPause(data(now,1000000),s.startBalanceSample());
+  jump(1);
+  s.updateChatPause({...data(now+1,700000),fiveHour:{balanceMicros:0,limitMicros:300000,nextAt:now+1001}},s.startBalanceSample());
+  assert.ok(s.balancePauseTimer);
+  assert.equal($('balancePercent').textContent,'70%');
+  assert.equal($('shortPercent').textContent,'0%');
+  jump(1000);fire();
+  assert.equal(s.balancePauseTimer,null);
+  requests[0].send({...data(now+1001,700000),fiveHour:{balanceMicros:150000,limitMicros:300000,nextAt:now+2000}});
+  await tick();
+  assert.equal($('shortPercent').textContent,'50%');
+  assert.equal($('balancePercent').textContent,'70%');
 });

@@ -2065,6 +2065,8 @@ async function recoverWeekly(env,pricing) {
 // Each request belongs to its start week, even if the final usage arrives on Monday.
 // Amounts are integer millionths of a yuan, exactly as in the chat receipts.
 const WEEKLY_CREDIT = 1000000;
+const FIVE_HOUR_CREDIT = 300000;
+const FIVE_HOURS = 5 * 3600000;
 const CHRISTMAS_START = Date.parse('2026-12-24T00:00:00+08:00');
 const CHRISTMAS_END = Date.parse('2027-01-01T00:00:00+08:00');
 // Ignore pre-gift charges, including late settlements, without moving Monday's reset.
@@ -2141,7 +2143,9 @@ async function handleResetCard(request, env) {
   const result = await db.prepare(`UPDATE chat_reset_card SET ${change}
     WHERE ${RESET_OWNER} AND used<issued AND ${RESET_ACTIVE}
       ${begin ? '' : 'AND hold_hash=?5'}
-      AND (SELECT spent FROM (${WEEKLY_TOTALS_SQL}))>0`)
+      AND ((SELECT spent FROM (${WEEKLY_TOTALS_SQL}))>0 OR EXISTS (
+        SELECT 1 FROM chat_weekly_receipt WHERE user_name=?1 AND generation=?2
+          AND started>MAX(?6-${FIVE_HOURS},COALESCE(chat_reset_card.used_through,0)) AND micros>0))`)
     .bind(username,generation,creditStart(start,now),end,hash,now).run();
   if (result.meta.changes !== 1)
     return json({ok:false,error:'余额已满、无可用卡或状态已变化，请核对后再试'},409);
@@ -2223,29 +2227,41 @@ const WEEKLY_TOTALS_SQL = `SELECT COALESCE(SUM(micros),0) AS spent,
   FROM chat_weekly_receipt
   WHERE user_name=?1 AND generation=?2 AND started>=${CREDIT_FROM_SQL} AND started<?4`;
 
+// The rolling window crosses Monday. Apply the same card cutoff to both
+// windows and include concurrent reservations already written to D1.
+const SHORT_TOTALS_SQL = `SELECT COALESCE(SUM(micros),0) AS shortSpent,
+    MIN(CASE WHEN micros>0 THEN started END) AS oldest,
+    COUNT(CASE WHEN status <> 'actual' THEN 1 END) AS shortEstimates
+  FROM chat_weekly_receipt
+  WHERE user_name=?1 AND generation=?2 AND started>MAX(?5-${FIVE_HOURS},
+    COALESCE((SELECT used_through FROM chat_reset_card WHERE ${RESET_OWNER}),0))`;
+const DUAL_TOTALS_SQL = `(${WEEKLY_TOTALS_SQL}) CROSS JOIN (${SHORT_TOTALS_SQL})`;
+
 async function weeklyBalance(db, who, now) {
   const start = balanceWeek(now);
   const resetsAt = start + WEEK_MS;
-  const { results } = await db.prepare(`SELECT totals.*,
+  const { results } = await db.prepare(`SELECT *,
     COALESCE((SELECT issued-used FROM chat_reset_card WHERE ${RESET_OWNER}),0) AS resetCards
-    FROM (${WEEKLY_TOTALS_SQL}) totals`)
-    .bind(who.username, who.generation, creditStart(start, now), resetsAt).run();
-  const { spent, estimates, resetCards } = results[0];
-  if (!Number.isSafeInteger(spent) || spent < 0) throw Error('Invalid receipt total');
+    FROM ${DUAL_TOTALS_SQL}`)
+    .bind(who.username, who.generation, creditStart(start, now), resetsAt, now).run();
+  const { spent, estimates, resetCards, shortSpent, oldest, shortEstimates } = results[0];
+  if (![spent,shortSpent].every(n => Number.isSafeInteger(n) && n >= 0)) throw Error('Invalid receipt total');
   const limitMicros = weeklyLimit(now);
   return { ok:true, serverTime:now, resetsAt, limitMicros, resetCards,
+    fiveHour:{ limitMicros:FIVE_HOUR_CREDIT, balanceMicros:Math.max(0,FIVE_HOUR_CREDIT-shortSpent),
+      nextAt:oldest == null ? null : oldest + FIVE_HOURS, estimated:shortEstimates > 0 },
     ...(limitMicros > WEEKLY_CREDIT ? { christmasEndsAt:CHRISTMAS_END } : {}),
     spentMicros:spent, balanceMicros:Math.max(0, limitMicros - spent), estimated:estimates > 0 };
 }
 
-// A single D1 statement checks the current week and reserves the estimated cost.
+// A single D1 statement checks both limits and reserves the estimated cost.
 // A stream admitted with a positive balance can finish even if its final cost exceeds it.
 async function reserveWeeklyCredit(db, who, started, receipt, micros) {
   const start = balanceWeek(started);
   try {
     const result = await db.prepare(`INSERT INTO chat_weekly_receipt(user_name,generation,started,receipt,micros,status)
-      SELECT ?1,?2,?5,?6,?7,'pending' FROM (${WEEKLY_TOTALS_SQL})
-      WHERE ?5>=${CREDIT_FROM_SQL} AND spent >= 0 AND spent < ?8
+      SELECT ?1,?2,?5,?6,?7,'pending' FROM ${DUAL_TOTALS_SQL}
+      WHERE shortSpent >= 0 AND shortSpent < ${FIVE_HOUR_CREDIT} AND ?5>=${CREDIT_FROM_SQL} AND spent >= 0 AND spent < ?8
         AND NOT EXISTS (SELECT 1 FROM conv_retired_generation WHERE user_name=?1
           AND generation IN (?2,CASE ?2 WHEN 'legacy' THEN 'g0' WHEN 'g0' THEN 'legacy' ELSE ?2 END))`)
       .bind(who.username, who.generation, creditStart(start, started), start + WEEK_MS, started, receipt, micros, weeklyLimit(started)).run();
@@ -2253,9 +2269,11 @@ async function reserveWeeklyCredit(db, who, started, receipt, micros) {
     if (await isGenerationRetired(db,who.username,who.generation)) return json({ok:false,error:'请重新登录'},401);
     // An in-flight estimate can be released before Monday. Only lock the UI on settled costs.
     const balance = await weeklyBalance(db, who, Date.now());
-    if (balance.balanceMicros > 0) return json({ ...balance, ok:false, code:'weekly_balance_changed', error:'余额已更新，请重新发送' }, 409);
+    if (balance.balanceMicros > 0 && balance.fiveHour.balanceMicros > 0) return json({ ...balance, ok:false, code:'weekly_balance_changed', error:'余额已更新，请重新发送' }, 409);
     const response = json({ ...balance, ok:false, code:'weekly_balance_exhausted',
-      error:balance.estimated ? '余额已预扣，待结算后可重试' : '本周余额已用完，下周一 00:00（北京时间）恢复发送' }, 429);
+      error:balance.balanceMicros > 0
+        ? (balance.fiveHour.estimated ? '用量已预扣，待结算后可重试' : '5 小时使用限额已用完，用量将逐笔恢复')
+        : balance.estimated ? '余额已预扣，待结算后可重试' : '本周余额已用完，下周一 00:00（北京时间）恢复发送' }, 429);
     response.headers.set('Cache-Control', 'private, no-store');
     return response;
   } catch {

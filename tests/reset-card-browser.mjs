@@ -189,7 +189,7 @@ try {
 
   await page.bringToFront();
   await open();
-  const reset = await page.getAttribute('#balanceNext','datetime');
+  assert.equal(await page.innerText('#shortPercent'),'0%');
   assert.match(await page.innerText('#resetCardCount'),/剩余 2 张/);
   assert.ok(await button.isVisible());
   assert.ok(await page.isVisible('#resetCardHelp'));
@@ -326,12 +326,12 @@ try {
   const duration=await page.evaluate(()=>window.firstCardUse);
   assert.ok(duration>=5000,'client sent the request at '+duration+' ms');
   assert.equal(await page.innerText('#balancePercent'),'100%');
-  assert.equal(await page.getAttribute('#balanceNext','datetime'),reset);
+  assert.equal(await page.innerText('#shortPercent'),'100%');
   assert.ok(await button.isDisabled());
   assert.equal(fixture.sql.prepare('SELECT used FROM chat_reset_card').get().used,1);
   await page.waitForTimeout(750);
   assert.equal(await page.innerText('#balanceStatus'),'额度已恢复100%！');
-  assert.equal(await page.locator('.credit-stars svg:visible').count(),3);
+  assert.equal(await page.locator('.credit-stars svg:visible').count(),6);
   await page.waitForFunction(()=>window.widths.at(-1)>.999);
   const {widths,confirmedAt}=await page.evaluate(()=>({widths:window.widths,confirmedAt:window.confirmedAt}));
   assert.ok(widths[0]<.3 && widths.at(-1)>.99 && widths.some(n=>n>.3 && n<.99),JSON.stringify(widths));
@@ -341,7 +341,7 @@ try {
   assert.equal(dings[0][2],'media');
   assert.equal(await page.innerText('#cardAudioStatus'),'');
   assert.ok(dings[0][3]>=confirmedAt-10 && dings[0][3]<confirmedAt+500);
-  console.log('verified rising sound, release, confirmation chime, three stars and rightward fill',widths.length);
+  console.log('verified rising sound, release, confirmation chime, stars on both meters and rightward fill',widths.length);
   await shot(modal,'restored');
   await page.setViewportSize({width:320,height:568});
   assert.ok(await modal.evaluate(el=>el.firstElementChild.scrollHeight<=el.firstElementChild.clientHeight+1));
@@ -383,7 +383,7 @@ try {
   await shot(modal,'last-card');
   assert.ok(await button.isHidden());
   assert.equal(await page.innerText('#balanceStatus'),'额度已恢复100%！');
-  assert.equal(await page.locator('.credit-stars svg:visible').count(),3);
+  assert.equal(await page.locator('.credit-stars svg:visible').count(),6);
   assert.equal(await page.locator('#balancePanel').evaluate(el=>el.getAnimations({subtree:true}).length),0);
   await page.waitForFunction(()=>window.sounds.filter(e=>e[0]==='start' && e[1]==='ding').length===2);
   assert.equal(await page.innerText('#balancePercent'),'100%');
@@ -391,7 +391,7 @@ try {
   assert.ok(await button.isDisabled());
   const fallback=(await sounds()).filter(e=>e[0]==='start').slice(-2);
   assert.deepEqual(fallback.map(e=>e.slice(1,3)),[['charge','running'],['ding','running']]);
-  assert.equal(await page.getAttribute('#balanceNext','datetime'),reset);
+  assert.equal(await page.innerText('#shortPercent'),'100%');
   await page.click('#userModal .btn-close');
   await open();
   assert.equal(await state(),'empty');

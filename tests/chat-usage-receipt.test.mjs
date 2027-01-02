@@ -120,7 +120,7 @@ test('周额度按北京时间周一零点重置，隔离同名旧账号和其�
     return r.json();
   };
   assert.deepEqual(await balance(), {ok:true, serverTime:now, resetsAt:monday, limitMicros:1000000, resetCards:0,
-    spentMicros:0, balanceMicros:1000000, estimated:false});
+    fiveHour:{limitMicros:300000,balanceMicros:300000,nextAt:null,estimated:false}, spentMicros:0, balanceMicros:1000000, estimated:false});
   const add = sql.prepare(`INSERT INTO chat_weekly_receipt (user_name,generation,started,receipt,micros,status)
     VALUES (?,?,?,?,?,?)`);
   add.run('someone','test-generation',now,'a',750000,'actual');
@@ -217,7 +217,7 @@ test('余额为零或超额时禁止聊天和联网搜索，历史可读，北�
   assert.equal(saved.status,200);
   const { id } = await saved.json();
   sql.prepare("INSERT INTO chat_weekly_receipt VALUES ('demo','test-generation',?,?,?,'actual')")
-    .run(now,'old',1000000);
+    .run(now-18000000,'old',1000000);
   const send = websearch => request('/api/chat','POST',{model:'deepseek-v4-pro',websearch,
     username:'other',balanceMicros:1000000,messages:[{role:'user',content:'hey'}]});
   for (const micros of [1000000,1000001]) {
@@ -249,11 +249,11 @@ test('余额为零或超额时禁止聊天和联网搜索，历史可读，北�
 
 test('同一账号并发争用最后的余额只放行一次，已有回复仍能结算', async t => {
   const { request, sql, pending } = session();
-  const now = Date.parse('2027-01-04T00:00:00+08:00');
+  const now = Date.parse('2027-01-04T06:00:00+08:00');
   t.mock.method(Date,'now',()=>now);
   await request('/api/user/balance','GET');
   sql.prepare("INSERT INTO chat_weekly_receipt VALUES ('demo','test-generation',?,?,?,'actual')")
-    .run(now,'old',999999);
+    .run(now-18000000,'old',999999);
   const calls = [];
   const controllers = [];
   t.mock.method(globalThis,'fetch',async url=>{
@@ -282,10 +282,10 @@ test('同一账号并发争用最后的余额只放行一次，已有回复仍�
 
 test('搜索期间预留余额，搜索失败后释放，余额核验故障时不发付费请求', async t => {
   const { request, sql, pending } = session();
-  t.mock.method(Date,'now',()=>Date.parse('2027-01-04T00:00:00+08:00'));
+  t.mock.method(Date,'now',()=>Date.parse('2027-01-04T06:00:00+08:00'));
   await request('/api/user/balance','GET');
   sql.prepare("INSERT INTO chat_weekly_receipt VALUES ('demo','test-generation',?,?,?,'actual')")
-    .run(Date.now(),'old',999000);
+    .run(Date.now()-18000000,'old',999000);
   let release,started,calls=0;
   const searching = new Promise(resolve=>{started=resolve;});
   const paused = new Promise(resolve=>{release=resolve;});
@@ -314,12 +314,13 @@ test('搜索期间预留余额，搜索失败后释放，余额核验故障时�
   assert.equal(calls,1);
 });
 
-test('16 competing reservations, one admitted failure releases final micro',async t=>{
+for (const short of [false,true]) test('16 competing reservations release final micro: '+(short?'5h':'week'),async t=>{
   const {request,sql,pending}=session();
   const monday=Date.parse('2027-01-04T00:00:00+08:00');
   t.mock.method(Date,'now',()=>monday-1);
   await request('/api/user/balance','GET');
-  sql.prepare("INSERT INTO chat_weekly_receipt VALUES('demo','test-generation',?,'prior',999999,'actual')").run(monday-1);
+  sql.prepare("INSERT INTO chat_weekly_receipt VALUES('demo','test-generation',?,'prior',?,'actual')")
+    .run(short?monday-1:monday-18000001, short?299999:999999);
   let calls=0, release;
   const gate=new Promise(r=>release=r);
   t.mock.method(globalThis,'fetch',async()=>{calls++;await gate;return new Response('',{status:502});});
@@ -332,7 +333,8 @@ test('16 competing reservations, one admitted failure releases final micro',asyn
   const statuses=await Promise.all(tasks);
   await Promise.all(pending);
   assert.equal(rejected,15);assert.equal(calls,1);assert.ok(statuses.includes(502));
-  assert.equal((await (await request('/api/user/balance','GET')).json()).balanceMicros,1);
+  const balance=await (await request('/api/user/balance','GET')).json();
+  assert.equal((short?balance.fiveHour:balance).balanceMicros,1);
 });
 
 const replay = await loadWorker('finishWeekly, recoverWeekly');
@@ -463,7 +465,7 @@ test('圣诞周额度按北京时间生效，跨周刷新，元旦零点降额�
   now=Date.parse('2026-12-28T00:00:00+08:00');
   assert.equal((await balance()).balanceMicros,10000000);
   now=end-1;
-  add.run(now,'during',1500000);
+  add.run(now-18000000,'during',1500000);
   assert.equal((await balance()).christmasEndsAt,end);
   const chat=()=>request('/api/chat','POST',{messages:[{role:'user',content:'hello'}]});
   let calls=0;
@@ -516,4 +518,40 @@ test('联网按请求开始的北京时间判断今天，区分旧网页和未�
   assert.match(question.content, /发布时间：2026-11-06 00:00:00（北京时间）/);
   assert.match(question.content, /发布时间：未知/);
   assert.doesNotMatch(question.content, /最新搜索结果/);
+});
+
+test('滚动五小时独立跨周，聊天和搜索共用限额，逐笔精确恢复',async t=>{
+  const {request,sql,pending}=session();
+  const monday=Date.parse('2027-01-04T00:00:00+08:00');
+  let now=monday-3600000, calls=0;
+  t.mock.method(Date,'now',()=>now);
+  t.mock.method(globalThis,'fetch',async()=>{calls++;return new Response('',{status:502});});
+  const balance=async()=> (await request('/api/user/balance','GET')).json();
+  const send=websearch=>request('/api/chat','POST',{websearch,messages:[{role:'user',content:'hi'}]});
+  await balance();
+  const add=sql.prepare("INSERT INTO chat_weekly_receipt VALUES ('demo','test-generation',?,?,?,'actual')");
+  add.run(now,'sun',100000);
+  now=monday;
+  add.run(now,'mon',200000);
+  assert.equal((await balance()).balanceMicros,800000);
+  for (const web of [false,true]) {
+    const r=await send(web);
+    assert.equal(r.status,429);
+    const denied=await r.json();
+    assert.match(denied.error,/5 小时/);
+    assert.deepEqual(denied.fiveHour,{limitMicros:300000,balanceMicros:0,nextAt:monday+14400000,estimated:false});
+  }
+  now+=14400000-1;
+  assert.equal((await send(false)).status,429);
+  assert.equal(calls,0);
+  now++;
+  assert.equal((await balance()).fiveHour.balanceMicros,100000);
+  assert.equal((await send(false)).status,502);
+  await Promise.all(pending);
+  assert.equal(calls,1);
+  now+=3600000;
+  const after=await balance();
+  assert.equal(after.fiveHour.balanceMicros,300000);
+  assert.equal(after.fiveHour.nextAt,null);
+  assert.equal(after.balanceMicros,800000);
 });
