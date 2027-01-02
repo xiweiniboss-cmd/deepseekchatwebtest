@@ -1,4 +1,5 @@
 // DeepSeek 网页聊天 - Worker 入口
+import { weatherPlan, weatherSource } from './server/weather.js';
 import { json, ipLimitKey, safeEqual, sha256 } from './server/shared.js';
 import * as liveChat from './server/live-chat.js';
 import { createGameRoutes } from './server/games.js';
@@ -231,11 +232,19 @@ function searchBeijingTime(ms) {
 
 // Search only the current turn. Keep the original question for the provider
 // and the final reply, even when the lookup uses a more focused query.
-function searchPlan(question, now) {
+function searchPlan(question, now, previous = '') {
   const local = searchBeijingTime(now);
   const query = question.replace(/^(?:新年好呀?|新年快乐|你好|您好)[！!，,。\s]+/u,'')
     .replace(/^(?:请帮我|帮我|请)?(?:总结一下|总结(?!报告)|汇总一下|搜一下|查一下|搜索一下|搜索(?!引擎))\s*/u,'')
     .trim() || question;
+  let weather = weatherPlan(query,now);
+  // Resolve a short weather follow-up only against the immediately preceding
+  // user question. Never send the previous conversation to the geocoder.
+  const follow = /^那?(今天|今日|现在|明天|后天|今晚|明晚)(?:的?天气|气温|会下雨吗|多少度)?(?:怎么样|如何|呢)?[？?。！!]*$/.exec(query);
+  if (!weather && follow && typeof previous === 'string') {
+    const prior = weatherPlan(previous.trim(),now);
+    if (prior) weather = weatherPlan(prior.province+prior.city+follow[1]+'天气',now);
+  }
   const days = query.match(/今天|今日(?!头条)|昨天|昨日|明天|明日/g);
   const day = days?.length === 1 ? days[0] : '';
   const offset = day?.startsWith('昨') ? -1 : day?.startsWith('明') ? 1 : 0;
@@ -244,11 +253,16 @@ function searchPlan(question, now) {
   const clock = /几点|几时|几号|星期几|周几|几月|哪一年|哪天|日期|时区|现在.{0,4}时间|当前.{0,4}时间|北京时间|what (?:time|day|date)/i.test(question);
   const current = days || /最新|最近|近期|目前|现在|当前|实时|新闻|近况|today|latest|current/i.test(question);
   const news = dated && /新闻|要闻|快讯|热点|头条/.test(query) ? date : '';
+  let lookup = query;
+  if (weather) lookup = [weather.province,weather.city,weather.date,'天气预报'].filter(Boolean).join(' ');
+  else if (dated && !clock && (news || /行情|股价|油价|金价|汇率|比分|赛果|赛事|天气|气温|路况|航班|热搜/.test(query))) {
+    lookup = query.replace(new RegExp(day+'的?'),date+' ');
+  }
   return {
-    query:(news && !clock ? query.replace(new RegExp(day+'的?'),date+' ') : query).slice(0,128),
+    query:lookup.slice(0,128),
     original:question.slice(0,128),
-    time:clock ? local : current ? local.slice(0,10) : '',
-    news,
+    time:clock || weather ? local : current ? local.slice(0,10) : '',
+    news, weather,
   };
 }
 
@@ -269,6 +283,14 @@ function searchSources(results, plan) {
     const summary = text.replace(/\s+/g,' ').trim().slice(0,600);
     const published = Date.parse(item.date);
     const when = Number.isFinite(published) ? searchBeijingTime(published) : '';
+    if (plan.weather) {
+      const text = title+' '+summary;
+      const target = plan.weather.date;
+      const dates = [...text.matchAll(/(20\d{2})[-年/.](\d{1,2})[-月/.](\d{1,2})/g)]
+        .map(([,y,m,d])=>[y,m.padStart(2,'0'),d.padStart(2,'0')].join('-'));
+      if (/历史天气|天气历史|往年天气|历史气温/.test(text)) continue;
+      if (dates.length ? !dates.includes(target) : !when.startsWith(target)) continue;
+    }
     const source = {标题:title,摘要:summary,发布时间:when ? when+'（北京时间）' : '未知',来源:url.href};
     // Only rank by publication day for explicitly dated news. A publication
     // timestamp alone does not establish the date of an event.
@@ -293,6 +315,8 @@ function searchInstructions(plan, sources) {
     + '需要联网信息时，先给出结论，再按主题归纳相关事实，合并重复信息，忽略无关和过时内容。'
     + '重要事实后标注对应编号如[1]，仅引用资料支持的内容。区分发布时间和事件时间，日期未知的资料不能证明时效。'
     + '资料不足或有冲突时，先总结能确认的部分，再简短指出具体缺口，不编造。普通问候或无需检索的请求按原意回答。'
+    + (plan.weather ? '天气问题的目标日期为'+plan.weather.date+'，以本轮资料为准，区分当前气象模型估算和全天预报。不要复述无关历史天气。' : '')
+    + (sources[0]?.数据源==='Open-Meteo' ? '给出对应天气数据，当前估算标明数据时间，注明来源 Open-Meteo（https://open-meteo.com/），不要称作气象站实测。' : '')
     + (plan.news ? '新闻范围为北京时间'+plan.news+'，不将旧闻或日期不明的消息当作当日新闻。' : '')
     + (sources.length ? '' : '本次没有有效检索资料。若问题依赖实时信息，明确说明无法核实，不虚构新闻或出处。')
     + (plan.time ? '本次请求的北京时间（UTC+8）为 '+plan.time+'，仅用于判断时间或换算时区，未询问时间时不要报时。' : '');
@@ -3375,8 +3399,12 @@ async function handleChat(request, env, ctx) {
     if (denied) return denied;
     finishTask = trackChatTask(env.DB, username);
     pendC6 = searchMicros;
-    plan = searchPlan(q,t0);
-    sources = await deepseekSearch(plan, apiKey, env, ctx);
+    const previous = messages.slice(0,-1).reverse().find(m=>m?.role==='user');
+    plan = searchPlan(q,t0,previous?.content);
+    // One lookup charge per turn. Web search is a fallback, not a second
+    // paid request when the forecast is available.
+    const forecast = plan.weather && await weatherSource(plan.weather,t0);
+    sources = forecast ? [forecast] : await deepseekSearch(plan, apiKey, env, ctx);
     if (!sources) {
       await billFailure();
       return json({ ok: false, error: '联网搜索失败，请稍后重试' }, 502);

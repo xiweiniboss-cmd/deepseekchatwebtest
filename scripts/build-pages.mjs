@@ -49,7 +49,7 @@ export function buildPages(out) {
 
   // Pages 高级模式下 _worker.js 是模块目录，内部文件不作为静态资源上传。
   copy('_worker.js', '_worker.js/index.js');
-  for (const file of ['shared.js', 'pricing.js', 'live-chat.js', 'games.js']) {
+  for (const file of ['shared.js', 'pricing.js', 'weather.js', 'live-chat.js', 'games.js']) {
     copy('server/' + file, '_worker.js/server/' + file);
   }
 }

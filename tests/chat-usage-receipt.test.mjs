@@ -629,3 +629,102 @@ test('跨年查询按北京时间换算昨天，保留多日比较和专有名�
   assert.equal(plan('搜索引擎工作原理').query,'搜索引擎工作原理');
   assert.equal(plan('新年好呀').time,'');
 });
+
+const weatherNow = Date.parse('2027-01-02T17:52:00+08:00');
+const weatherGeo = {results:[
+  {name:'徐州',admin1:'福建省',latitude:25.27,longitude:117.62,country_code:'CN',feature_code:'PPL'},
+  {name:'徐州',admin1:'江苏',latitude:34.18,longitude:117.16,country_code:'CN',feature_code:'PPLA3'}
+]};
+const forecastFixture = {
+  utc_offset_seconds:28800,
+  current:{time:'2027-01-02T17:45',temperature_2m:0,weather_code:0,relative_humidity_2m:56},
+  daily:{time:['2027-01-02','2027-01-03'],temperature_2m_min:[-4,-3],temperature_2m_max:[6,7],
+    weather_code:[3,61],precipitation_probability_max:[0,85]},
+};
+
+async function weatherChat(t,question,forecast) {
+  const {request,data,pending}=session();
+  t.mock.method(Date,'now',()=>weatherNow);
+  const calls=[];
+  let chat,lookup;
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const u=new URL(url);
+    calls.push(u.pathname);
+    if(u.hostname==='geocoding-api.open-meteo.com') {
+      assert.equal(u.searchParams.get('name'),'徐州');
+      assert.equal(options.headers,undefined);
+      return Response.json(weatherGeo);
+    }
+    if(u.hostname==='api.open-meteo.com'){
+      assert.equal(u.searchParams.get('latitude'),'34.18');
+      assert.equal(u.searchParams.get('timezone'),'Asia/Shanghai');
+      if(!forecast) throw Error('offline');
+      return Response.json(forecast);
+    }
+    if(u.pathname==='/v1/tools/search'){
+      lookup=JSON.parse(options.body);
+      return Response.json({results:[
+        {title:'徐州天气',summary:'2026年11月5日多云，12～21℃',url:'https://example.org/nov',date:'2027-01-02'},
+        {title:'徐州历史天气',summary:'2027年1月2日回顾',url:'https://example.org/old'},
+        {title:'徐州气温',summary:'无时间戳',url:'https://example.org/no'},
+        {title:'徐州天气预报',summary:'2027年1月2日徐州预报',url:'https://example.org/new'},
+      ]});
+    }
+    assert.equal(u.pathname,'/chat/completions');
+    chat=JSON.parse(options.body);
+    return new Response('data: {"usage":{"prompt_tokens":30,"completion_tokens":9,"total_tokens":39}}\n\ndata: [DONE]\n\n');
+  });
+  const r=await request('/api/chat','POST',{websearch:true,messages:[{role:'user',content:question}]});
+  assert.equal(r.status,200);
+  await r.text();await Promise.all(pending);
+  assert.equal(JSON.parse(data.get('tokens_demo')).v2.search,1);
+  const content=chat.messages.at(-1).content;
+  assert.ok(content.endsWith(question));
+  return {calls,lookup,system:chat.messages[0].content,sources:JSON.parse(content.split('\n')[1])};
+}
+
+test('徐州当天气象数据优先，区分零度和缺失值，不额外搜索或重复扣费',async t=>{
+  const {calls,sources,system}=await weatherChat(t,'帮我看一下今天江苏徐州的天气怎么样？',forecastFixture);
+  assert.deepEqual(calls,['/v1/search','/v1/forecast','/chat/completions']);
+  assert.match(system,/Open-Meteo/);
+  assert.equal(sources[0].标题,'江苏 徐州天气');
+  assert.match(sources[0].摘要,/2027-01-02 17:45.*气温0℃.*全天预报：阴 -4～6℃.*降水概率0%/);
+  assert.doesNotMatch(sources[0].摘要,/undefined|null|体感|01-03/);
+});
+
+test('明天只使用对应日期的预报，不掺入当前气温',async t=>{
+  const {sources}=await weatherChat(t,'徐州明天会下雨吗',forecastFixture);
+  assert.match(sources[0].摘要,/2027-01-03 全天预报：小雨 -3～7℃.*85%/);
+  assert.doesNotMatch(sources[0].摘要,/01-02|当前/);
+});
+
+for (const [name,forecast] of [
+  ['失联',null],
+  ['过期',{...forecastFixture,current:{time:'2026-11-05T17:45',temperature_2m:21}}],
+  ['无对应日期',{...forecastFixture,daily:{time:['2026-11-05']}}],
+]) test('气象接口'+name+'时按日期回退，排除徐州11月旧天气',async t=>{
+  const {sources,lookup}=await weatherChat(t,'今天徐州天气',forecast);
+  assert.equal(lookup.query,'徐州 2027-01-02 天气预报');
+  assert.deepEqual(sources.map(s=>s.来源),['https://example.org/new']);
+});
+
+test('特定日期与跨年天气，历史、多地、无地点和普通搜索不误用实时气象接口',async()=>{
+  const {searchPlan}=await loadWorker('searchPlan');
+  for(const q of ['今天徐州天气','请查询一下今天江苏徐州天气','2027年1月2日徐州的天气','徐州现在多少度','天气预报徐州']){
+    assert.equal(searchPlan(q,weatherNow).weather.city,'徐州');
+  }
+  for(const q of ['徐州2026年11月天气','徐州和南京天气','徐州历史天气','今天天气怎么样','天气预报的原理','徐州新闻']){
+    assert.equal(searchPlan(q,weatherNow).weather,null,q);
+  }
+  assert.equal(searchPlan('徐州明天天气',Date.parse('2026-12-31T23:59:59+08:00')).weather.date,'2027-01-01');
+});
+
+test('追问明天天气只继承上一个天气问题的地点，不更改本轮原话',async()=>{
+  const {searchPlan}=await loadWorker('searchPlan');
+  const plan=searchPlan('那明天呢？',weatherNow,'徐州今天的天气怎么样？');
+  assert.equal(plan.weather.city,'徐州');
+  assert.equal(plan.weather.date,'2027-01-03');
+  assert.equal(plan.original,'那明天呢？');
+  assert.equal(searchPlan('那明天呢？',weatherNow,'徐州有哪些景点').weather,null);
+  assert.equal(searchPlan('北京明天天气',weatherNow,'徐州的天气').weather.city,'北京');
+});
