@@ -205,18 +205,29 @@ try {
    const first = ++reads===1;
    if (reads === 3) return route.fulfill({status:503,json:{ok:false}});
    await route.fulfill({json:{ok:true,limitMicros:1000000,spentMicros:first?13200:0,
-     fiveHour:{limitMicros:300000,balanceMicros:286800,nextAt:monday+16500000},
+     fiveHour:{limitMicros:300000,balanceMicros:286800,nextAt:monday+16500000,fullAt:monday+17100000},
      balanceMicros:first?986800:1000000,estimated:false,serverTime:first?monday-1500:monday,
      resetsAt:first?monday:monday+7*86400000}});
  });
  await pg.locator('#userBadge').click();
  await pg.waitForFunction(()=>document.getElementById('balancePercent').textContent==='98.7%');
  assert.equal(await pg.locator('#shortPercent').textContent(),'95.6%');
+ assert.match(await pg.locator('#weekReset span').textContent(),/秒后重置/);
+ assert.equal(await pg.locator('#weekReset time').getAttribute('datetime'),new Date(monday).toISOString());
+ assert.equal(await pg.locator('#weekReset time').textContent(),'1月4日 00:00');
  await pg.waitForFunction(()=>document.getElementById('balancePercent').textContent==='100%');
  assert.equal(await pg.locator('#shortPercent').textContent(),'95.6%');
- for (const width of [320,390,1280]) {
-   await pg.setViewportSize({width,height:720});
+ assert.equal(await pg.locator('#weekReset span').textContent(),'168 小时后重置');
+ assert.equal(await pg.locator('#weekReset time').textContent(),'1月11日 00:00');
+ assert.equal(await pg.locator('#shortNext span').textContent(),'4 小时 35 分后恢复一笔');
+ assert.equal(await pg.locator('#shortNext time').textContent(),'1月4日 04:35');
+ assert.equal(await pg.locator('#shortFull span').textContent(),'4 小时 45 分后全部恢复');
+ assert.equal(await pg.locator('#shortFull time').textContent(),'1月4日 04:45');
+ for (const [width,height] of [[320,568],[568,320],[390,720],[1280,720]]) {
+   await pg.setViewportSize({width,height});
    assert(await pg.locator('#userModal .card').evaluate(el=>el.scrollWidth<=el.clientWidth && el.getBoundingClientRect().left>=0));
+   assert(await pg.locator('#balancePanel').evaluate(el=>[...el.querySelectorAll('.quota-row')].every(row=>
+     row.querySelector('.quota-schedule').getBoundingClientRect().top>=row.querySelector('.credit-frame').getBoundingClientRect().bottom)));
  }
  await pg.setViewportSize({width:390,height:844});
  await pg.keyboard.press('Escape');
@@ -224,6 +235,7 @@ try {
  await pg.locator('#userBadge').click();
  await pg.waitForFunction(()=>document.getElementById('balanceStatus').textContent.includes('暂时无法读取'));
  assert.equal(await pg.locator('#balancePercent').textContent(),'');
+ assert.equal(await pg.locator('.quota-time time[datetime]').count(),0);
  assert(await pg.locator('#balanceDetails').isHidden());
  assert.equal(reads,3);
  // Retry in place. A second activation while waiting must not start another request.
@@ -237,7 +249,7 @@ try {
  // Animate real balance changes in place, keeping the native progress value exact.
  let remaining = 684925;
  const gaugeRoute = route=>route.fulfill({json:{ok:true,limitMicros:1000000,
-   fiveHour:{limitMicros:300000,balanceMicros:150000,nextAt:monday+18000000},
+   fiveHour:{limitMicros:300000,balanceMicros:150000,nextAt:monday+18000000,fullAt:monday+18000000},
    spentMicros:1000000-remaining,balanceMicros:remaining,estimated:false,
    serverTime:monday,resetsAt:monday+7*86400000}});
  await pg.route('**/api/user/balance',gaugeRoute);
@@ -251,6 +263,9 @@ try {
  assert.equal(await panel.locator('.credit-closure,number-flow').count(),0);
  assert.doesNotMatch(await panel.innerText(),/¥|元|CNY/);
  assert.equal(await pg.locator('#shortPercent').textContent(),'50%');
+ assert(await pg.locator('#shortNext').isHidden());
+ assert.equal(await pg.locator('#shortFull span').textContent(),'5 小时后全部恢复');
+ assert.equal(await pg.locator('#shortFull time').textContent(),'1月4日 05:00');
  assert(await panel.evaluate(el=>el.getAnimations({subtree:true}).some(a=>a.animationName==='credit-sweep')));
  await pg.waitForFunction(()=>{
    const fill=document.getElementById('balanceFill');

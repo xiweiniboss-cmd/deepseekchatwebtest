@@ -82,13 +82,27 @@
   --tide-mid:#ff8a45; --tide-deep:#eb6060; --pool-glow:#ffb45955;
 }
 .quota-row[data-level="empty"] { --charge:#ffb6cc; --pool-glow:transparent; }
-.quota-row + .quota-row { margin-top:20px; padding-top:20px; border-top:1px solid var(--q-line); }
+.quota-row + .quota-row { margin-top:16px; padding-top:16px; border-top:1px solid var(--q-line); }
 .credit-label {
   display:flex; align-items:baseline; justify-content:space-between; gap:5px;
   font-size:clamp(13px,4.6cqw,17px); font-weight:550;
 }
 .credit-label span { color:#d2def2; font-size:.92em; white-space:nowrap; }
 .credit-label b { font-weight:inherit; }
+.quota-schedule {
+  display:grid; gap:5px; margin-top:10px; line-height:1.5;
+  color:#c3d6f1; font-size:clamp(12px,3.9cqw,13px);
+}
+.quota-time { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:1px 8px; }
+.quota-time span { color:#c4edff; font-weight:550; }
+.quota-time time { font-variant-numeric:tabular-nums; white-space:nowrap; }
+.quota-time time::before { content:"北京时间"; margin-right:.45em; font-size:.92em; }
+@container quota (max-width:300px) {
+  .quota-time { column-gap:4px; }
+  .quota-schedule { font-size:12px; }
+  .quota-time time::before { content:none; }
+  #weekSchedule::after { content:"以上均为北京时间"; font-size:11px; color:var(--q-soft); text-align:right; }
+}
 /* A clear outer tube, two continuous currents and a convex meniscus. Only
    .quota-fill changes length. All other layers are clipped to that length. */
 .credit-frame { position:relative; height:var(--tube-height); margin-top:var(--lip); }
@@ -411,6 +425,8 @@
   #userModal .uinfo span { font-size:11px; gap:3px; }
 
   #balancePanel { --lip:10px; --tube-height:34px; --under-tube:9px; padding:12px 13px; border-radius:20px; }
+  .quota-schedule { margin-top:6px; gap:2px; }
+  .quota-row + .quota-row { margin-top:10px; padding-top:10px; }
   #balanceStatus:not(:empty) { font-size:12px; margin-top:6px; }
   #resetCardPanel { margin:10px 0 3px; padding:10px 13px 13px; border-radius:20px; }
   .reset-face { gap:10px; }
@@ -434,7 +450,7 @@
     padding:10px;
   }
   #accountSummary:not([hidden]) {
-    display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+    display:grid; grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);
     grid-template-rows:auto 1fr auto; grid-template-areas:"quota header" "quota ticket" "quota actions";
     gap:6px 10px;
   }

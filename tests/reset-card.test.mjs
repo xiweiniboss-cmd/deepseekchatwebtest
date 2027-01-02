@@ -180,7 +180,7 @@ test('5000 ms server hold, per-session nonce, one winner, full balance and uncha
   const responses = await Promise.all([card('use',id),card('use',id)]);
   assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
   const result = await responses.find(r=>r.ok).json();
-  assert.deepEqual(result,{...before,fiveHour:{limitMicros:300000,balanceMicros:300000,nextAt:null,estimated:false},balanceMicros:10000000,spentMicros:0,resetCards:1,serverTime:holiday+5000});
+  assert.deepEqual(result,{...before,fiveHour:{limitMicros:300000,balanceMicros:300000,nextAt:null,fullAt:null,estimated:false},balanceMicros:10000000,spentMicros:0,resetCards:1,serverTime:holiday+5000});
   assert.equal(result.resetsAt,monday);
   assert.equal((await card('begin')).status,409);
   assert.equal((await card('use',id)).status,409);

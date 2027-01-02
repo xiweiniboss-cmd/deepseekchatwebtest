@@ -125,7 +125,7 @@ test('周额度按北京时间周一零点重置，隔离同名旧账号和其�
     return r.json();
   };
   assert.deepEqual(await balance(), {ok:true, serverTime:now, resetsAt:monday, limitMicros:1000000, resetCards:0,
-    fiveHour:{limitMicros:300000,balanceMicros:300000,nextAt:null,estimated:false}, spentMicros:0, balanceMicros:1000000, estimated:false});
+    fiveHour:{limitMicros:300000,balanceMicros:300000,nextAt:null,fullAt:null,estimated:false}, spentMicros:0, balanceMicros:1000000, estimated:false});
   const add = sql.prepare(`INSERT INTO chat_weekly_receipt (user_name,generation,started,receipt,micros,status)
     VALUES (?,?,?,?,?,?)`);
   add.run('someone','test-generation',now,'a',750000,'actual');
@@ -548,13 +548,14 @@ test('滚动五小时独立跨周，聊天和搜索共用限额，逐笔精确�
     assert.equal(r.status,429);
     const denied=await r.json();
     assert.match(denied.error,/5 小时/);
-    assert.deepEqual(denied.fiveHour,{limitMicros:300000,balanceMicros:0,nextAt:monday+14400000,estimated:false});
+    assert.deepEqual(denied.fiveHour,{limitMicros:300000,balanceMicros:0,nextAt:monday+14400000,fullAt:monday+18000000,estimated:false});
   }
   now+=14400000-1;
   assert.equal((await send(false)).status,429);
   assert.equal(calls,0);
   now++;
-  assert.equal((await balance()).fiveHour.balanceMicros,100000);
+  assert.deepEqual((await balance()).fiveHour,
+    {limitMicros:300000,balanceMicros:100000,nextAt:monday+18000000,fullAt:monday+18000000,estimated:false});
   assert.equal((await send(false)).status,502);
   await Promise.all(pending);
   assert.equal(calls,1);
@@ -562,6 +563,7 @@ test('滚动五小时独立跨周，聊天和搜索共用限额，逐笔精确�
   const after=await balance();
   assert.equal(after.fiveHour.balanceMicros,300000);
   assert.equal(after.fiveHour.nextAt,null);
+  assert.equal(after.fiveHour.fullAt,null);
   assert.equal(after.balanceMicros,800000);
 });
 

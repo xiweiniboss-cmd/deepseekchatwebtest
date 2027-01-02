@@ -440,7 +440,11 @@ function updateChatPause(data, sample, verification, retry){
     }, delay);
   }
   if ($('userModal').open && !deletion && Number.isSafeInteger(data.spentMicros)) {
-    displayBalance(data, notice.replace('可在用户中心使用重置卡。',''));
+    // The panel already shows the reset times and any available reset cards.
+    var panelNotice = notice && !estimated
+      ? (weeklyEmpty ? '本周额度已用完，周一零点恢复。' : '5 小时额度已用完，将逐笔恢复。')
+      : notice;
+    displayBalance(data, panelNotice);
     if ((data.estimated || data.fiveHour?.estimated) && retry !== false && delay > 2000)
       balanceTimer = setTimeout(function(){ refreshUserBalance(false); },2000);
   }
@@ -487,7 +491,7 @@ function displayBalance(data, status){
   drawBalanceMeter('balance',data.balanceMicros,data.limitMicros);
   $('balancePanel').dataset.level = $('balanceRow').dataset.level;
   $('balanceDetails').hidden = false;
-  window.colaQuota?.render();
+  window.colaQuota?.render(data, balanceStamp);
   $('balanceStatus').textContent = status || (data.estimated || data.fiveHour?.estimated ? '用量结算中，剩余比例可能变化。' : '');
 }
 function quotaFull(data){

@@ -190,6 +190,10 @@ try {
   await page.bringToFront();
   await open();
   assert.equal(await page.innerText('#shortPercent'),'0%');
+  assert.ok(await page.isVisible('#shortFull'));
+  assert.ok(await page.isHidden('#shortRule'));
+  const weeklyReset = await page.getAttribute('#weekReset time','datetime');
+  assert.equal(weeklyReset,new Date(quota.resetsAt).toISOString());
   assert.match(await page.innerText('#resetCardCount'),/剩余 2 张/);
   assert.ok(await button.isVisible());
   assert.ok(await page.isVisible('#resetCardHelp'));
@@ -327,6 +331,9 @@ try {
   assert.ok(duration>=5000,'client sent the request at '+duration+' ms');
   assert.equal(await page.innerText('#balancePercent'),'100%');
   assert.equal(await page.innerText('#shortPercent'),'100%');
+  assert.ok(await page.isVisible('#shortRule'));
+  assert.equal(await page.locator('#shortSchedule time[datetime]').count(),0);
+  assert.equal(await page.getAttribute('#weekReset time','datetime'),weeklyReset);
   assert.ok(await button.isDisabled());
   assert.equal(fixture.sql.prepare('SELECT used FROM chat_reset_card').get().used,1);
   await page.waitForTimeout(750);

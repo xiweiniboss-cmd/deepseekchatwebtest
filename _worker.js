@@ -2296,6 +2296,7 @@ const WEEKLY_TOTALS_SQL = `SELECT COALESCE(SUM(micros),0) AS spent,
 // windows and include concurrent reservations already written to D1.
 const SHORT_TOTALS_SQL = `SELECT COALESCE(SUM(micros),0) AS shortSpent,
     MIN(CASE WHEN micros>0 THEN started END) AS oldest,
+    MAX(CASE WHEN micros>0 THEN started END) AS newest,
     COUNT(CASE WHEN status <> 'actual' THEN 1 END) AS shortEstimates
   FROM chat_weekly_receipt
   WHERE user_name=?1 AND generation=?2 AND started>MAX(?5-${FIVE_HOURS},
@@ -2309,12 +2310,13 @@ async function weeklyBalance(db, who, now) {
     COALESCE((SELECT issued-used FROM chat_reset_card WHERE ${RESET_OWNER}),0) AS resetCards
     FROM ${DUAL_TOTALS_SQL}`)
     .bind(who.username, who.generation, creditStart(start, now), resetsAt, now).run();
-  const { spent, estimates, resetCards, shortSpent, oldest, shortEstimates } = results[0];
+  const { spent, estimates, resetCards, shortSpent, oldest, newest, shortEstimates } = results[0];
   if (![spent,shortSpent].every(n => Number.isSafeInteger(n) && n >= 0)) throw Error('Invalid receipt total');
   const limitMicros = weeklyLimit(now);
   return { ok:true, serverTime:now, resetsAt, limitMicros, resetCards,
     fiveHour:{ limitMicros:FIVE_HOUR_CREDIT, balanceMicros:Math.max(0,FIVE_HOUR_CREDIT-shortSpent),
-      nextAt:oldest == null ? null : oldest + FIVE_HOURS, estimated:shortEstimates > 0 },
+      nextAt:oldest == null ? null : oldest + FIVE_HOURS,
+      fullAt:newest == null ? null : newest + FIVE_HOURS, estimated:shortEstimates > 0 },
     ...(limitMicros > WEEKLY_CREDIT ? { christmasEndsAt:CHRISTMAS_END } : {}),
     spentMicros:spent, balanceMicros:Math.max(0, limitMicros - spent), estimated:estimates > 0 };
 }
