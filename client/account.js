@@ -698,11 +698,10 @@ function silenceCard(){
 function confirmCard(result,h){
   if (h.silent || document.hidden || !$('userModal').open || deletion || cardBalance !== result) return;
   cardAudio.play('ding',performance.now());
-  // A newer charge may already have arrived. Never claim a stale 100%.
+  // The card panel confirms redemption without a second message below the meters.
   if (quotaFull(result)) {
     $('balancePanel').dataset.refilled = '';
     drawResetCard();
-    $('balanceStatus').textContent = '额度已恢复100%！';
   } else if (!$('balanceStatus').textContent) {
     $('balanceStatus').textContent = '已使用 1 张重置卡。';
   }
@@ -728,7 +727,7 @@ function drawResetCard(){
   btn.removeAttribute('aria-busy');
   btn.style.removeProperty('--hold');
   $('resetCardTip').textContent = '同时恢复两项限额';
-  $('resetCardLabel').textContent = full ? '额度已满，无需使用' : '长按 5 秒使用重置卡';
+  $('resetCardLabel').textContent = '长按 5 秒使用重置卡';
 }
 function setCardBalance(data){
   delete $('balancePanel').dataset.refilled;

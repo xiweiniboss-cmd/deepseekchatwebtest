@@ -7,7 +7,7 @@
 <link rel="icon" href="/favicon.ico" type="image/x-icon">
 <link rel="stylesheet" href="/closure-on-cola.css?v=20270102-auto">
 <link rel="stylesheet" href="/welcome/entry.css?v=9">
-<link rel="stylesheet" href="/weekly-quota.css?v=20270102-reset-time">
+<link rel="stylesheet" href="/weekly-quota.css?v=20270102-hide-full">
 <link rel="stylesheet" href="/pet-feedback.css?v=20270101-history">
 </head>
 <body>
@@ -424,10 +424,9 @@
         <div id="balanceDetails" hidden>
           <div class="quota-row" id="shortRow">
             <div class="credit-label">5 小时使用限额<span>剩余 <b id="shortPercent"></b></span></div>
-            <div class="quota-schedule" id="shortSchedule">
+            <div class="quota-schedule" id="shortSchedule" hidden>
               <div class="quota-time" id="shortNext" hidden><span></span><time></time></div>
               <div class="quota-time" id="shortFull" hidden><span></span><time></time></div>
-              <div id="shortRule" hidden>额度已满，每笔用量在 5 小时后恢复</div>
             </div>
           </div>
           <div class="quota-row" id="balanceRow">
@@ -464,7 +463,7 @@
                 <svg viewBox="0 0 20 20"><use href="#quotaSpark" x="10" y="10"/></svg>
               </span>
             </div>
-            <div class="quota-schedule" id="weekSchedule">
+            <div class="quota-schedule" id="weekSchedule" hidden>
               <div class="quota-time" id="weekReset" hidden><span></span><time></time></div>
             </div>
           </div>

@@ -191,7 +191,7 @@ try {
   await open();
   assert.equal(await page.innerText('#shortPercent'),'0%');
   assert.ok(await page.isVisible('#shortFull'));
-  assert.ok(await page.isHidden('#shortRule'));
+  assert.ok(await page.isVisible('#weekSchedule'));
   const weeklyReset = await page.getAttribute('#weekReset time','datetime');
   assert.equal(weeklyReset,new Date(quota.resetsAt).toISOString());
   assert.match(await page.innerText('#resetCardCount'),/剩余 2 张/);
@@ -331,13 +331,12 @@ try {
   assert.ok(duration>=5000,'client sent the request at '+duration+' ms');
   assert.equal(await page.innerText('#balancePercent'),'100%');
   assert.equal(await page.innerText('#shortPercent'),'100%');
-  assert.ok(await page.isVisible('#shortRule'));
-  assert.equal(await page.locator('#shortSchedule time[datetime]').count(),0);
-  assert.equal(await page.getAttribute('#weekReset time','datetime'),weeklyReset);
+  assert.equal(await page.locator('.quota-schedule:visible').count(),0);
+  assert.equal(await page.locator('.quota-schedule time[datetime]').count(),0);
   assert.ok(await button.isDisabled());
   assert.equal(fixture.sql.prepare('SELECT used FROM chat_reset_card').get().used,1);
   await page.waitForTimeout(750);
-  assert.equal(await page.innerText('#balanceStatus'),'额度已恢复100%！');
+  assert.equal(await page.innerText('#balanceStatus'),'');
   assert.equal(await page.locator('.credit-stars svg:visible').count(),6);
   await page.waitForFunction(()=>window.widths.at(-1)>.999);
   const {widths,confirmedAt}=await page.evaluate(()=>({widths:window.widths,confirmedAt:window.confirmedAt}));
@@ -365,7 +364,11 @@ try {
   assert.equal(await page.innerText('#balanceStatus'),'');
   assert.equal(await state(),'full');
   assert.equal(await button.getAttribute('aria-busy'),null);
-  assert.match(await button.innerText(),/额度已满/);
+  assert.ok(await button.isHidden());
+  assert.ok(await page.isHidden('#resetCardHelp'));
+  assert.equal(await page.innerText('#resetCardCount'),'剩余 1 张');
+  assert.equal(await page.locator('.quota-schedule:visible').count(),0);
+  assert.doesNotMatch(await modal.innerText(),/额度已满|额度已恢复|后重置|后全部恢复/);
   assert.ok(await button.isDisabled());
   await shot(modal,'full');
   assert.equal(fixture.sql.prepare('SELECT used FROM chat_reset_card').get().used,1);
@@ -389,7 +392,7 @@ try {
   assert.equal(await panel.evaluate(el=>el.getAnimations({subtree:true}).length),0);
   await shot(modal,'last-card');
   assert.ok(await button.isHidden());
-  assert.equal(await page.innerText('#balanceStatus'),'额度已恢复100%！');
+  assert.equal(await page.innerText('#balanceStatus'),'');
   assert.equal(await page.locator('.credit-stars svg:visible').count(),6);
   assert.equal(await page.locator('#balancePanel').evaluate(el=>el.getAnimations({subtree:true}).length),0);
   await page.waitForFunction(()=>window.sounds.filter(e=>e[0]==='start' && e[1]==='ding').length===2);

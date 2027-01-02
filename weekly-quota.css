@@ -101,7 +101,9 @@
   .quota-time { column-gap:4px; }
   .quota-schedule { font-size:12px; }
   .quota-time time::before { content:none; }
-  #weekSchedule::after { content:"以上均为北京时间"; font-size:11px; color:var(--q-soft); text-align:right; }
+  #weekSchedule::after, #balanceDetails:has(#weekSchedule[hidden]) #shortSchedule::after {
+    content:"以上均为北京时间"; font-size:11px; color:var(--q-soft); text-align:right;
+  }
 }
 /* A clear outer tube, two continuous currents and a convex meniscus. Only
    .quota-fill changes length. All other layers are clipped to that length. */
@@ -177,7 +179,6 @@
 .credit-stars svg:nth-child(2) { --size:17px; --x:-34px; --y:-9px; --delay:.35s; }
 .credit-stars svg:nth-child(3) { --size:14px; --x:-5px; --y:6px; --delay:.6s; }
 #balanceStatus:not(:empty) { font-size:13px; color:#d7e2fa; margin-top:10px; text-wrap:pretty; }
-#balancePanel[data-refilled] #balanceStatus { color:var(--charge); font-weight:650; text-align:center; }
 
 #balancePanel:not([data-level]) #balanceStatus { margin-top:var(--lip); color:#dbe6ff; }
 #balancePanel:not([data-level]) #balanceStatus::before {
@@ -272,7 +273,7 @@
 #resetCardPanel[data-state="restored"] .reset-dial{ width:min(100%,56px); color:#9ffff0; background:#0d4057; }
 #resetCardPanel[data-state="restored"] #resetArc{ stroke-dashoffset:0; stroke:currentColor; }
 #resetCardPanel[data-state="restored"] .reset-check{ display:block; }
-#resetCardPanel[data-state="restored"] :is(#resetCardHelp,#useResetCard){ display:none; }
+#resetCardPanel:is([data-state="full"],[data-state="restored"]) :is(#resetCardHelp,#useResetCard){ display:none; }
 #resetCardPanel[data-state="restored"] .reset-face{ min-height:72px; }
 #resetCardPanel[data-state="restored"] .reset-card-head{ flex-direction:column; align-items:start; gap:8px; }
 #resetCardPanel[data-state="restored"] #resetCardCount{ color:#adfff0; border-color:#97ffeb47; background:#95fff01a; }
@@ -378,7 +379,6 @@
     position:absolute; inset:0; background:linear-gradient(100deg,transparent,#e5ffffb8,transparent);
     animation:quota-light 1.2s var(--q-out) both;
   }
-  #balancePanel[data-refilled] #balanceStatus { animation:quota-up .5s .12s var(--q-out) backwards; }
 }
 @keyframes quota-up { from { opacity:0; transform:translateY(7px); } }
 @keyframes quota-check { from { opacity:0; transform:scale(.5) rotate(24deg); } }

@@ -217,8 +217,10 @@ try {
  assert.equal(await pg.locator('#weekReset time').textContent(),'1月4日 00:00');
  await pg.waitForFunction(()=>document.getElementById('balancePercent').textContent==='100%');
  assert.equal(await pg.locator('#shortPercent').textContent(),'95.6%');
- assert.equal(await pg.locator('#weekReset span').textContent(),'168 小时后重置');
- assert.equal(await pg.locator('#weekReset time').textContent(),'1月11日 00:00');
+ assert(await pg.locator('#weekSchedule').isHidden());
+ assert.equal(await pg.locator('#weekReset span').textContent(),'');
+ assert.equal(await pg.locator('#weekReset time').getAttribute('datetime'),null);
+ assert(await pg.locator('#shortSchedule').isVisible());
  assert.equal(await pg.locator('#shortNext span').textContent(),'4 小时 35 分后恢复一笔');
  assert.equal(await pg.locator('#shortNext time').textContent(),'1月4日 04:35');
  assert.equal(await pg.locator('#shortFull span').textContent(),'4 小时 45 分后全部恢复');
@@ -226,8 +228,9 @@ try {
  for (const [width,height] of [[320,568],[568,320],[390,720],[1280,720]]) {
    await pg.setViewportSize({width,height});
    assert(await pg.locator('#userModal .card').evaluate(el=>el.scrollWidth<=el.clientWidth && el.getBoundingClientRect().left>=0));
-   assert(await pg.locator('#balancePanel').evaluate(el=>[...el.querySelectorAll('.quota-row')].every(row=>
-     row.querySelector('.quota-schedule').getBoundingClientRect().top>=row.querySelector('.credit-frame').getBoundingClientRect().bottom)));
+   assert(await pg.locator('#balancePanel').evaluate(el=>[...el.querySelectorAll('.quota-schedule:not([hidden])')].every(schedule=>
+     schedule.getBoundingClientRect().top>=schedule.previousElementSibling.getBoundingClientRect().bottom)));
+   if (width===320) assert.match(await pg.locator('#shortSchedule').evaluate(el=>getComputedStyle(el,'::after').content),/北京时间/);
  }
  await pg.setViewportSize({width:390,height:844});
  await pg.keyboard.press('Escape');
@@ -247,9 +250,9 @@ try {
  await pg.locator('#userModal .btn-close').click();
  console.log('PASS user center: authenticated balance, Monday reset, failure, responsive layout.');
  // Animate real balance changes in place, keeping the native progress value exact.
- let remaining = 684925;
+ let remaining = 684925, shortRemaining = 150000;
  const gaugeRoute = route=>route.fulfill({json:{ok:true,limitMicros:1000000,
-   fiveHour:{limitMicros:300000,balanceMicros:150000,nextAt:monday+18000000,fullAt:monday+18000000},
+   fiveHour:{limitMicros:300000,balanceMicros:shortRemaining,nextAt:monday+18000000,fullAt:monday+18000000},
    spentMicros:1000000-remaining,balanceMicros:remaining,estimated:false,
    serverTime:monday,resetsAt:monday+7*86400000}});
  await pg.route('**/api/user/balance',gaugeRoute);
@@ -266,6 +269,8 @@ try {
  assert(await pg.locator('#shortNext').isHidden());
  assert.equal(await pg.locator('#shortFull span').textContent(),'5 小时后全部恢复');
  assert.equal(await pg.locator('#shortFull time').textContent(),'1月4日 05:00');
+ assert.equal(await pg.locator('#weekReset span').textContent(),'168 小时后重置');
+ assert.equal(await pg.locator('#weekReset time').textContent(),'1月11日 00:00');
  assert(await panel.evaluate(el=>el.getAnimations({subtree:true}).some(a=>a.animationName==='credit-sweep')));
  await pg.waitForFunction(()=>{
    const fill=document.getElementById('balanceFill');
@@ -293,9 +298,15 @@ try {
        Math.abs(fill.offsetWidth/fill.parentNode.offsetWidth-0.184276)<0.005;
    }));
  }
+ // A full meter has no caption or reserved space, even with a stale expiry.
+ shortRemaining=300000;
  for (const [value,percent] of [[1,'<0.1%'],[999999,'>99.9%'],[1000000,'100%']]) {
    remaining=value;
    await pg.evaluate(()=>refreshUserBalance());
+   assert(await pg.locator('#shortSchedule').isHidden());
+   assert.equal(await pg.locator('#shortSchedule time[datetime]').count(),0);
+   assert.equal(await pg.locator('#weekSchedule').isVisible(),value<1000000);
+   assert.equal(await pg.locator('#weekSchedule time[datetime]').count(),value<1000000 ? 1 : 0);
    assert.equal(await pg.locator('#balancePercent').textContent(),percent);
    assert.equal(await meter.evaluate(m=>m.value),value);
    assert(await pg.locator('#balanceFill').evaluate((fill,v)=>v===1000000
@@ -303,6 +314,9 @@ try {
      : fill.offsetWidth>0 && fill.offsetWidth<fill.parentNode.offsetWidth,value));
    assert.equal(await panel.evaluate(el=>el.getAnimations({subtree:true}).length),0);
  }
+ assert.doesNotMatch(await panel.innerText(),/已满|恢复|重置|北京时间/);
+ assert.equal(await panel.locator('.quota-schedule:visible').count(),0);
+ shortRemaining=150000;
  await pg.emulateMedia({forcedColors:'active',reducedMotion:'reduce'});
  for(const width of [320,390,1280]){
    await pg.setViewportSize({width,height:720});

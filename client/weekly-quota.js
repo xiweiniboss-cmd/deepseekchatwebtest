@@ -13,7 +13,6 @@ window.colaQuota = (function(){
   document.getElementById('shortSchedule').before(frame);
   let checkTimer, manual = false;
 
-  const shortRule = document.getElementById('shortRule');
   const rows = ['shortNext','shortFull','weekReset'].map(id=>document.getElementById(id));
   const dateOptions = {
     timeZone:'Asia/Shanghai',month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'
@@ -31,8 +30,8 @@ window.colaQuota = (function(){
 
   function clearTimes(){
     clearTimeout(tick);
-    shortRule.hidden = true;
     for (const row of rows) {
+      row.parentElement.hidden = true;
       row.hidden = true;
       row.querySelector('span').textContent = '';
       const time = row.querySelector('time');
@@ -51,22 +50,21 @@ window.colaQuota = (function(){
       time.dateTime = new Date(target).toISOString();
       time.title = '北京时间 '+preciseFormat.format(target);
       time.textContent = format.format(target);
+      row.parentElement.hidden = false;
       row.hidden = false;
       deadlines.push({label:row.querySelector('span'),target,action});
     }
     const short = data.fiveHour;
-    if (short) {
-      if (short.balanceMicros === short.limitMicros) shortRule.hidden = false;
-      else {
-        const multiple = short.fullAt !== short.nextAt;
-        // Show seconds if two different recoveries would have the same label.
-        const format = multiple && Math.floor(short.fullAt/60000) === Math.floor(short.nextAt/60000)
-          ? preciseFormat : dateFormat;
-        if (multiple) add(rows[0],short.nextAt,'恢复一笔',format);
-        add(rows[1],short.fullAt,'全部恢复',format);
-      }
+    if (short && short.balanceMicros < short.limitMicros) {
+      const multiple = short.fullAt !== short.nextAt;
+      // Show seconds if two different recoveries would have the same label.
+      const format = multiple && Math.floor(short.fullAt/60000) === Math.floor(short.nextAt/60000)
+        ? preciseFormat : dateFormat;
+      if (multiple) add(rows[0],short.nextAt,'恢复一笔',format);
+      add(rows[1],short.fullAt,'全部恢复',format);
     }
-    add(rows[2],data.resetsAt,'重置');
+    if (data.balanceMicros < data.limitMicros) add(rows[2],data.resetsAt,'重置');
+    if (!deadlines.length) return;
 
     // Use the same server clock bounds as admission. Local time zone and
     // wall clock changes cannot alter either absolute reset time.
