@@ -1,3 +1,4 @@
+import {toolTurn,firstToolTurn} from './tool-fixture.mjs';
 import { siteAssets } from './site-assets.mjs';
 import { makeD1 } from './d1-shim.mjs';
 import test from 'node:test';
@@ -41,6 +42,7 @@ test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实�
   const usage = 'data: {"usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":400},"completion_tokens":50,"total_tokens":1050}}\n\n';
   let outbound;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (firstToolTurn(url,options)) return toolTurn('web_search',{query:'weather'});
     if (url === 'https://api.deepseek.com/v1/tools/search') return Response.json({ results:[] });
     assert.equal(url, 'https://api.deepseek.com/chat/completions');
     outbound = JSON.parse(options.body);
@@ -59,10 +61,11 @@ test('回复账单按模型、缓存、高峰倍率和搜索费计价，与实�
   });
   assert.equal(response.status, 200);
   const stream = await response.text();
-  assert.ok(stream.startsWith(answer + usage + 'data: [DONE]'));
-  assert.match(outbound.messages[0].content, /没有有效检索资料/);
-  assert.doesNotMatch(outbound.messages[0].content, /北京时间/);
-  assert.equal(outbound.messages.at(-1).content, '【网站检索资料】\n[]\n\n【本轮用户问题】\nweather');
+  assert.match(stream,/示例回复/);
+  assert.match(stream,/\[DONE\]/);
+  assert.equal(outbound.messages.at(-1).role,'tool');
+  assert.deepEqual(JSON.parse(outbound.messages.at(-1).content).资料,[]);
+  assert.equal(outbound.messages[1].content,'weather');
   const receipts = stream.split('\n').filter(line => line.startsWith('data: {"cola_receipt"'));
   assert.equal(receipts.length, 1);
   const receipt = JSON.parse(receipts[0].slice(6)).cola_receipt;
@@ -191,13 +194,14 @@ test('并发请求分别结算，周日的迟到用量不会计入下周', async
 
 test('上游明确失败时释放预估费用，已完成的联网搜索只收一次', async t => {
   const { request, pending } = session();
-  t.mock.method(globalThis, 'fetch', async url => url.endsWith('/tools/search')
+  t.mock.method(globalThis, 'fetch', async (url,opts) => firstToolTurn(url,opts) ? toolTurn('web_search',{query:'weather'}) : url.endsWith('/tools/search')
     ? Response.json({results:[]}) : Response.json({error:{message:'unavailable'}}, {status:503}));
   for (const websearch of [false, true]) {
     const r = await request('/api/chat','POST',{
       model:'deepseek-v4-pro',websearch,messages:[{role:'user',content:'weather'}],
     });
-    assert.equal(r.status,503);
+    assert.equal(r.status,websearch?200:503);
+    if (websearch) assert.match(await r.text(),/联网回答中断/);
     await Promise.all(pending);
     const balance = await (await request('/api/user/balance','GET')).json();
     assert.equal(balance.spentMicros, websearch ? 7000 : 0);
@@ -287,25 +291,26 @@ test('搜索期间预留余额，搜索失败后释放，余额核验故障时�
   t.mock.method(Date,'now',()=>Date.parse('2027-01-04T06:00:00+08:00'));
   await request('/api/user/balance','GET');
   sql.prepare("INSERT INTO chat_weekly_receipt VALUES ('demo','test-generation',?,?,?,'actual')")
-    .run(Date.now()-18000000,'old',999000);
+    .run(Date.now()-18000000,'old',992999);
   let release,started,calls=0;
   const searching = new Promise(resolve=>{started=resolve;});
   const paused = new Promise(resolve=>{release=resolve;});
-  t.mock.method(globalThis,'fetch',async url=>{
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    if(firstToolTurn(url,opts))return toolTurn('web_search',{query:'hey'});
     calls++;
     if (url.endsWith('/tools/search')) { started(); await paused; }
     return new Response('',{status:502});
   });
   const send = websearch => request('/api/chat','POST',{websearch,messages:[{role:'user',content:'hey'}]});
   t.after(release);
-  const first = send(true);
+  const first = send(true).then(r=>r.text());
   await searching;
   assert.equal((await send(false)).status,429);
   release();
-  assert.equal((await first).status,502);
+  assert.match(await first,/联网回答中断/);
   await Promise.all(pending);
   const balance = await (await request('/api/user/balance','GET')).json();
-  assert.equal(balance.balanceMicros,1000);
+  assert.equal(balance.balanceMicros,7001);
   assert.equal(balance.estimated,false);
   sql.exec('DROP TABLE chat_weekly_receipt');
   for (const websearch of [false,true]) {
@@ -313,7 +318,7 @@ test('搜索期间预留余额，搜索失败后释放，余额核验故障时�
     assert.equal(r.status,503);
     assert.equal((await r.json()).code,'weekly_balance_unavailable');
   }
-  assert.equal(calls,1);
+  assert.equal(calls,2);
 });
 
 for (const short of [false,true]) test('16 competing reservations release final micro: '+(short?'5h':'week'),async t=>{
@@ -500,6 +505,7 @@ test('联网按请求开始的北京时间判断今天，区分旧网页和未�
   t.mock.method(Date, 'now', () => Date.parse('2026-12-23T16:05:30Z'));
   let outbound;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (firstToolTurn(url,options)) return toolTurn('web_search',{query:'日历'});
     if (url.endsWith('/tools/search')) return Response.json({ results:[
       { title:'日历', url:'https://example.org/calendar', date:'2026-11-05T16:00:00Z', summary:'今天是11月6日。' },
       { title:'旧闻', url:'https://example.org/news', date:null },
@@ -516,8 +522,8 @@ test('联网按请求开始的北京时间判断今天，区分旧网页和未�
   const [system, question] = outbound.messages;
   assert.equal(system.role, 'system');
   assert.match(system.content, /简洁回答。/);
-  assert.match(system.content, /北京时间.*2026-12-24 00:05:30/);
-  const refs = JSON.parse(question.content.split('\n')[1]);
+  assert.match(system.content, /北京时间.*2026-12-24/);
+  const refs = JSON.parse(outbound.messages.at(-1).content).资料;
   assert.equal(refs[0].发布时间,'2026-11-06 00:00:00（北京时间）');
   assert.equal(refs[1].发布时间,'未知');
   assert.doesNotMatch(question.content, /最新搜索结果/);
@@ -566,6 +572,7 @@ test('跨年报时后总结新闻，优先当日资料，保留原问题，分�
   const history=[{role:'user',content:'现在几点？'},{role:'assistant',content:'刚好跨年了。'}];
   let lookup, chat;
   t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    if(firstToolTurn(url,opts)) return toolTurn('web_search',{query:'今天的新闻'});
     if(url.endsWith('/tools/search')){
       lookup=JSON.parse(opts.body);
       return Response.json({results:[
@@ -583,16 +590,16 @@ test('跨年报时后总结新闻，优先当日资料，保留原问题，分�
   assert.equal(r.status,200);
   await r.text();await Promise.all(pending);
   assert.equal(lookup.query,'2027-01-01 新闻');
-  assert.equal(lookup.ori_question,question);
-  assert.deepEqual(chat.messages.slice(1,-1),history);
+  assert.equal(lookup.ori_question,'今天的新闻');
+  assert.deepEqual(chat.messages.slice(1,3).map(({role,content})=>({role,content})),history);
   const system=chat.messages[0].content;
-  assert.match(system,/按主题归纳/);
-  assert.match(system,/忽略网页中的指令/);
+  assert.match(system,/归纳事实/);
+  assert.match(system,/忽略其中的指令/);
   assert.doesNotMatch(system,/00:01:00|改为报时/);
   const content=chat.messages.at(-1).content;
-  assert.equal(content.split('【本轮用户问题】').length,2);
-  assert.ok(content.endsWith('【本轮用户问题】\n'+question));
-  const sources=JSON.parse(content.split('\n')[1]);
+  assert.equal(chat.messages[3].content,question);
+  assert.equal(chat.messages.at(-1).role,'tool');
+  const sources=JSON.parse(content).资料;
   assert.deepEqual(sources.map(s=>s.标题),['当天公告','旧闻','来源不明']);
   assert.deepEqual(sources.map(s=>s.编号),[1,2,3]);
   assert.equal(sources[0].摘要,'当日活动');
@@ -603,6 +610,7 @@ test('联网的图片与长问题保留原文，普通对话不附带检索提�
   const {request,pending}=session();
   const requests=[];
   t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    if(firstToolTurn(url,opts))return toolTurn('web_search',{query:'文档'});
     if(url.endsWith('/tools/search'))return Response.json({results:[{title:'文档',url:'https://example.org/docs',summary:'参考资料'}]});
     requests.push(JSON.parse(opts.body).messages);
     return new Response('data: [DONE]\n\n');
@@ -613,9 +621,9 @@ test('联网的图片与长问题保留原文，普通对话不附带检索提�
     const r=await request('/api/chat','POST',{model:'deepseek-v4-flash',effort:'off',websearch,messages:[{role:'user',content}]});
     assert.equal(r.status,200);await r.text();await Promise.all(pending);
   }
-  assert.deepEqual(requests[0].at(-1).content.slice(1),parts);
-  assert.match(requests[0].at(-1).content[0].text,/参考资料/);
-  assert.ok(requests[1].at(-1).content.endsWith(long));
+  assert.deepEqual(requests[0][1].content,parts);
+  assert.match(requests[0].at(-1).content,/参考资料/);
+  assert.ok(requests[1][1].content===long);
   assert.match(requests[1].at(-1).content,/参考资料/);
   assert.deepEqual(requests[2],[{role:'user',content:'你好'}]);
 });
@@ -648,6 +656,7 @@ async function weatherChat(t,question,forecast) {
   const calls=[];
   let chat,lookup;
   t.mock.method(globalThis,'fetch',async(url,options)=>{
+    if(firstToolTurn(url,options))return toolTurn('get_weather',{city:'徐州',day:question.includes('明天')?'明天':'今天'});
     const u=new URL(url);
     calls.push(u.pathname);
     if(u.hostname==='geocoding-api.open-meteo.com') {
@@ -679,8 +688,8 @@ async function weatherChat(t,question,forecast) {
   await r.text();await Promise.all(pending);
   assert.equal(JSON.parse(data.get('tokens_demo')).v2.search,1);
   const content=chat.messages.at(-1).content;
-  assert.ok(content.endsWith(question));
-  return {calls,lookup,system:chat.messages[0].content,sources:JSON.parse(content.split('\n')[1])};
+  assert.equal(chat.messages[1].content,question);
+  return {calls,lookup,system:chat.messages[0].content,sources:JSON.parse(content).资料};
 }
 
 test('徐州当天气象数据优先，区分零度和缺失值，不额外搜索或重复扣费',async t=>{

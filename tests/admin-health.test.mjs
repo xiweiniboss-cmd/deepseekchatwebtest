@@ -1,3 +1,4 @@
+import {toolTurn,firstToolTurn} from './tool-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cardFixture } from './reset-card-fixture.mjs';
@@ -100,7 +101,8 @@ test('没有正文、断流、空搜索、超时和无效密钥不会被误判�
 test('真实聊天按服务统计首次正文延迟和成功率，排除手动检测，滚动窗口换日复用',async t=>{
   const f = await fixture(t);
   let status = 200;
-  t.mock.method(globalThis,'fetch',async url=>{
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    if(firstToolTurn(url,opts))return toolTurn('web_search',{query:'health'});
     f.advance(125);
     if (url.endsWith('/search')) return Response.json({results:[{url:'https://example.org',title:'private-title'}]});
     if (status!==200) return new Response('private-detail',{status});
@@ -112,7 +114,7 @@ test('真实聊天按服务统计首次正文延迟和成功率，排除手动�
   status = 401;
   assert.equal(await f.chat({model:'deepseek-v4-pro'}),401);
   let [flash,pro,search] = (await (await f.get()).json()).services;
-  assert.deepEqual([flash.calls,flash.passed,flash.ms,flash.last.code],[2,1,125,'http_429']);
+  assert.deepEqual([flash.calls,flash.passed,flash.ms,flash.last.code],[2,1,250,'http_429']);
   assert.ok(flash.successAt);
   assert.deepEqual(flash.history.at(-1),{calls:2,passed:1});
   assert.equal(pro.last.code,'http_401');
@@ -129,11 +131,11 @@ test('真实聊天按服务统计首次正文延迟和成功率，排除手动�
 
 test('监控存储故障不影响聊天，搜索错误单独统计，不误报模型故障',async t=>{
   const f = await fixture(t);
-  t.mock.method(globalThis,'fetch',async url=>url.endsWith('/search') ? new Response(null,{status:429}) : new Response(output+done));
-  assert.equal(await f.chat({websearch:true}),502);
+  t.mock.method(globalThis,'fetch',async (url,opts)=>firstToolTurn(url,opts) ? toolTurn('web_search',{query:'test'}) : url.endsWith('/search') ? new Response(null,{status:429}) : new Response(output+done));
+  assert.equal(await f.chat({websearch:true}),200);
   const data = await (await f.get()).json();
   assert.equal(data.services[2].last.code,'http_429');
-  assert.equal(data.services[0].calls,0);
+  assert.equal(data.services[0].passed,1);
   f.env.DB.hooks.beforeRun = sql=>{ if(sql.includes('model_health')) throw Error('monitor unavailable'); };
   assert.equal(await f.chat(),200);
   assert.equal((await f.get()).status,503);

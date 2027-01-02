@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>可乐站·DeepSeek</title>
 <link rel="icon" href="/favicon.ico" type="image/x-icon">
-<link rel="stylesheet" href="/closure-on-cola.css?v=20270101-tide">
+<link rel="stylesheet" href="/closure-on-cola.css?v=20270102-auto">
 <link rel="stylesheet" href="/welcome/entry.css?v=9">
 <link rel="stylesheet" href="/weekly-quota.css?v=20270102-dual-1">
 <link rel="stylesheet" href="/pet-feedback.css?v=20270101-history">
@@ -105,7 +105,7 @@
         </span>
         <span class="webLabel">联网<span>搜索</span></span>
       </button>
-      <div id="webCostHint" hidden>联网搜索成功后按本站设置的单价额外计费</div>
+      <div id="webCostHint" hidden>每条消息最多查询 3 次，按成功次数计费。查时间免查询费，模型用量另计。</div>
       <div id="siteLoad" hidden>
         <button id="siteLoadToggle" type="button" title="实时压力" aria-label="实时压力" aria-haspopup="dialog" aria-expanded="false" aria-controls="siteLoadPanel">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-7 4 14 3-7h5"/></svg>
@@ -302,7 +302,7 @@
           <div class="entry-kicker"><i aria-hidden="true"></i>搜索与推理</div>
           <h2 id="entrySearch">先查资料，<br>再<span>深入思考</span></h2>
           <dl class="entry-tools">
-            <div><dt><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg>联网搜索</dt><dd>打开搜索，查找最新资料。</dd></div>
+            <div><dt><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg>联网搜索</dt><dd>开启后，模型按需查询最新资料。</dd></div>
             <div><dt><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 6h6m4 0h6M4 12h11m4 0h1M4 18h2m4 0h10M10 4h4v4h-4zM15 10h4v4h-4zM6 16h4v4H6z"/></svg>推理等级</dt><dd>从「快速」到「最高」，四档可调。</dd></div>
           </dl>
           <button class="entry-primary entry-next" type="button">看看云端同步</button>
@@ -341,7 +341,7 @@
           </table>
           <div class="entry-math">
             <p>各项用量 × 对应单价，合计后除以 100 万。</p>
-            <p>工作日 9–12 时、14–18 时（北京时间）×<b data-rate="peak_mult">2</b>。<br>联网搜索成功另计 <b data-rate="search">0.005</b> CNY/次。</p>
+            <p>工作日 9–12 时、14–18 时（北京时间）×<b data-rate="peak_mult">2</b>。<br>按需联网，网页和天气每次查询成功另计 <b data-rate="search">0.005</b> CNY/次。</p>
           </div>
           <button class="entry-primary entry-next" type="button">看看提问示例</button>
         </div>

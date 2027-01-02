@@ -499,7 +499,10 @@ async function doSend(sendOpts){
   if (webOn) {
     var wb = document.createElement('div');
     wb.className = 'web-note';
-    wb.append(chatGlyph('web'),'已开启联网搜索');
+    var searchStatus = document.createElement('span'), searchLog = [], checkedTime = false;
+    wb.setAttribute('role','status');
+    searchStatus.textContent = '正在判断是否需要联网';
+    wb.append(chatGlyph('web'),searchStatus);
     aiDiv.appendChild(wb);
   }
   aiDiv.appendChild(waiting);
@@ -670,6 +673,37 @@ async function doSend(sendOpts){
       if (data.error) {
         sseError = typeof data.error === 'string' ? data.error : data.error.message || JSON.stringify(data.error);
       }
+      if (wb && data.cola_search) {
+        const {state,query,attempted,success} = data.cola_search;
+        const topic = String(query || '').slice(0,128);
+        wb.hidden = false;
+        if (state === 'time') {
+          checkedTime = true;
+          searchStatus.textContent = '已核对北京时间';
+        } else if (state === 'web_search' || state === 'get_weather') {
+          searchStatus.textContent = '正在查询（' + attempted + '/3） ' + topic;
+        } else if (['found','empty','failed'].includes(state)) {
+          const label = {found:'正在整理资料',empty:'未找到相关资料',failed:'查询失败'}[state];
+          searchStatus.textContent = label + ' · ' + topic;
+          searchLog.push(topic + (state === 'found' ? '' : '（' + label + '）'));
+        } else if (state === 'complete') {
+          if (searchLog.length) {
+            const details = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.textContent = success ? '已联网查询 ' + success + ' 次' : '联网查询未成功';
+            const list = document.createElement('ol');
+            for (const text of searchLog) {
+              const item = document.createElement('li');
+              item.textContent = text;
+              list.appendChild(item);
+            }
+            details.append(summary,list);
+            wb.removeAttribute('role');
+            searchStatus.replaceWith(details);
+          } else if (!checkedTime) wb.hidden = true;
+        }
+      }
+      if (wb && (data.error || (data.choices?.[0]?.delta?.content && !searchLog.length && !checkedTime))) wb.hidden = true;
       if (validChatReceipt(data.cola_receipt)) receipt = data.cola_receipt;
       const tokens = Number(data.usage?.completion_tokens);
       if (Number.isFinite(tokens) && tokens > 0) usageToks = tokens;

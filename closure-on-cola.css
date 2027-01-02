@@ -483,9 +483,14 @@ html.cl-on-cola body > * {
 body:has(.usage-detail:not([hidden]),#thinkBox.open) #dsh-closure-pet-bubble {visibility:hidden !important}
 .msg .web-note {
   display:inline-flex;align-items:center;gap:6px;font-size:13px;
-  color:#9bcfff;vertical-align:top;margin:0 10px 9px 0
+  color:#9bcfff;vertical-align:top;margin:0 0 9px;max-width:100%;overflow-wrap:anywhere;line-height:1.5
 }
-.msg .web-note svg {width:16px;height:16px}
+.msg .web-note svg {width:16px;height:16px;flex:none}
+.msg .web-note :is(span,details) {min-width:0}
+.msg .web-note summary {cursor:pointer}
+.msg .web-note ol {padding-left:1.6em;margin:6px 0 0;color:var(--text)}
+.msg .web-note:has(details[open]) {align-items:baseline}
+.msg .web-note[hidden] {display:none}
 .msg .think {margin:0 0 10px;line-height:1.6}
 .think-head {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .think-toggle,.think-skip {padding:5px 10px;background:#83a9ff16;color:#c3d9ff}
